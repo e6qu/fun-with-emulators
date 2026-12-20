@@ -36,7 +36,7 @@ def stateOf (c : Case) (a : Array Word) : State :=
   let nzcv := word a wNzcv
   { x := fun i => if i < 31 then word a i else 0
     sp := word a wSp
-    q := fun i => word a (wQ + 2 * i + 1) ++ word a (wQ + 2 * i)
+    q := fun i => (word a (wQ + 2 * i), word a (wQ + 2 * i + 1))
     n := nzcv.getLsbD 31, z := nzcv.getLsbD 30, c := nzcv.getLsbD 29, v := nzcv.getLsbD 28
     fpsr := word a wFpsr
     fpcr := word a wFpcr

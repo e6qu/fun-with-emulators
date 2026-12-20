@@ -108,7 +108,8 @@ inductive Insn where
 structure State where
   x : Nat → Word
   sp : Word
-  q : Nat → BitVec 128
+  /-- Each SIMD&FP register's 128 bits: its low 64, its high 64. -/
+  q : Nat → Word × Word
   n : Bool
   z : Bool
   c : Bool
@@ -166,7 +167,7 @@ def wrsp (s : State) (d : Nat) (w : Word) : State :=
   if d = 31 then { s with sp := w } else { s with x := fun i => if i = d then w else s.x i }
 
 /-- SIMD&FP register `t` written. -/
-def wrq (s : State) (t : Nat) (w : BitVec 128) : State :=
+def wrq (s : State) (t : Nat) (w : Word × Word) : State :=
   { s with q := fun i => if i = t then w else s.q i }
 
 /-- The cell at `a` written. -/
@@ -199,6 +200,15 @@ def goto (s : State) (to : Nat) : Next := .go { s with pc := to }
 
 end State
 
+/-- A word's low 32 bits. -/
+def lo32 (w : Word) : Nat := w.toNat % 2 ^ 32
+
+/-- A word's high 32 bits. -/
+def hi32 (w : Word) : Nat := w.toNat / 2 ^ 32
+
+/-- The word of high half `h` and low half `l` (each taken to 32 bits). -/
+def halves (h l : Nat) : Word := BitVec.ofNat 64 (h % 2 ^ 32 * 2 ^ 32 + l % 2 ^ 32)
+
 /-- Whether address `a` is a multiple of `k`. -/
 def Word.aligned (a : Word) (k : Nat) : Bool := a.toNat % k == 0
 
@@ -224,16 +234,14 @@ def exec (ctx : Ctx) (i : Insn) (s : State) : Next :=
     if Word.aligned a 8 then (s.wr t (s.mem a)).next else .stop .fault s
   | .ldrw t n off =>
     let a := addr n off
-    if Word.aligned a 8 then (s.wr t (((s.mem a).extractLsb' 0 32).zeroExtend 64)).next
-    else if Word.aligned a 4 then
-      (s.wr t (((s.mem (a - 4)).extractLsb' 32 32).zeroExtend 64)).next
+    if Word.aligned a 8 then (s.wr t (BitVec.ofNat 64 (lo32 (s.mem a)))).next
+    else if Word.aligned a 4 then (s.wr t (BitVec.ofNat 64 (hi32 (s.mem (a - 4))))).next
     else .stop .fault s
   | .strw t n off =>
     let a := addr n off
-    let w := (s.rd t).extractLsb' 0 32
-    if Word.aligned a 8 then (s.put a ((s.mem a).extractLsb' 32 32 ++ w)).next
-    else if Word.aligned a 4 then
-      (s.put (a - 4) (w ++ (s.mem (a - 4)).extractLsb' 0 32)).next
+    let w := (s.rd t).toNat
+    if Word.aligned a 8 then (s.put a (halves (hi32 (s.mem a)) w)).next
+    else if Word.aligned a 4 then (s.put (a - 4) (halves w (lo32 (s.mem (a - 4))))).next
     else .stop .fault s
   | .ldp t₁ t₂ n off =>
     let a := addr n off
@@ -245,16 +253,14 @@ def exec (ctx : Ctx) (i : Insn) (s : State) : Next :=
     else .stop .fault s
   | .ldpq t₁ t₂ n off =>
     let a := addr n off
-    let qw (b : Word) : BitVec 128 := s.mem (b + 8) ++ s.mem b
+    let qw (b : Word) : Word × Word := (s.mem b, s.mem (b + 8))
     if Word.aligned a 8 then ((s.wrq t₁ (qw a)).wrq t₂ (qw (a + 16))).next
     else .stop .fault s
   | .stpq t₁ t₂ n off =>
     let a := addr n off
-    let lo (v : BitVec 128) : Word := v.extractLsb' 0 64
-    let hi (v : BitVec 128) : Word := v.extractLsb' 64 64
     if Word.aligned a 8 then
-      ((((s.put a (lo (s.q t₁))).put (a + 8) (hi (s.q t₁))).put (a + 16) (lo (s.q t₂))).put
-        (a + 24) (hi (s.q t₂))).next
+      ((((s.put a (s.q t₁).1).put (a + 8) (s.q t₁).2).put (a + 16) (s.q t₂).1).put
+        (a + 24) (s.q t₂).2).next
     else .stop .fault s
   | .mrs t r =>
     let w := match r with

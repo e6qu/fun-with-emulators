@@ -4,58 +4,62 @@ import Mathlib.Data.BitVec
 /-!
 # What the gate's proofs take of words and their halves
 
-Alignment of an address a whole number of bytes past an aligned one, and
-the halves of a word put together again: each proved from Lean's own
-definitions of bit vectors.
+Alignment of an address a whole number of bytes past an aligned one, a
+word's halves put together and taken apart again, and the flags as `mrs`
+reads them and `msr` sets them: each proved from Lean's own definitions of
+bit vectors and numbers.
 -/
 
 open Arm
 
 namespace Fwe.Gate
 
-/-- An address `k` bytes past `B` (a multiple of 8) is aligned to `n`
-(which divides 8) as `k` is. -/
-theorem aligned_add {B : Word} (hB : B.toNat % 8 = 0) (k n : Nat) (hn : n ∣ 8) :
-    Word.aligned (B + BitVec.ofNat 64 k) n = (k % n == 0) := by
-  unfold Word.aligned
-  have h64 : n ∣ 2 ^ 64 := Nat.dvd_trans hn (by norm_num)
-  have hBn : B.toNat % n = 0 :=
-    Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hn (Nat.dvd_of_mod_eq_zero hB))
-  rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_mod_of_dvd _ h64, Nat.add_mod, hBn,
-    Nat.mod_mod_of_dvd _ h64, Nat.zero_add, Nat.mod_mod]
+/-- An address `k` bytes past `B` (a multiple of 8) is a multiple of 8 as
+`k` is. -/
+theorem aligned_add8 {B : Word} (hB : B.toNat % 8 = 0) (k : Nat) :
+    Word.aligned (B + BitVec.ofNat 64 k) 8 = (k % 8 == 0) := by
+  simp only [Word.aligned, BitVec.toNat_add, BitVec.toNat_ofNat, Nat.reducePow]
+  congr 1
+  omega
 
-/-- `B` itself (a multiple of 8) is aligned to any `n` dividing 8. -/
-theorem aligned_base {B : Word} (hB : B.toNat % 8 = 0) (n : Nat) (hn : n ∣ 8) :
-    Word.aligned B n = true := by
-  unfold Word.aligned
-  have hBn : B.toNat % n = 0 :=
-    Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hn (Nat.dvd_of_mod_eq_zero hB))
-  simp [hBn]
+/-- An address `k` bytes past `B` (a multiple of 8) is a multiple of 4 as
+`k` is. -/
+theorem aligned_add4 {B : Word} (hB : B.toNat % 8 = 0) (k : Nat) :
+    Word.aligned (B + BitVec.ofNat 64 k) 4 = (k % 4 == 0) := by
+  simp only [Word.aligned, BitVec.toNat_add, BitVec.toNat_ofNat, Nat.reducePow]
+  congr 1
+  omega
 
-theorem lo_append (x y : BitVec 32) : (x ++ y).extractLsb' 0 32 = y := by
-  ext i hi
-  simp [BitVec.getElem_extractLsb', BitVec.getLsbD_append, hi, BitVec.getLsbD_eq_getElem]
+theorem aligned_base8 {B : Word} (hB : B.toNat % 8 = 0) : Word.aligned B 8 = true := by
+  simp [Word.aligned, hB]
 
-theorem hi_append (x y : BitVec 32) : (x ++ y).extractLsb' 32 32 = x := by
-  ext i hi
-  have h : ¬ 32 + i < 32 := by omega
-  simp [BitVec.getElem_extractLsb', BitVec.getLsbD_append, h, hi, BitVec.getLsbD_eq_getElem]
+theorem aligned_base4 {B : Word} (hB : B.toNat % 8 = 0) : Word.aligned B 4 = true := by
+  have h : B.toNat % 4 = 0 := by omega
+  simp [Word.aligned, h]
 
-/-- A SIMD&FP register stored as two cells and loaded again. -/
-theorem hi_lo (v : BitVec 128) : v.extractLsb' 64 64 ++ v.extractLsb' 0 64 = v := by
-  ext i hi
-  by_cases h : i < 64
-  · simp [BitVec.getElem_append, BitVec.getElem_extractLsb', h, BitVec.getLsbD_eq_getElem, hi]
-  · have e : 64 + (i - 64) = i := by omega
-    have h' : i - 64 < 64 := by omega
-    simp [BitVec.getElem_append, BitVec.getElem_extractLsb', h, h', e,
-      BitVec.getLsbD_eq_getElem, hi]
+theorem lo32_halves (h l : Nat) : lo32 (halves h l) = l % 2 ^ 32 := by
+  simp only [lo32, halves, BitVec.toNat_ofNat, Nat.reducePow]
+  omega
 
-/-- A word whose high half is zero, its low half taken and widened again. -/
-theorem lo_widen (w : Word) (h : w.toNat < 2 ^ 32) :
-    (w.extractLsb' 0 32).zeroExtend 64 = w := by
+theorem hi32_halves (h l : Nat) : hi32 (halves h l) = h % 2 ^ 32 := by
+  simp only [hi32, halves, BitVec.toNat_ofNat, Nat.reducePow]
+  omega
+
+theorem halves_mod (h l : Nat) : halves h (l % 2 ^ 32) = halves h l := by
+  simp only [halves, Nat.mod_mod]
+
+/-- A word whose high half is zero, its low half widened again. -/
+theorem widen_lo32 (w : Word) (h : w.toNat < 2 ^ 32) : BitVec.ofNat 64 (lo32 w) = w := by
   apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_extractLsb', Nat.mod_eq_of_lt h]
+  simp only [lo32, BitVec.toNat_ofNat, Nat.reducePow] at h ⊢
+  omega
+
+/-- `n` (below `2 ^ 32`) widened is the word of it. -/
+theorem widen_nat (w : Word) (h : w.toNat < 2 ^ 32) :
+    BitVec.ofNat 64 (w.toNat % 2 ^ 32) = w := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_ofNat, Nat.reducePow] at h ⊢
+  omega
 
 /-- The flags, as `mrs nzcv` reads them and `msr nzcv` sets them again. -/
 theorem nzcv_back (s : State) :

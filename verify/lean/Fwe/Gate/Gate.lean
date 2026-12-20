@@ -81,9 +81,9 @@ structure Saved (s s' : State) (B x0 x30 : Word) : Prop where
   r30 : s'.mem (B + 240#64) = x30
   sp : s'.mem (B + 248#64) = s.sp
   nzcv : s'.mem (B + 264#64) = s.nzcvWord
-  q : ∀ i ∈ [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], s'.mem (B + BitVec.ofNat 64 (272 + 16 * i)) = (s.q i).extractLsb' 0 64 ∧
-    s'.mem (B + BitVec.ofNat 64 (280 + 16 * i)) = (s.q i).extractLsb' 64 64
-  fp : s'.mem (B + 784#64) = s.fpcr.extractLsb' 0 32 ++ s.fpsr.extractLsb' 0 32
+  q : ∀ i ∈ [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], s'.mem (B + BitVec.ofNat 64 (272 + 16 * i)) = (s.q i).1 ∧
+    s'.mem (B + BitVec.ofNat 64 (280 + 16 * i)) = (s.q i).2
+  fp : s'.mem (B + 784#64) = halves s.fpcr.toNat s.fpsr.toNat
   ret : s'.mem (B + 800#64) = s.x 30
   active : s'.mem (B + 808#64) = 1#64
   kept : ∀ k ∈ [816, 824, 832], s'.mem (B + BitVec.ofNat 64 k) = s.mem (B + BitVec.ofNat 64 k)
@@ -111,9 +111,10 @@ theorem gate_saves (ctx : Ctx) (s : State) (B : Word) (hpc : s.pc = 0) (L : Layo
   simp only [symAt, tsd] at *
   simp [run, gate, at_call, exec, State.wr, State.wrsp, State.wrq, State.put, State.rd,
     State.base, State.next, State.goto, hpc, hblk, a0, a1, a2, aG, aX0, aX30,
-    aligned_add hB, aligned_base hB, p0, p1, p2, pG, pX0, pX30, n0, n1, n2, nG, nX0, nX30,
-    add_assoc, add_sub_assoc, lo_append, hi_append, sym_fwe_gate_call]
-  constructor <;> simp [add_assoc, lo_append, hi_append]
+    aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, p1, p2, pG, pX0,
+    pX30, n0, n1, n2, nG, nX0, nX30, add_assoc, add_sub_assoc, lo32_halves, hi32_halves,
+    halves_mod, sym_fwe_gate_call]
+  constructor <;> simp [add_assoc, lo32_halves, hi32_halves, halves_mod]
   intro a ha hk
   simp [ha, hk _ (by decide)]
 
@@ -139,12 +140,12 @@ structure Restored (ctx : Ctx) (s s' : State) (B : Word) : Prop where
     (s.setNzcv (s.mem (B + 264#64))).z, (s.setNzcv (s.mem (B + 264#64))).c,
     (s.setNzcv (s.mem (B + 264#64))).v)
   q : ∀ i ∈ [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], s'.q i =
-    s.mem (B + BitVec.ofNat 64 (280 + 16 * i)) ++ s.mem (B + BitVec.ofNat 64 (272 + 16 * i))
+    (s.mem (B + BitVec.ofNat 64 (272 + 16 * i)), s.mem (B + BitVec.ofNat 64 (280 + 16 * i)))
   fpsr : s'.fpsr =
-    let w := ((s.mem (B + 784#64)).extractLsb' 0 32).zeroExtend 64
+    let w := BitVec.ofNat 64 (lo32 (s.mem (B + 784#64)))
     if w = s.fpsr then s.fpsr else w &&& ctx.fpsrMask
   fpcr : s'.fpcr =
-    let w := ((s.mem (B + 784#64)).extractLsb' 32 32).zeroExtend 64
+    let w := BitVec.ofNat 64 (hi32 (s.mem (B + 784#64)))
     if w = s.fpcr then s.fpcr else w &&& ctx.fpcrMask
   mem : ∀ a, s'.mem a = if a = B + 808#64 then 0#64 else s.mem a
 
@@ -154,11 +155,12 @@ theorem gate_restores (ctx : Ctx) (s : State) (B : Word) (C : Comes ctx s B) :
   obtain ⟨n0, n1, n2, nG, nX0, nX30⟩ := L.ne_base
   obtain ⟨hblk, hB, a0, a1, a2, aG, aX0, aX30, p0, p1, p2, pG, pX0, pX30⟩ := L
   simp only [symAt, tsd, at_call] at *
-  by_cases hs : ((s.mem (B + 784#64)).extractLsb' 0 32).zeroExtend 64 = s.fpsr <;>
-  by_cases hc : ((s.mem (B + 784#64)).extractLsb' 32 32).zeroExtend 64 = s.fpcr <;>
+  by_cases hs : BitVec.ofNat 64 (lo32 (s.mem (B + 784#64))) = s.fpsr <;>
+  by_cases hc : BitVec.ofNat 64 (hi32 (s.mem (B + 784#64))) = s.fpcr <;>
   simp [run, gate, exec, State.wr, State.wrsp, State.wrq, State.put, State.rd, State.base,
     State.next, State.goto, State.compare, State.setNzcv, hpc, h0, hq, hblk, a0, aG,
-    aligned_add hB, aligned_base hB, p0, pG, n0, nG, add_assoc, add_sub_assoc, hs, hc,
+    aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, pG, n0, nG,
+    add_assoc, add_sub_assoc, hs, hc,
     sub_eq_zero] <;>
   constructor <;> simp [hs, hc, add_assoc]
 
@@ -261,11 +263,11 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
       have hk : 280 + 16 * i < 808 ∧ 272 + 16 * i < 808 := by simp at hi; omega
       have hlo := blk (272 + 16 * i) hk.2 (by omega) (by simp at hi; omega)
       have hhi := blk (280 + 16 * i) hk.1 (by omega) (by simp at hi; omega)
-      rw [Rs.q i hi, hlo, hhi, (S.q i hi).1, (S.q i hi).2, hi_lo]
+      rw [Rs.q i hi, hlo, hhi, (S.q i hi).1, (S.q i hi).2]
     · have b := blk 784 (by decide) (by decide) (by decide)
       simp only [BitVec.ofNat_eq_ofNat] at b
-      have w : ((s₂.mem (B + 784#64)).extractLsb' 0 32).zeroExtend 64 = s₀.fpsr := by
-        rw [b, S.fp, lo_append, lo_widen _ hsr]
+      have w : BitVec.ofNat 64 (lo32 (s₂.mem (B + 784#64))) = s₀.fpsr := by
+        rw [b, S.fp, lo32_halves, widen_nat _ hsr]
       rw [Rs.fpsr]
       simp only [w]
       split
@@ -273,8 +275,8 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
       · exact msr
     · have b := blk 784 (by decide) (by decide) (by decide)
       simp only [BitVec.ofNat_eq_ofNat] at b
-      have w : ((s₂.mem (B + 784#64)).extractLsb' 32 32).zeroExtend 64 = s₀.fpcr := by
-        rw [b, S.fp, hi_append, lo_widen _ hcr]
+      have w : BitVec.ofNat 64 (hi32 (s₂.mem (B + 784#64))) = s₀.fpcr := by
+        rw [b, S.fp, hi32_halves, widen_nat _ hcr]
       rw [Rs.fpcr]
       simp only [w]
       split
