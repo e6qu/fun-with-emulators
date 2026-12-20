@@ -49,28 +49,19 @@ fn file_key(host: crate::ids::HostPid, fd: i32) -> Option<FileKey> {
 }
 
 /// Whether this process's descriptors `a` and `b` (of the same file) are
-/// one open file: a status flag changed through one shows through the
-/// other. `O_NONBLOCK` is turned and turned back, which changes nothing
-/// for a regular file or directory; another kind is taken to be one.
+/// one open file: a regular file's or a directory's by the description
+/// each is ([`crate::fdmarks::open_file`]); another kind (a socket, a
+/// pipe) is one description of its file.
 fn same_description(a: i32, b: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `stat`; plain host calls on the
-    // caller's descriptors, each flag restored.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstat(a, &mut st) != 0
-            || !matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR)
-        {
-            return true;
-        }
-        let (fa, fb) = (libc::fcntl(a, libc::F_GETFL), libc::fcntl(b, libc::F_GETFL));
-        if fa < 0 || fb < 0 {
-            return true;
-        }
-        libc::fcntl(a, libc::F_SETFL, fa ^ libc::O_NONBLOCK);
-        let shared = libc::fcntl(b, libc::F_GETFL) != fb;
-        libc::fcntl(a, libc::F_SETFL, fa);
-        shared
+    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-parameter.
+    if unsafe { libc::fstat(a, &mut st) } != 0
+        || !matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR)
+    {
+        return true;
     }
+    crate::fdmarks::open_file(a) == crate::fdmarks::open_file(b)
 }
 
 /// `sync_file_range`'s flags.
@@ -211,8 +202,8 @@ impl<P: Platform> Kernel<P> {
     /// table, filesystem view, handlers, I/O context and semaphore undo
     /// list only with its own threads (a fork child has copies); two
     /// descriptors are the same open file if they name the same socket or
-    /// pipe, or the same file and, in the caller, share their status flags
-    /// (one is a copy of the other).
+    /// pipe, or the same file and, in the caller, the same open file
+    /// description.
     pub(crate) fn sys_kcmp(&mut self, pid1: u64, pid2: u64, ty: u64, i1: u64, i2: u64) -> i64 {
         let host = |p: u64| -> Result<crate::ids::HostPid, i32> {
             let p = p as i32;

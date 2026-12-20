@@ -173,6 +173,8 @@ pub enum Count {
     /// ([`crate::inotify::watched_events`]): its instances in the high 32
     /// bits, the events its watches ask for, together, in the low ones.
     Watched = 8,
+    /// Open file descriptions numbered ([`crate::fdmarks::fresh_open`]).
+    OpenFiles = 9,
 }
 
 /// Room for the counts.

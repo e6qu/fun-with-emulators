@@ -1,8 +1,9 @@
 //! The process's mappings as `/proc/self/maps`, `/proc/self/smaps`,
 //! `PROCMAP_QUERY`, `mincore` and `/proc/self/status` report them: the
 //! program and its stack, a file mapped from an offset, a shared mapping
-//! with a page made read-only in the middle, locked memory, and a mapping
-//! gone once unmapped. It prints what it observed, in terms that do not
+//! with a page made read-only in the middle, locked memory, a mapping
+//! gone once unmapped, and two mappings of a file side by side that are
+//! one only through one open file. It prints what it observed, in terms that do not
 //! depend on where things were placed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
@@ -14,6 +15,14 @@ const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MAP_PRIVATE: i32 = 2;
 const MAP_ANONYMOUS: i32 = 0x20;
+const MAP_FIXED: i32 = 0x10;
+const O_RDONLY: i32 = 0;
+const O_RDWR: i32 = 2;
+const O_CREAT: i32 = 0o100;
+const AF_UNIX: i32 = 1;
+const SOCK_STREAM: i32 = 1;
+const SOL_SOCKET: i32 = 1;
+const SCM_RIGHTS: i32 = 1;
 /// `_IOWR('f', 17, struct procmap_query)`, passed as the `int` the C
 /// library takes (its top bit set).
 const PROCMAP_QUERY: i32 = 0xc068_6611_u32 as i32;
@@ -58,6 +67,124 @@ unsafe extern "C" {
     fn pwrite(fd: i32, buf: *const u8, len: usize, off: i64) -> isize;
     fn pread(fd: i32, buf: *mut u8, len: usize, off: i64) -> isize;
     fn ftruncate(fd: i32, len: i64) -> i32;
+    fn dup(fd: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn unlink(path: *const c_char) -> i32;
+    fn getpid() -> i32;
+    fn socketpair(domain: i32, ty: i32, proto: i32, sv: *mut i32) -> i32;
+    fn sendmsg(fd: i32, m: *const Msghdr, flags: i32) -> isize;
+    fn recvmsg(fd: i32, m: *mut Msghdr, flags: i32) -> isize;
+}
+
+/// A `struct msghdr` as the kernel takes it.
+#[repr(C)]
+struct Msghdr {
+    name: *mut u8,
+    namelen: u32,
+    iov: *mut [usize; 2],
+    iovlen: usize,
+    control: *mut u8,
+    controllen: usize,
+    flags: i32,
+}
+
+/// Send descriptor `fd` on socket `s` (`SCM_RIGHTS`), or receive one
+/// (`fd` -1): the descriptor received.
+fn pass_fd(s: i32, fd: i32) -> i32 {
+    let mut byte = [0u8; 1];
+    let mut iov = [byte.as_mut_ptr() as usize, 1];
+    // A cmsghdr: its length, level and type, then the descriptor.
+    let mut control = [0u8; 24];
+    control[0..8].copy_from_slice(&20u64.to_ne_bytes());
+    control[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
+    control[12..16].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
+    control[16..20].copy_from_slice(&fd.to_ne_bytes());
+    let mut m = Msghdr {
+        name: std::ptr::null_mut(),
+        namelen: 0,
+        iov: &mut iov,
+        iovlen: 1,
+        control: control.as_mut_ptr(),
+        controllen: 24,
+        flags: 0,
+    };
+    // SAFETY: a valid message of valid buffers.
+    unsafe {
+        if fd >= 0 {
+            sendmsg(s, &m, 0);
+            fd
+        } else {
+            recvmsg(s, &mut m, 0);
+            i32::from_ne_bytes(control[16..20].try_into().unwrap())
+        }
+    }
+}
+
+/// How many lines `/proc/self/maps` lists for the first two pages of a
+/// file mapped shared side by side, the first through descriptor `a`,
+/// the second through `b`.
+fn side_by_side(a: i32, b: i32, page: usize) -> usize {
+    // SAFETY: mappings this function makes and unmaps.
+    unsafe {
+        let m = mmap(std::ptr::null_mut(), 2 * page, PROT_READ, MAP_SHARED, a, 0);
+        mmap(m.add(page), page, PROT_READ, MAP_SHARED | MAP_FIXED, b, page as i64);
+        let n = perms_over(m as u64, m as u64 + 2 * page as u64).len();
+        munmap(m, 2 * page);
+        n
+    }
+}
+
+/// Two mappings side by side of one file, at offsets that follow on, are
+/// one line of the listing when they map one open file (through a
+/// duplicate, a descriptor received twice, or a fork child's inherited
+/// descriptor beside the mapping it inherited) and two when they map two
+/// opens of it (a file opened twice, a memfd opened again through
+/// `/proc/self/fd`).
+fn merges(memfd: i32, page: usize) {
+    // SAFETY: plain C library calls on descriptors and mappings of this
+    // function's.
+    unsafe {
+        let path = CString::new(format!("/tmp/maps-merge-{}", getpid())).unwrap();
+        // (Each pair opened alike: a mapping of a file open for writing
+        // can be made writable, which sets it apart from one that cannot.)
+        let made = open(path.as_ptr(), O_RDWR | O_CREAT, 0o600);
+        ftruncate(made, 2 * page as i64);
+        let one = open(path.as_ptr(), O_RDONLY);
+        let two = open(path.as_ptr(), O_RDONLY);
+        unlink(path.as_ptr());
+        let dup_one = dup(one);
+        let again = CString::new(format!("/proc/self/fd/{memfd}")).unwrap();
+        let reopened = open(again.as_ptr(), O_RDWR);
+        let dup_memfd = dup(memfd);
+        let mut sv = [0i32; 2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, sv.as_mut_ptr());
+        pass_fd(sv[0], memfd);
+        pass_fd(sv[0], memfd);
+        let (got1, got2) = (pass_fd(sv[1], -1), pass_fd(sv[1], -1));
+        println!(
+            "merge: a duplicate's {} {}, received twice {}, opened twice {}, opened again {}",
+            side_by_side(one, dup_one, page),
+            side_by_side(memfd, dup_memfd, page),
+            side_by_side(got1, got2, page),
+            side_by_side(one, two, page),
+            side_by_side(memfd, reopened, page),
+        );
+        let m = mmap(std::ptr::null_mut(), 2 * page, PROT_READ, MAP_SHARED, memfd, 0);
+        munmap(m.add(page), page);
+        let child = fork();
+        if child == 0 {
+            let fd = dup(memfd);
+            mmap(m.add(page), page, PROT_READ, MAP_SHARED | MAP_FIXED, fd, page as i64);
+            _exit(perms_over(m as u64, m as u64 + 2 * page as u64).len() as i32);
+        }
+        let mut status = 0;
+        waitpid(child, &mut status, 0);
+        println!("merge: beside an inherited mapping {}", (status >> 8) & 0xff);
+        munmap(m, page);
+        for fd in [made, one, two, dup_one, reopened, dup_memfd, got1, got2, sv[0], sv[1]] {
+            close(fd);
+        }
+    }
 }
 
 /// The lines of `/proc/self/maps` as (start, end, perms, offset, name).
@@ -252,6 +379,7 @@ fn main() {
             line.3 / page as u64,
             (line.1 - line.0) / page as u64
         );
+        merges(fd, page);
 
         // Shared memory with its middle page made read-only.
         let rw = PROT_READ | PROT_WRITE;

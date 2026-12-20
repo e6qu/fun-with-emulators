@@ -311,7 +311,7 @@ mod tests {
             noexec: false,
             nowrite: true,
             sealed: false,
-            object: Object { name, dev: 3, ino: 9, offset: 0x2000, held: None },
+            object: Object { name, dev: 3, ino: 9, open: 5, offset: 0x2000, held: None },
             label: Some(b"[anon:x]".as_slice().into()),
         };
         let file: std::fs::File = tempfile_in_target();

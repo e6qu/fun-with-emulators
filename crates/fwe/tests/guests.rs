@@ -10883,6 +10883,8 @@ fn sysv_semaphore_between_threads() {
 const MAPS: &str = "program: listed with its code executable: true\n\
     stack: rw-p\n\
     file: r--p /memfd:maps-test (deleted), from page 1, 2 pages\n\
+    merge: a duplicate's 1 1, received twice 1, opened twice 2, opened again 2\n\
+    merge: beside an inherited mapping 1\n\
     shared: rw-s r--s rw-s\n\
     mlock: 0, locked pages resident: true, smaps Locked true, Rss true\n\
     status: VmLck covers it: true\n\
@@ -10898,8 +10900,9 @@ const MAPS: &str = "program: listed with its code executable: true\n\
 
 /// `/proc/self/maps` and `smaps` list the program, its stack, a file
 /// mapped from an offset, protections changed in the middle of a mapping
-/// and locked memory; `mincore`, `VmLck` and `PROCMAP_QUERY` agree, and an
-/// unmapped range is gone.
+/// and locked memory; `mincore`, `VmLck` and `PROCMAP_QUERY` agree, an
+/// unmapped range is gone, and mappings side by side of a file are one
+/// line only through one open file, as Linux merges them.
 #[test]
 fn proc_maps_lists_the_mappings() {
     let out = fwe(&rust_guest("maps"), &[]);

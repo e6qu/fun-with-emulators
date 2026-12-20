@@ -705,6 +705,49 @@ fn markable(fd: i32) -> bool {
     ok && matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFCHR | libc::S_IFBLK)
 }
 
+/// Whether `a` and `b` (two descriptors of one regular file or directory)
+/// are the same open file description, as `dup` makes, not two opens of it.
+/// macOS reports no identity of a description; its no-cache flag
+/// (`F_NOCACHE`) is the description's, though, which `F_GETFL` reports
+/// (`FNOCACHE`), and which changes only how the host caches the file's
+/// data: `b` sees `a`'s flag change if they are one. (The description's
+/// no-`SIGPIPE` flag, the other such, is fwe's mark of a Landlock refusal,
+/// [`mark_landlock_denied`].) The flag is put back as it was.
+#[cfg(target_os = "macos")]
+pub fn same_open_file(a: i32, b: i32) -> bool {
+    /// The description's `fg_flag` bit `F_NOCACHE` sets (XNU's
+    /// `bsd/sys/fcntl.h`, kernel-only).
+    const FNOCACHE: libc::c_int = 0x0004_0000;
+    // SAFETY: `fcntl` reads the descriptions' flags and sets one; no
+    // pointer is passed.
+    unsafe {
+        let was = libc::fcntl(a, libc::F_GETFL);
+        if was < 0 || libc::fcntl(b, libc::F_GETFL) != was {
+            return false;
+        }
+        let on = was & FNOCACHE != 0;
+        if libc::fcntl(a, libc::F_NOCACHE, libc::c_int::from(!on)) < 0 {
+            return false;
+        }
+        let same = (libc::fcntl(b, libc::F_GETFL) & FNOCACHE != 0) != on;
+        libc::fcntl(a, libc::F_NOCACHE, libc::c_int::from(on));
+        same
+    }
+}
+
+/// [`same_open_file`], asked of Linux (`kcmp`), where the kernel's unit
+/// tests run on Linux.
+#[cfg(not(target_os = "macos"))]
+pub fn same_open_file(a: i32, b: i32) -> bool {
+    const KCMP_FILE: libc::c_int = 0;
+    // SAFETY: `getpid` takes nothing; `kcmp` compares two descriptors of
+    // this process and reads no memory.
+    unsafe {
+        let me = libc::getpid();
+        libc::syscall(libc::SYS_kcmp, me, me, KCMP_FILE, a, b) == 0
+    }
+}
+
 /// A host `stat`'s device number as Linux's: macOS's `dev_t` is a signed
 /// 32-bit word, and a number of Linux's encoding with a minor of `0x80000`
 /// or more (a tmpfs's of fwe's store) has its top bit set, which widened
@@ -3034,6 +3077,33 @@ mod tests {
             assert_eq!(host_sigset(mask), host_sigset_of(mask), "signal {sig}");
         }
         assert_eq!(host_sigset(u64::MAX), host_sigset_of(u64::MAX));
+    }
+
+    /// A duplicate is the same open file and a second open of the file is
+    /// not, either way round, and asking leaves each as it was: what
+    /// [`same_open_file`] takes of the host.
+    #[test]
+    fn a_duplicate_is_the_same_open_file_and_a_second_open_is_not() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("fwe-same-open-{}", std::process::id()));
+        let one = std::fs::File::create(&path).unwrap();
+        let two = std::fs::File::open(&path).unwrap();
+        let dup = one.try_clone().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (one, two, dup) = (one.as_raw_fd(), two.as_raw_fd(), dup.as_raw_fd());
+        for _ in 0..2 {
+            assert!(same_open_file(one, dup));
+            assert!(same_open_file(dup, one));
+            assert!(!same_open_file(one, two));
+            assert!(!same_open_file(two, dup));
+        }
+        #[cfg(target_os = "macos")]
+        // SAFETY: reads the flags of descriptors this test holds.
+        unsafe {
+            for fd in [one, two, dup] {
+                assert_eq!(libc::fcntl(fd, libc::F_GETFL) & 0x0004_0000, 0);
+            }
+        }
     }
 
     /// How a forked child that writes a byte at `addr` ends: `None` if it

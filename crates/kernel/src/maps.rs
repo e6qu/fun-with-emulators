@@ -48,6 +48,10 @@ pub struct Object {
     /// Linux's device number and inode of the file.
     pub dev: u64,
     pub ino: u64,
+    /// The open file it was mapped through ([`crate::fdmarks::open_file`];
+    /// 0 for anonymous memory): Linux merges two mappings only of the same
+    /// open file, not of two opens of one file.
+    pub open: u64,
     /// The offset into it of the mapping's start, in bytes.
     pub offset: u64,
     /// The file itself, where it has no name to be found by.
@@ -55,14 +59,16 @@ pub struct Object {
 }
 
 impl Object {
-    /// A file mapped from `offset`, named `path`, whose metadata is `st`.
-    pub fn file(path: Vec<u8>, st: &fwe_abi::Stat, offset: u64) -> Object {
-        Object { name: Name::Path(path.into()), dev: st.st_dev, ino: st.st_ino, offset, held: None }
+    /// A file mapped from `offset` through open file `open`, named `path`,
+    /// whose metadata is `st`.
+    pub fn file(path: Vec<u8>, st: &fwe_abi::Stat, open: u64, offset: u64) -> Object {
+        let name = Name::Path(path.into());
+        Object { name, dev: st.st_dev, ino: st.st_ino, open, offset, held: None }
     }
 
     /// Anonymous memory, `name`d.
     fn anonymous(name: Name) -> Object {
-        Object { name, dev: 0, ino: 0, offset: 0, held: None }
+        Object { name, dev: 0, ino: 0, open: 0, offset: 0, held: None }
     }
 }
 
@@ -124,6 +130,7 @@ impl Mapping for Area {
             && self.sealed == next.sealed
             && a.dev == b.dev
             && a.ino == b.ino
+            && a.open == b.open
             && a.offset.wrapping_add(moved) == b.offset
             && a.name == b.name
             && self.label == next.label
@@ -160,7 +167,8 @@ impl Area {
     /// holds one, is pushed on `held` and named by its place there; with
     /// no `held` (a record written for a fresh process) it is left out.
     pub fn encode(&self, e: &mut crate::snapshot::Enc, held: Option<&mut Vec<HeldFile>>) {
-        for v in [self.prot, self.object.dev, self.object.ino, self.object.offset] {
+        let o = &self.object;
+        for v in [self.prot, o.dev, o.ino, o.open, o.offset] {
             e.u64(v);
         }
         e.bool(self.shared);
@@ -191,7 +199,7 @@ impl Area {
     /// The area [`Area::encode`] wrote; its file, if it named one, taken
     /// from `held` (by its place there, counted from 1).
     pub fn decode(d: &mut crate::snapshot::Dec, held: &[Option<HeldFile>]) -> Area {
-        let (prot, dev, ino, offset) = (d.u64(), d.u64(), d.u64(), d.u64());
+        let (prot, dev, ino, open, offset) = (d.u64(), d.u64(), d.u64(), d.u64(), d.u64());
         let (shared, locked, noexec, nowrite, sealed) =
             (d.bool(), d.bool(), d.bool(), d.bool(), d.bool());
         let name = match d.u8() {
@@ -204,7 +212,7 @@ impl Area {
         let label = Some(d.bytes()).filter(|l| !l.is_empty()).map(Into::into);
         let file = d.u64() as usize;
         let held = file.checked_sub(1).and_then(|i| held.get(i).cloned()).flatten();
-        let object = Object { name, dev, ino, offset, held };
+        let object = Object { name, dev, ino, open, offset, held };
         Area { prot, shared, locked, noexec, nowrite, sealed, object, label }
     }
 
@@ -520,7 +528,9 @@ impl Record {
     /// An ELF image `elf` was loaded `bias` bytes from its addresses, for
     /// pages of `page` bytes: each segment maps the file `name` (whose
     /// device and inode are `id`) as far as the file has its contents, and
-    /// anonymous memory (zeroed) beyond, as Linux's loader maps it.
+    /// anonymous memory (zeroed) beyond, as Linux's loader maps it. The
+    /// loader's open of the file is an open file of its own, which every
+    /// segment maps.
     pub fn loaded(
         &mut self,
         elf: &fwe_elf::Elf<'_>,
@@ -530,6 +540,7 @@ impl Record {
         id: (u64, u64),
     ) {
         let up = |a: u64| (a + page - 1) & !(page - 1);
+        let open = crate::fdmarks::fresh_open();
         for ph in elf.loads() {
             let mut prot = 0;
             for (on, bit) in [
@@ -548,6 +559,7 @@ impl Record {
                 name: name.clone(),
                 dev: id.0,
                 ino: id.1,
+                open,
                 offset: ph.offset.saturating_sub(ph.vaddr + bias - start),
                 held: None,
             };
@@ -1346,6 +1358,7 @@ mod tests {
             name: Name::Path(path.as_bytes().into()),
             dev: 0x803,
             ino: 42,
+            open: 7,
             offset,
             held: None,
         })
@@ -1378,6 +1391,7 @@ mod tests {
             |a: &mut Area| a.sealed = true,
             |a: &mut Area| a.object.dev += 1,
             |a: &mut Area| a.object.ino += 1,
+            |a: &mut Area| a.object.open += 1,
             |a: &mut Area| a.object.name = Name::Path(b"/lib/y.so"[..].into()),
             |a: &mut Area| a.object.name = Name::Heap,
             |a: &mut Area| a.label = Some(b"[anon:x]"[..].into()),

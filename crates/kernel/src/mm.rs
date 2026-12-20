@@ -2341,12 +2341,13 @@ impl<P: Platform> Kernel<P> {
             }
             Some(st) => {
                 let path = self.fs_opt().map_or_else(Vec::new, |f| f.fd_target(fd as i32));
+                let open = crate::fdmarks::open_file(fd as i32);
                 let mut record = crate::maps::record();
                 let mut locked = false;
                 for ((from, plen), held) in pieces.into_iter().zip(held) {
                     let object = crate::maps::Object {
                         held,
-                        ..crate::maps::Object::file(path.clone(), &st, from)
+                        ..crate::maps::Object::file(path.clone(), &st, open, from)
                     };
                     let at = r as u64 + (from - offset);
                     locked = record.mapped(at, plen, prot, shared, Some(object));

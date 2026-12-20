@@ -465,13 +465,20 @@ fn start_aux_ids(options: &Options) -> Result<fwe_kernel::AuxIds, Error> {
 
 /// Apply [`Options::exec_state`] to a new kernel. A program fwe was handed
 /// by descriptor (`--exe-fd`), run as `/dev/fd/N`, came through the mount
-/// the guest's descriptor `N` was opened in.
+/// the guest's descriptor `N` was opened in. With none, the descriptors
+/// the process started with are numbered as open files
+/// ([`fwe_kernel::fdmarks::adopt_all`]).
 fn apply_exec_state<P: fwe_kernel::Platform>(
     k: &mut Kernel<P>,
     options: &Options,
     path: &Path,
 ) -> Result<(), Error> {
-    let Some(text) = &options.exec_state else { return Ok(()) };
+    let Some(text) = &options.exec_state else {
+        // The first fwe process: the files it was started with are open
+        // files fwe did not open, two of which can be one.
+        fwe_kernel::fdmarks::adopt_all(&fwe_kernel::fdtable::open_fds());
+        return Ok(());
+    };
     let state = unhex(text).ok_or_else(|| Error::Unsupported("malformed --exec-state".into()))?;
     k.restore_exec_state(&state).map_err(Error::Unsupported)?;
     let n = path

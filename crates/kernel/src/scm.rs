@@ -1108,6 +1108,9 @@ pub fn receive(ctl: &[u8], room: usize, peek: bool) -> Incoming {
             // A SOCK_SEQPACKET or ping socket of fwe's is one here too.
             crate::net::adopt(fd);
         }
+        // A file a process of the host's sent is an open file of its own,
+        // or one this process has already.
+        crate::fdmarks::adopt_all(&fds);
         return Incoming { fds, creds: None, dropped };
     };
     // Those that came in the bundle, back in their places.
@@ -1149,6 +1152,7 @@ pub fn receive(ctl: &[u8], room: usize, peek: bool) -> Incoming {
             crate::net::received(fd);
         }
     }
+    crate::fdmarks::adopt_all(&fds);
     Incoming { fds, creds: m.creds, dropped }
 }
 
