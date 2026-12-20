@@ -214,7 +214,7 @@ fn same_as_held(r: &BTreeMap<i32, Record>, fd: i32, (dev, ino): (u64, u64)) -> O
 
 /// [`adopt`] of `fd`, whose host `stat` is `st`.
 fn adopt_as(fd: i32, st: &libc::stat) -> u64 {
-    let (dev, ino) = (crate::host::dev_of(st), st.st_ino as u64);
+    let (dev, ino) = (crate::host::dev_of(st), st.st_ino);
     let mut r = records();
     let file = same_as_held(&r, fd, (dev, ino)).unwrap_or_else(fresh_open);
     let rec = Record { dev, ino, origin: None, mark: None, net: None, open: None, file };
