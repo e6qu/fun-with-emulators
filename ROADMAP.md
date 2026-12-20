@@ -166,7 +166,7 @@ Held in CI against the same work natively on the same runner
 | thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
 | start-up; Chromium's page load | 4× |
-| a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
+| a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU time 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
 

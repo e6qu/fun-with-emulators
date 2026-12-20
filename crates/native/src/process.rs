@@ -490,6 +490,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             // SAFETY: [ptr] this is the child, its only thread the caller,
             // which holds the lock.
             unsafe { KERNEL.forked_child(&kernel) };
+            // Its own sampler, if the parent had one.
+            crate::profile::forked();
         }
         (if pid < 0 { e } else { pid as i64 }, shown)
     };

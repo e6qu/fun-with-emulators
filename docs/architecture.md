@@ -250,6 +250,15 @@ records:
   the pages it copied or made since the fork (each a fault its fork costs
   beyond the host's): those of fwe's own data by offset in fwe's image,
   and the others counted by memory tag (`malloc`'s zones, stacks).
+- **`FWE_PROFILE=<dir>`** has the process sample itself, with no
+  privilege, about a thousand times a second: a thread of fwe's suspends
+  each thread that ran since its last look for as long as it takes to
+  read its registers and walk its frame records. The thread's user time
+  since then goes to its program counter and that stack, and its system
+  time to the stack it entered the kernel from. The profile is written to
+  `<dir>/<pid>-<start>.txt` every second and as the program ends or runs
+  another. The benchmarks measure fwe's share of a computing program's
+  CPU time by it.
 - All are passed on across `execve` and `fork`. A failed code preparation
   is noted with its reason (no room for stubs, say), and the guest gets
   `ENOMEM`.
