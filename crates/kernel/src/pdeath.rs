@@ -70,8 +70,7 @@ fn start() {
     });
     if started.is_err() {
         KNOWN.store(0, SeqCst);
-        // SAFETY: the kqueue made above, of no one else's.
-        unsafe { libc::close(kq) };
+        crate::host::sys::close(kq);
         WATCHING.store(false, SeqCst);
     }
 }
@@ -141,16 +140,14 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
 #[cfg(target_os = "macos")]
 fn watch_parent() -> Option<(i32, i32)> {
     let named = crate::reaper::linux_parent();
-    // SAFETY: getppid cannot fail.
-    let parent = named.map_or_else(|| unsafe { libc::getppid() }, |p| p.0.get());
+    let parent = named.map_or_else(crate::host::sys::getppid, |p| p.0.get());
     if parent <= 1 {
         return None;
     }
     // Still the parent once watched: one that ended between is not.
     let same = || match named {
         Some(p) => crate::procreg::alive(p),
-        // SAFETY: getppid cannot fail.
-        None => (unsafe { libc::getppid() }) == parent,
+        None => crate::host::sys::getppid() == parent,
     };
     // SAFETY: plain host calls on a kqueue of fwe's own, in its reserved
     // range, where the guest's closing of its descriptors (as a program
@@ -225,8 +222,7 @@ fn deliver(sig: u64) {
             crate::host::kill_process(crate::host::pid(), h);
         }
         None => {
-            // SAFETY: getuid cannot fail.
-            let uid = unsafe { libc::getuid() };
+            let uid = crate::host::sys::getuid();
             let info = crate::thread::SigInfo {
                 code: fwe_abi::signal::SI_KERNEL,
                 uid,

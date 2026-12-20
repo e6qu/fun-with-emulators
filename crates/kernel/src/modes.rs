@@ -551,17 +551,13 @@ fn last() -> i32 {
 }
 
 fn fstat(fd: i32) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 { Err(last()) } else { Ok(st) }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 { Err(last()) } else { Ok(st) }
 }
 
 fn fstatat(dir: i32, name: &CStr) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` NUL-terminated; `dir` live; a valid out-parameter.
-    let r = unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let r = crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW);
     if r != 0 { Err(last()) } else { Ok(st) }
 }
 

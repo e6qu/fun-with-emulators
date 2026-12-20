@@ -208,8 +208,7 @@ pub fn before_exec(keep: Option<i32>) {
     }
     for fd in all_fds() {
         if !crate::fdtable::guest_visible(fd) && Some(fd) != keep {
-            // SAFETY: a plain host call; the descriptor is not used again.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
     }
 }

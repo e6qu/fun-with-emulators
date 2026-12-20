@@ -176,8 +176,7 @@ fn fresh_name(kind: &str) -> String {
 pub fn lock_exclusive(fd: i32) {
     let now = || {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid out-parameter.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
         t.tv_sec * 1_000_000_000 + t.tv_nsec
     };
     // (The caller's `errno`, as a signal handler that calls this needs.)
@@ -695,9 +694,9 @@ pub(crate) fn detach_descriptors_keeping(keep: i32) {
         .filter(|&fd| fd != keep)
         .collect();
     for fd in fds {
-        // SAFETY: closing a descriptor this process inherited (the one the
-        // listing used is closed already, harmlessly closed again).
-        unsafe { libc::close(fd) };
+        // A descriptor this process inherited (the one the listing used is
+        // closed already, harmlessly closed again).
+        crate::host::sys::close(fd);
     }
     // SAFETY: opening `/dev/null`, which takes the lowest number (0), and
     // making 1 and 2 copies of it.

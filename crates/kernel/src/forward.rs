@@ -241,9 +241,8 @@ pub fn closed(fd: i32) {
             Some(o) => l[at].guest = o,
             None => {
                 let x = l.remove(at);
-                // SAFETY: fwe's own duplicate; closing it takes it out of
-                // the kqueue.
-                unsafe { libc::close(x.own) };
+                // fwe's own duplicate: closing it takes it out of the kqueue.
+                crate::host::sys::close(x.own);
                 if x.owned {
                     gone.push(x.key);
                 }
@@ -280,8 +279,7 @@ fn start() -> bool {
     if KQ.load(SeqCst) >= 0 {
         return true;
     }
-    // SAFETY: a new kqueue, moved into the reserved range.
-    let Ok(made) = crate::fdtable::made_aside(|| unsafe { libc::kqueue() }) else {
+    let Ok(made) = crate::fdtable::made_aside(crate::host::sys::kqueue) else {
         return false;
     };
     // Signals are for the guest's threads, never this one.
@@ -289,8 +287,7 @@ fn start() -> bool {
         std::thread::Builder::new().name("fwe-forward".into()).spawn(move || forwarder(made))
     });
     if started.is_err() {
-        // SAFETY: the kqueue made above, unused.
-        unsafe { libc::close(made) };
+        crate::host::sys::close(made);
         return false;
     }
     KQ.store(made, SeqCst);
@@ -341,8 +338,7 @@ fn forwarder(kq: i32) {
         let waiting = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| !x.owned);
         let second = libc::timespec { tv_sec: 1, tv_nsec: 0 };
         let timeout = if waiting { &second as *const libc::timespec } else { std::ptr::null() };
-        // SAFETY: zeroed bytes are a valid `kevent`.
-        let mut ev: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+        let mut ev: [libc::kevent; 8] = crate::host::sys::zeroed();
         // SAFETY: room for 8 events; the timeout, if any, lives across the
         // call.
         let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, ev.as_mut_ptr(), 8, timeout) };
@@ -371,8 +367,7 @@ fn accept_one(own: i32) {
     }
     let c = crate::fdtable::made_aside(|| {
         let mut p = libc::pollfd { fd: own, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd; no wait.
-        if unsafe { libc::poll(&mut p, 1, 0) } != 1 {
+        if crate::host::sys::poll(std::slice::from_mut(&mut p), 0) != 1 {
             return -1;
         }
         // SAFETY: plain host call; no address asked for.
@@ -387,8 +382,7 @@ fn accept_one(own: i32) {
         std::thread::Builder::new().name("fwe-forward".into()).spawn(move || relay(c))
     });
     if started.is_err() {
-        // SAFETY: the connection accepted above.
-        unsafe { libc::close(c) };
+        crate::host::sys::close(c);
     }
 }
 
@@ -417,8 +411,7 @@ fn plain(fd: i32) -> bool {
 /// (as Linux answers its SYN).
 fn relay(c: i32) {
     let close = |fd: i32| {
-        // SAFETY: a descriptor of this relay's.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     };
     let reset = |fd: i32| {
         let none = libc::linger { l_onoff: 1, l_linger: 0 };
@@ -455,8 +448,7 @@ fn relay(c: i32) {
     }
     let v6 = t.len == 28;
     let fam = if v6 { libc::AF_INET6 } else { libc::AF_INET };
-    // SAFETY: plain host call.
-    let Ok(s) = crate::fdtable::made_aside(|| unsafe { libc::socket(fam, libc::SOCK_STREAM, 0) })
+    let Ok(s) = crate::fdtable::made_aside(|| crate::host::sys::socket(fam, libc::SOCK_STREAM, 0))
     else {
         return close(c);
     };
@@ -517,8 +509,7 @@ fn relay(c: i32) {
 fn pump(from: i32, to: i32) {
     let mut buf = vec![0u8; 64 << 10];
     loop {
-        // SAFETY: a valid buffer.
-        let n = unsafe { libc::read(from, buf.as_mut_ptr().cast(), buf.len()) };
+        let n = crate::host::sys::read(from, &mut buf);
         if n < 0 && crate::host::last_errno().is(libc::EINTR) {
             continue;
         }

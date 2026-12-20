@@ -71,18 +71,14 @@ const MOST: usize = 64 << 20;
 /// A pipe: its read and write ends.
 pub(super) fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
-    // SAFETY: pipe writes the two descriptors it makes.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
         return None;
     }
     // SAFETY: the pipe's ends, just made, owned from here on.
     let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    // SAFETY: plain host calls on the descriptors just made.
-    unsafe {
-        libc::fcntl(r.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
-        libc::fcntl(r.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(w.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-    }
+    fwe_kernel::host::sys::fcntl(r.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+    fwe_kernel::host::sys::fcntl(r.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    fwe_kernel::host::sys::fcntl(w.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
     Some((r, w))
 }
 
@@ -223,8 +219,7 @@ impl State {
         let mut buf = vec![0u8; 65536];
         for (_, fd, bytes, ended) in reading.pipes.iter_mut().filter(|p| !p.3) {
             loop {
-                // SAFETY: a read into a buffer of its length.
-                let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                let n = fwe_kernel::host::sys::read(fd.as_raw_fd(), &mut buf);
                 if n > 0 {
                     bytes.extend_from_slice(&buf[..n as usize]);
                     if bytes.len() > MOST {

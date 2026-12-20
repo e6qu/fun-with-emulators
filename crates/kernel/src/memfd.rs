@@ -104,8 +104,7 @@ mod imp {
             return Err(last_linux_errno());
         }
         if seals != 0 {
-            // SAFETY: plain host call on the fresh descriptor.
-            unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals as libc::c_int) };
+            crate::host::sys::fcntl(fd, libc::F_ADD_SEALS, seals as libc::c_int);
         }
         Ok(fd)
     }
@@ -131,14 +130,12 @@ mod imp {
     }
 
     pub fn get_seals(fd: i32) -> i64 {
-        // SAFETY: plain host call.
-        let r = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
+        let r = crate::host::sys::fcntl(fd, libc::F_GET_SEALS, 0);
         if r < 0 { err(last_linux_errno()) } else { r as i64 }
     }
 
     pub fn add_seals(fd: i32, add: u64) -> i64 {
-        // SAFETY: plain host call.
-        if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, add as libc::c_int) } < 0 {
+        if crate::host::sys::fcntl(fd, libc::F_ADD_SEALS, add as libc::c_int) < 0 {
             return err(last_linux_errno());
         }
         0

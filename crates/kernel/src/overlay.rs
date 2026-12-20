@@ -302,20 +302,16 @@ fn cstr(b: &[u8]) -> Result<CString, i32> {
 }
 
 fn stat_at(dir: i32, name: &CStr) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a NUL-terminated name and a valid out-parameter.
-    if unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
         return Err(e());
     }
     Ok(st)
 }
 
 fn stat_fd(fd: i32) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(e());
     }
     Ok(st)

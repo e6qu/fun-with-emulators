@@ -86,8 +86,7 @@ fn send(event: FromUi) {
     if let Some((tx, wake)) = FROM_UI.get()
         && tx.lock().is_ok_and(|tx| tx.send(event).is_ok())
     {
-        // SAFETY: a one-byte write to the compositor's wake pipe.
-        unsafe { libc::write(wake.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+        fwe_kernel::host::sys::write(wake.as_raw_fd(), b"w");
     }
 }
 

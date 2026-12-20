@@ -185,8 +185,7 @@ pub fn watcher_wanted() -> bool {
 /// was already ending gets none.
 pub fn ended_for(who: Proc, lineage: &[Proc], bound: Option<Proc>, foster: bool) {
     let Some(&parent) = lineage.first() else { return };
-    // SAFETY: plain host call.
-    if !foster && parent.0.get() == unsafe { libc::getppid() } {
+    if !foster && parent.0.get() == crate::host::sys::getppid() {
         return;
     }
     let taker = if procreg::alive(parent) {
@@ -415,8 +414,7 @@ pub fn has_live_adopted(sel: Select) -> bool {
     }
     let mut live = false;
     for (pid, r) in procreg::all() {
-        // SAFETY: plain host call.
-        let pgid = unsafe { libc::getpgid(pid.get()) };
+        let pgid = crate::host::sys::getpgid(pid.get());
         if !adopted_live(pid, &r) {
             continue;
         }
@@ -476,8 +474,7 @@ fn untraced(pid: HostPid) -> bool {
 /// stop of one this process traces is a ptrace stop, [`untraced`].)
 pub fn take_own_change(sel: Select, peek: bool, stopped: bool, continued: bool) -> Option<Ended> {
     for pid in own_children() {
-        // SAFETY: plain host call.
-        let pgid = unsafe { libc::getpgid(pid.get()) };
+        let pgid = crate::host::sys::getpgid(pid.get());
         if !sel.matches(pid, pgid) {
             continue;
         }
@@ -538,8 +535,7 @@ fn changed(pid: HostPid, r: &procreg::ProcRecord, sig: Option<i32>) {
         Some(s) => format!("reaper: {pid} stopped by {s}"),
         None => format!("reaper: {pid} continued"),
     });
-    // SAFETY: plain host call.
-    let pgid = unsafe { libc::getpgid(pid.get()) };
+    let pgid = crate::host::sys::getpgid(pid.get());
     let e = Ended {
         pid,
         start: r.start,
@@ -715,8 +711,7 @@ pub fn init_child(child: i32, ns: Vec<u8>) {
         let kq = match inits.kq {
             Some(kq) => kq,
             None => {
-                // SAFETY: plain host call.
-                let Ok(kq) = crate::fdtable::reserve(unsafe { libc::kqueue() }) else { return };
+                let Ok(kq) = crate::fdtable::reserve(crate::host::sys::kqueue()) else { return };
                 let spawned = crate::host::with_signals_blocked(|| {
                     std::thread::Builder::new()
                         .name("fwe-pidns".into())
@@ -724,8 +719,7 @@ pub fn init_child(child: i32, ns: Vec<u8>) {
                         .is_ok()
                 });
                 if !spawned {
-                    // SAFETY: closing the kqueue just made.
-                    unsafe { libc::close(kq) };
+                    crate::host::sys::close(kq);
                     return;
                 }
                 inits.kq = Some(kq);
@@ -823,8 +817,7 @@ pub fn start_if_reaper() {
     if !active() && is_reaper() && !RUNNING.swap(true, SeqCst) {
         // Made here, where the caller holds the kernel lock, so no guest
         // thread takes its number before it is moved out of their range.
-        // SAFETY: plain host call.
-        let kq = unsafe { libc::kqueue() };
+        let kq = crate::host::sys::kqueue();
         let started = crate::fdtable::reserve(kq).ok().is_some_and(|kq| {
             crate::host::with_signals_blocked(|| {
                 std::thread::Builder::new()
@@ -852,8 +845,7 @@ pub struct Waiter {
 
 impl Waiter {
     pub fn new() -> Waiter {
-        // SAFETY: pthread_self cannot fail.
-        let me = unsafe { libc::pthread_self() } as usize;
+        let me = crate::host::sys::pthread_self() as usize;
         WAITERS_TAKEN.fetch_add(1, SeqCst);
         let Some(slot) =
             WAITERS.iter().position(|w| w.compare_exchange(0, me, SeqCst, SeqCst).is_ok())
@@ -1027,8 +1019,7 @@ fn raise(e: &Ended) {
     }
     let (code, status) = child_code(e.status);
     // The child's real user, as its record kept it; a child's of fwe's.
-    // SAFETY: getuid cannot fail.
-    let host_user = crate::host::uid_to_initial(unsafe { libc::getuid() });
+    let host_user = crate::host::uid_to_initial(crate::host::sys::getuid());
     let uid = crate::procreg::kept_uid(e.pid).unwrap_or(host_user);
     let pid = e.pid.get();
     let info = crate::thread::SigInfo { code, pid, uid, status, value: 0, poll: None };
@@ -1216,8 +1207,7 @@ mod watch {
     /// namespaces' inits to end ([`init_child`]). Its signals are blocked
     /// from its start ([`crate::host::with_signals_blocked`]).
     pub(super) fn inits(kq: i32) {
-        // SAFETY: a zeroed kevent is a valid out-parameter.
-        let mut evs: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+        let mut evs: [libc::kevent; 8] = crate::host::sys::zeroed();
         loop {
             // SAFETY: valid out-buffer; blocks until an init ends.
             let n = unsafe {
@@ -1284,8 +1274,7 @@ mod watch {
             wake_waiters();
             unwritten
         });
-        // SAFETY: a zeroed kevent is a valid out-parameter.
-        let mut evs: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
+        let mut evs: [libc::kevent; 32] = crate::host::sys::zeroed();
         // Followed processes sent a signal, looked at until it has stopped
         // or continued them or [`SIGNAL_SETTLES`] has passed. The host
         // tells of a signal sent, not of the stop it makes, which takes

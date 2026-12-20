@@ -19,8 +19,7 @@ pub const WRITE_SEALS: u32 = fcntl::F_SEAL_WRITE | fcntl::F_SEAL_FUTURE_WRITE;
 
 /// The host status flags of `fd`.
 fn status(fd: i32) -> Result<i32, i32> {
-    // SAFETY: plain host call on the guest's descriptor.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl < 0 { Err(last()) } else { Ok(fl) }
 }
 
@@ -36,16 +35,14 @@ pub fn access(fd: i32) -> Result<(bool, bool), i32> {
 
 /// The position of `fd`.
 fn position(fd: i32) -> Result<u64, i32> {
-    // SAFETY: plain host call on the guest's descriptor.
-    match unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } {
+    match crate::host::sys::lseek(fd, 0, libc::SEEK_CUR) {
         p if p < 0 => Err(last()),
         p => Ok(p as u64),
     }
 }
 
 fn set_position(fd: i32, at: u64) {
-    // SAFETY: plain host call on the guest's descriptor.
-    unsafe { libc::lseek(fd, at as libc::off_t, libc::SEEK_SET) };
+    crate::host::sys::lseek(fd, at as libc::off_t, libc::SEEK_SET);
 }
 
 /// The mount flags a read through `fd` moves the access time by
@@ -76,8 +73,7 @@ fn in_file<R>(file: File, f: impl FnOnce(File, &mut Tx) -> Result<R, i32>) -> Re
 /// The host `stat` of `ino` of a filesystem on device `dev`, as the guest's
 /// own file's is kept ([`crate::fsops`] makes it Linux's).
 pub fn host_stat(dev: u64, st: &Stat) -> libc::stat {
-    // SAFETY: an all-zero `stat` is a valid value.
-    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    let mut s: libc::stat = crate::host::sys::zeroed();
     s.st_dev = dev as libc::dev_t;
     s.st_ino = st.ino as libc::ino_t;
     s.st_mode = st.mode as libc::mode_t;

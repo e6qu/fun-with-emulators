@@ -295,8 +295,7 @@ fn say(kind: &str, msg: &str) {
     let mut n = 0;
     // The process, as several (a fork's parent and child) might be writing.
     let mut pid = [0u8; 12];
-    // SAFETY: plain host call.
-    let mut v = unsafe { libc::getpid() } as u32;
+    let mut v = fwe_kernel::host::sys::getpid() as u32;
     let mut i = pid.len();
     loop {
         i -= 1;
@@ -342,8 +341,8 @@ fn say(kind: &str, msg: &str) {
 
 fn die(msg: &str) -> ! {
     say("", msg);
-    // SAFETY: ending the process; no real VM exists in this mode.
-    unsafe { libc::_exit(127) }
+    // Ending the process; no real VM exists in this mode.
+    fwe_kernel::host::sys::_exit(127)
 }
 
 // --- The VM -----------------------------------------------------------------
@@ -1129,8 +1128,7 @@ pub fn vcpu_create(
             el1: None,
         }),
         exit: exit_rec,
-        // SAFETY: plain host call.
-        owner: unsafe { libc::pthread_self() },
+        owner: fwe_kernel::host::sys::pthread_self(),
         cancel: AtomicBool::new(false),
         yield_now: AtomicBool::new(false),
         ttbr0: AtomicU64::new(0),
@@ -2074,8 +2072,7 @@ fn start_watcher() {
     }
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(fwe.as_os_str().as_bytes()).unwrap();
-    // SAFETY: plain host call.
-    let pid = std::ffi::CString::new(unsafe { libc::getpid() }.to_string()).unwrap();
+    let pid = std::ffi::CString::new(fwe_kernel::host::sys::getpid().to_string()).unwrap();
     let flag = c"--hv-standin-watch";
     let argv = [path.as_ptr(), flag.as_ptr(), pid.as_ptr(), std::ptr::null()];
     let mut child = 0;
@@ -2118,8 +2115,7 @@ fn start_watcher() {
     };
     if rc != 0 {
         violation("the watcher could not be started");
-        // SAFETY: closing our own descriptor.
-        unsafe { libc::close(fds[1]) };
+        fwe_kernel::host::sys::close(fds[1]);
         return;
     }
     match fwe_kernel::fdtable::reserve(fds[1]) {
@@ -2161,8 +2157,7 @@ pub fn watch(pid: &str) -> ! {
     if alive {
         violation(&format!("process {pid} ended or exec'd with its VM alive"));
     }
-    // SAFETY: ending the watcher.
-    unsafe { libc::_exit(0) }
+    fwe_kernel::host::sys::_exit(0)
 }
 
 #[cfg(test)]

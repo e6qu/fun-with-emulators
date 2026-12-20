@@ -29,10 +29,8 @@ pub fn is_reader(fd: i32) -> bool {
         // The host is Linux: it reports a FIFO's writers going itself.
         return false;
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO {
         return false;
     }
     // An anonymous pipe, which the host gives no device (a named FIFO has
@@ -41,8 +39,7 @@ pub fn is_reader(fd: i32) -> bool {
     if st.st_dev == 0 {
         return false;
     }
-    // SAFETY: plain host call.
-    let access = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE;
+    let access = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE;
     access != libc::O_WRONLY && crate::fs::host_path_of(fd).is_some()
 }
 

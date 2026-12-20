@@ -57,8 +57,7 @@ fn io_of(nr: u64, a: &[u64; 6]) -> Option<i64> {
     let fd = a[0] as i32;
     let write = matches!(nr, n::WRITE | n::PWRITE64);
     // The descriptor needs to be open for it, as the host knows.
-    // SAFETY: F_GETFL only queries the descriptor.
-    let mode = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE;
+    let mode = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE;
     if mode < 0 {
         return Some(crate::host::last_error());
     }
@@ -69,8 +68,7 @@ fn io_of(nr: u64, a: &[u64; 6]) -> Option<i64> {
     let pos = if positioned {
         a[3]
     } else {
-        // SAFETY: plain host call on the guest's descriptor.
-        let p = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+        let p = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
         if p < 0 {
             return Some(crate::host::last_error());
         }
@@ -87,8 +85,7 @@ fn io_of(nr: u64, a: &[u64; 6]) -> Option<i64> {
     Some(match r {
         Ok(done) => {
             if !positioned && done > 0 {
-                // SAFETY: plain host call on the guest's descriptor.
-                unsafe { libc::lseek(fd, (pos + done) as libc::off_t, libc::SEEK_SET) };
+                crate::host::sys::lseek(fd, (pos + done) as libc::off_t, libc::SEEK_SET);
             }
             done as i64
         }

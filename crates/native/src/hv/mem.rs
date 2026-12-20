@@ -597,8 +597,8 @@ impl Mem {
         let base = offset & !(HOST_PAGE - 1);
         let delta = offset - base;
         let hlen = (delta + len).div_ceil(HOST_PAGE) * HOST_PAGE;
-        // SAFETY: F_GETFL only reads the descriptor's flags.
-        let mode = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) } & libc::O_ACCMODE;
+        let mode =
+            fwe_kernel::host::sys::fcntl(file.as_raw_fd(), libc::F_GETFL, 0) & libc::O_ACCMODE;
         if mode == libc::O_WRONLY {
             return Err(errno::EACCES);
         }
@@ -1079,10 +1079,8 @@ pub fn view_fault(va: u64) -> bool {
 
 /// Whether host descriptor `fd` is a host shared memory object's.
 fn is_object(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) == 0 };
+    let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+    let ok = fwe_kernel::host::sys::fstat(fd, &mut st) == 0;
     ok && fwe_kernel::memobj::may_be(&st)
 }
 
@@ -1153,10 +1151,8 @@ fn reopen_writable(file: &OwnedFd) -> Result<Option<OwnedFd>, i32> {
     // SAFETY: a descriptor just made, owned here, out of the guest's range.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let id = |f: i32| {
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: `st` is a valid out-parameter.
-        (unsafe { libc::fstat(f, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
+        let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+        (fwe_kernel::host::sys::fstat(f, &mut st) == 0).then_some((st.st_dev, st.st_ino))
     };
     let same = id(fd.as_raw_fd()).is_some() && id(fd.as_raw_fd()) == id(file.as_raw_fd());
     Ok(same.then_some(fd))
@@ -1680,8 +1676,7 @@ pub const DONE: u8 = 3;
 
 fn send_all(fd: i32, mut buf: &[u8]) -> bool {
     while !buf.is_empty() {
-        // SAFETY: writing our buffer to our socket.
-        let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        let n = fwe_kernel::host::sys::write(fd, buf);
         if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
@@ -1851,8 +1846,7 @@ pub fn finish_lazy() {
     if send_all(lz.sock, &[DONE]) {
         recv_all(lz.sock, &mut ack);
     }
-    // SAFETY: closing our end of the channel.
-    unsafe { libc::close(lz.sock) };
+    fwe_kernel::host::sys::close(lz.sock);
 }
 
 /// In a `vfork` parent: serve the child's requests on `sock` until it has

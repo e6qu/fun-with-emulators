@@ -306,8 +306,7 @@ fn remove_files(path: &[u8]) {
         return;
     }
     if let Ok(c) = std::ffi::CString::new(path) {
-        // SAFETY: a NUL-terminated path in fwe's private directory.
-        unsafe { libc::unlink(c.as_ptr()) };
+        crate::host::sys::unlink(&c);
     }
     crate::procstore::free_cell(crate::shared::hash(path));
 }
@@ -411,8 +410,7 @@ fn sender(f: impl FnOnce(i32) -> Result<i32, i32>) -> Result<i32, i32> {
     let mut g = S.lock().unwrap_or_else(|e| e.into_inner());
     let me = crate::host::pid().get();
     if g.0 < 0 || g.1 != me {
-        // SAFETY: plain host call; the socket is fwe's own.
-        let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+        let s = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
         let s = crate::fdtable::reserve(s).map_err(|_| errno::EMFILE)?;
         *g = (s, me);
     }
@@ -465,10 +463,8 @@ fn overlay_dev(l: &crate::overlay::Layers) -> u64 {
 /// change it, as Linux's overlay keeps a file's inode.
 fn overlay_ident(fd: i32, dev: u64) -> Option<(u64, u64)> {
     let ino = crate::overlay::origin_of(fd).map(|(_, i)| i).or_else(|| {
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        (unsafe { libc::fstat(fd, &mut st) } == 0).then(|| identity(&st).1)
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        (crate::host::sys::fstat(fd, &mut st) == 0).then(|| identity(&st).1)
     })?;
     Some((dev, ino))
 }
@@ -502,8 +498,7 @@ fn through_overlay(mut s: Subject, dir: i32, name: &[u8], l: &crate::overlay::La
     let file = std::ffi::CString::new(name).ok().and_then(|c| {
         crate::host::at_path(dir, &c, |p| {
             let ino = crate::overlay::origin_at(p).map(|(_, i)| i).or_else(|| {
-                // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                let mut st: libc::stat = crate::host::sys::zeroed();
                 // SAFETY: a NUL-terminated path; a valid out-parameter.
                 (unsafe { libc::lstat(p.as_ptr(), &mut st) } == 0).then(|| identity(&st).1)
             })?;
@@ -527,17 +522,11 @@ fn through_overlay(mut s: Subject, dir: i32, name: &[u8], l: &crate::overlay::La
 /// The subject `name` in directory `dir` (a host descriptor) is, not
 /// following a final link.
 pub fn subject_at(dir: i32, name: &[u8]) -> Option<Subject> {
-    // SAFETY: zeroed bytes are a valid `stat`.
-    let mut ds: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let mut ds: libc::stat = crate::host::sys::zeroed();
+    let mut st: libc::stat = crate::host::sys::zeroed();
     let c = std::ffi::CString::new(name).ok()?;
-    // SAFETY: valid out-parameters, a live descriptor and a NUL-terminated
-    // name.
-    let ok = unsafe {
-        libc::fstat(dir, &mut ds) == 0
-            && libc::fstatat(dir, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
-    };
+    let ok = crate::host::sys::fstat(dir, &mut ds) == 0
+        && crate::host::sys::fstatat(dir, &c, &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0;
     if !ok {
         return None;
     }
@@ -635,8 +624,7 @@ pub fn subject_of_fd(fd: i32) -> Option<Subject> {
                 return None;
             }
             let id = overlay_ident(d, dev);
-            // SAFETY: the descriptor opened above.
-            unsafe { libc::close(d) };
+            crate::host::sys::close(d);
             id
         });
         if s.parent.is_some() {
@@ -648,10 +636,8 @@ pub fn subject_of_fd(fd: i32) -> Option<Subject> {
 
 /// [`subject_of_fd`] as the host has it.
 fn host_subject_of_fd(fd: i32) -> Option<Subject> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return None;
     }
     let (dev, ino, isdir, nlink) = identity(&st);
@@ -661,10 +647,8 @@ fn host_subject_of_fd(fd: i32) -> Option<Subject> {
         if let Some(i) = slash.filter(|&i| i + 1 < path.len()) {
             let parent = if i == 0 { b"/".to_vec() } else { path[..i].to_vec() };
             if let Ok(c) = std::ffi::CString::new(parent) {
-                // SAFETY: zeroed bytes are a valid `stat`.
-                let mut ds: libc::stat = unsafe { std::mem::zeroed() };
-                // SAFETY: a NUL-terminated path and a valid out-parameter.
-                if unsafe { libc::stat(c.as_ptr(), &mut ds) } == 0 {
+                let mut ds: libc::stat = crate::host::sys::zeroed();
+                if crate::host::sys::stat(&c, &mut ds) == 0 {
                     let (pdev, pino, _, _) = identity(&ds);
                     s.parent = Some((pdev, pino));
                     s.name = path[i + 1..].to_vec();
@@ -796,8 +780,7 @@ pub fn try_read(fd: i32, buf: u64, len: u64) -> Option<i64> {
 fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
     let path = instance_of(fd)?;
     let q = queue_words(&path)?;
-    // SAFETY: plain host call.
-    let nonblock = !wait || unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let nonblock = !wait || crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0;
     let mut out: Vec<u8> = Vec::new();
     loop {
         match crate::netlink::next_len(fd) {
@@ -830,8 +813,7 @@ fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
                     return Some(err(errno::EINTR));
                 }
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd.
-                unsafe { libc::poll(&mut p, 1, 20) };
+                crate::host::sys::poll(std::slice::from_mut(&mut p), 20);
             }
         }
     }
@@ -948,8 +930,7 @@ fn close_all() {
 pub fn exec_closing() {
     let mut cloexec = Vec::new();
     for fd in crate::fdtable::open_fds() {
-        // SAFETY: plain host call on an open descriptor.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        let flags = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
         if flags >= 0 && flags & libc::FD_CLOEXEC != 0 {
             if watching() {
                 close_event(fd);
@@ -971,8 +952,7 @@ fn close_event(fd: i32) {
         return;
     }
     let Some(s) = subject_of_fd(fd) else { return };
-    // SAFETY: plain host call.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     raise(
         &s,
         if fl & libc::O_ACCMODE != libc::O_RDONLY { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE },
@@ -1119,8 +1099,7 @@ impl<P: Platform> Kernel<P> {
                     return None;
                 }
                 let s = subject_of_fd(fd)?;
-                // SAFETY: plain host call.
-                let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+                let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
                 Some(Plan::Close(s, fl & libc::O_ACCMODE != libc::O_RDONLY))
             }
             nr::OPENAT | nr::OPENAT2 => {
@@ -1152,10 +1131,8 @@ impl<P: Platform> Kernel<P> {
                     });
                 }
                 let dir = std::os::fd::AsRawFd::as_raw_fd(&r.dir);
-                // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-                let mut ds: libc::stat = unsafe { std::mem::zeroed() };
-                // SAFETY: a live descriptor and a valid out-parameter.
-                let to_dir = (unsafe { libc::fstat(dir, &mut ds) } == 0).then(|| {
+                let mut ds: libc::stat = crate::host::sys::zeroed();
+                let to_dir = (crate::host::sys::fstat(dir, &mut ds) == 0).then(|| {
                     let (d, i, _, _) = identity(&ds);
                     (d, i)
                 });
@@ -1392,15 +1369,13 @@ impl<P: Platform> Kernel<P> {
         if crate::procstore::cell(crate::shared::hash(&path), true).is_none() {
             return fail(errno::ENOMEM);
         }
-        // SAFETY: plain host call; the socket is the guest's descriptor.
-        let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+        let s = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
         if s < 0 {
             return fail(errno::EMFILE);
         }
         // SAFETY: a valid address of the length given.
         if crate::net::at_unix_path(&path, |a, l| unsafe { libc::bind(s, a, l) }) != Ok(0) {
-            // SAFETY: the socket made above.
-            unsafe { libc::close(s) };
+            crate::host::sys::close(s);
             return fail(errno::ENOMEM);
         }
         // Room for the queue's events.
@@ -1437,10 +1412,8 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         let fd = fd as i32;
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
             return err(errno::EBADF);
         }
         let Some(inst) = instance_of(fd) else { return err(errno::EINVAL) };
@@ -1509,10 +1482,8 @@ impl<P: Platform> Kernel<P> {
     /// `inotify_rm_watch(fd, wd)`.
     pub(crate) fn sys_inotify_rm_watch(&mut self, fd: u64, wd: u64) -> i64 {
         let fd = fd as i32;
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
             return err(errno::EBADF);
         }
         let Some(inst) = instance_of(fd) else { return err(errno::EINVAL) };

@@ -232,10 +232,8 @@ fn socks<R>(f: impl FnOnce(&mut HashMap<u64, Sock>) -> R) -> R {
 
 #[allow(clippy::unnecessary_cast)] // `ino_t` differs by host
 fn inode(fd: i32) -> Option<u64> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some(st.st_ino as u64)
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some(st.st_ino as u64)
 }
 
 /// Whether `fd` is one of fwe's netlink sockets.
@@ -257,15 +255,13 @@ pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
         return err(errno::EPROTONOSUPPORT);
     }
     let mut pair = [0i32; 2];
-    // SAFETY: a valid out-array of two descriptors.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, pair.as_mut_ptr()) } != 0 {
+    if crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, &mut pair) != 0 {
         return crate::host::last_error();
     }
     let peer = match crate::fdtable::reserve(pair[1]) {
         Ok(p) => p,
         Err(e) => {
-            // SAFETY: closing the descriptor just made.
-            unsafe { libc::close(pair[0]) };
+            crate::host::sys::close(pair[0]);
             return err(e);
         }
     };
@@ -328,19 +324,16 @@ pub fn bind_for_notify(fd: i32, path: &[u8]) -> Result<Vec<u8>, i32> {
         return Ok(p);
     }
     let fresh = || {
-        // SAFETY: plain host call.
-        let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+        let s = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
         if s < 0 { Err(crate::host::errno_to_linux(crate::host::last_errno())) } else { Ok(s) }
     };
     let close = |s: i32| {
-        // SAFETY: a descriptor made here.
-        unsafe { libc::close(s) };
+        crate::host::sys::close(s);
     };
     let fail = || crate::host::errno_to_linux(crate::host::last_errno());
     let own = fresh()?;
     if let Ok(c) = std::ffi::CString::new(path) {
-        // SAFETY: a NUL-terminated path in fwe's private directory.
-        unsafe { libc::unlink(c.as_ptr()) };
+        crate::host::sys::unlink(&c);
     }
     // SAFETY: a valid address of the length given.
     let bound = crate::net::at_unix_path(path, |a, l| unsafe { libc::bind(own, a, l) });
@@ -400,8 +393,7 @@ pub fn bind_for_notify(fd: i32, path: &[u8]) -> Result<Vec<u8>, i32> {
 /// [`bind_for_notify`], in any process), as the kernel sends a message
 /// queue's notification. Whether it was sent.
 pub fn notify(path: &[u8], cookie: &[u8]) -> bool {
-    // SAFETY: plain host call.
-    let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+    let s = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
     if s < 0 {
         return false;
     }
@@ -409,8 +401,7 @@ pub fn notify(path: &[u8], cookie: &[u8]) -> bool {
     let r = crate::net::at_unix_path(path, |a, l| unsafe {
         libc::sendto(s, cookie.as_ptr().cast(), cookie.len(), 0, a, l) as i32
     });
-    // SAFETY: the descriptor made here.
-    unsafe { libc::close(s) };
+    crate::host::sys::close(s);
     r == Ok(cookie.len() as i32)
 }
 
@@ -655,8 +646,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
         e.u64(m.len() as u64);
         for (&ino, s) in m.iter() {
             if exec {
-                // SAFETY: plain host call on fwe's own descriptor.
-                unsafe { libc::fcntl(s.peer, libc::F_SETFD, 0) };
+                crate::host::sys::fcntl(s.peer, libc::F_SETFD, 0);
             }
             e.u64(ino);
             e.i32(s.peer);
@@ -692,8 +682,7 @@ pub(crate) fn load(d: &mut crate::snapshot::Dec) {
     }
     socks(|m| {
         for (ino, s) in read {
-            // SAFETY: plain host call on fwe's own descriptor.
-            if unsafe { libc::fcntl(s.peer, libc::F_SETFD, libc::FD_CLOEXEC) } == 0 {
+            if crate::host::sys::fcntl(s.peer, libc::F_SETFD, libc::FD_CLOEXEC) == 0 {
                 m.insert(ino, s);
             }
         }
@@ -737,8 +726,7 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
 pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>) -> bool {
     let [peer] = companions[..] else {
         for c in companions {
-            // SAFETY: descriptors received for this socket.
-            unsafe { libc::close(c) };
+            crate::host::sys::close(c);
         }
         return false;
     };
@@ -749,8 +737,7 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>
     let (some, path, by) = (d.bool(), d.bytes(), d.i32());
     let opts = Opts::decode(d);
     let Some(ino) = inode(fd) else {
-        // SAFETY: fwe's end, received above.
-        unsafe { libc::close(peer) };
+        crate::host::sys::close(peer);
         return false;
     };
     fdmarks::mark(fd, Mark::Netlink);
@@ -766,15 +753,13 @@ pub fn closed(fd: i32) {
     }
     let Some(ino) = inode(fd) else { return };
     if let Some(s) = socks(|m| m.remove(&ino)) {
-        // SAFETY: the host end is fwe's own.
-        unsafe { libc::close(s.peer) };
+        crate::host::sys::close(s.peer);
         // Its address (one no other socket is given) goes with it, in the
         // process that bound it.
         let me = crate::host::pid().get();
         let path = s.bound.filter(|&(_, by)| by == me).map(|(p, _)| p);
         if let Some(c) = path.and_then(|p| std::ffi::CString::new(p).ok()) {
-            // SAFETY: a NUL-terminated path in fwe's private directory.
-            unsafe { libc::unlink(c.as_ptr()) };
+            crate::host::sys::unlink(&c);
         }
     }
 }
@@ -1738,7 +1723,6 @@ mod tests {
         assert_eq!(set(2, 2, 4, true), 0);
         assert_eq!(get(9, 16).2[0], 0);
         closed(fd);
-        // SAFETY: the socket made here.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
 }

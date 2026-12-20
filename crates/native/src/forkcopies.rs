@@ -138,8 +138,7 @@ fn object_of(task: libc::mach_port_t, addr: u64) -> u64 {
 /// region of the host's of 64 MiB or less (a guest's reservations are
 /// larger, and none of fwe's own).
 fn pages() -> Vec<(u64, u32)> {
-    // SAFETY: a plain host call.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let page = fwe_kernel::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
     let (_, ours) = own_segments();
     let mut out = Vec::new();
     for &(start, end) in &ours {

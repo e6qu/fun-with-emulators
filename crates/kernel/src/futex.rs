@@ -132,9 +132,9 @@ impl Park {
     fn mark(&self) {
         self.word.store(1, Ordering::SeqCst);
         if self.napping.load(Ordering::SeqCst) && self.poke >= 0 {
-            // SAFETY: one byte to the waiting thread's own non-blocking
-            // pipe; a full pipe is woken already.
-            unsafe { libc::write(self.poke, b"f".as_ptr().cast(), 1) };
+            // One byte to the waiting thread's own non-blocking pipe; a full
+            // pipe is woken already.
+            crate::host::sys::write(self.poke, b"f");
         }
     }
 
@@ -1017,8 +1017,7 @@ fn wait_deadline_abs(timeout: u64, realtime: bool) -> crate::uaccess::Result<Opt
     let ts: Timespec = crate::uaccess::read(timeout)?;
     let clock = if realtime { libc::CLOCK_REALTIME } else { libc::CLOCK_MONOTONIC };
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `now` is a valid out-parameter.
-    unsafe { libc::clock_gettime(clock, &mut now) };
+    crate::host::sys::clock_gettime(clock, &mut now);
     let now = Duration::new(now.tv_sec.max(0) as u64, now.tv_nsec.clamp(0, 999_999_999) as u32);
     let target = Duration::new(ts.tv_sec.max(0) as u64, ts.tv_nsec.clamp(0, 999_999_999) as u32);
     Ok(Some(Instant::now() + target.saturating_sub(now)))
@@ -1423,8 +1422,7 @@ mod tests {
             [(libc::CLOCK_MONOTONIC, 0), (libc::CLOCK_REALTIME, FUTEX_CLOCK_REALTIME)]
         {
             let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: `now` is a valid out-parameter.
-            unsafe { libc::clock_gettime(clock, &mut now) };
+            crate::host::sys::clock_gettime(clock, &mut now);
             let mut ts = Timespec { tv_sec: now.tv_sec, tv_nsec: now.tv_nsec + 40_000_000 };
             if ts.tv_nsec >= 1_000_000_000 {
                 ts.tv_sec += 1;

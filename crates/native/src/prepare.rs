@@ -1631,8 +1631,7 @@ mod tests {
     }
 
     fn page() -> u64 {
-        // SAFETY: plain host call.
-        unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+        fwe_kernel::host::sys::sysconf(libc::_SC_PAGESIZE) as u64
     }
 
     #[test]

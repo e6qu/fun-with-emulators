@@ -58,8 +58,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
 /// descriptor is not close-on-exec, as Linux keeps an open directory
 /// across it.
 pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
-    // SAFETY: F_GETFD only queries the descriptor.
-    let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+    let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
     with(|m| {
         let kept: std::collections::HashMap<i32, &Dir> =
             m.iter().filter(|&(&fd, _)| survives(fd)).map(|(&fd, d)| (fd, d)).collect();
@@ -167,8 +166,7 @@ pub unsafe fn getdents64(fd: i32, buf: u64, count: u64) -> Option<i64> {
     }
     with(|m| {
         let dir = m.get(&fd)?;
-        // SAFETY: plain host call on the guest's descriptor.
-        let at = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+        let at = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
         if at < 0 {
             return Some(last_error());
         }
@@ -205,8 +203,7 @@ pub unsafe fn getdents64(fd: i32, buf: u64, count: u64) -> Option<i64> {
         if let Err(e) = crate::uaccess::write_from(buf, &out) {
             return Some(err(e));
         }
-        // SAFETY: plain host call on the guest's descriptor.
-        unsafe { libc::lseek(fd, offset as libc::off_t, libc::SEEK_SET) };
+        crate::host::sys::lseek(fd, offset as libc::off_t, libc::SEEK_SET);
         Some(out.len() as i64)
     })
 }
@@ -219,8 +216,7 @@ pub fn lseek(fd: i32, offset: i64, whence: i32) -> Option<i64> {
     }
     Some(match (whence, offset) {
         (libc::SEEK_SET | libc::SEEK_CUR, 0) => {
-            // SAFETY: plain host call on the guest's descriptor.
-            crate::host::ret(unsafe { libc::lseek(fd, 0, whence) } as i64)
+            crate::host::ret(crate::host::sys::lseek(fd, 0, whence) as i64)
         }
         _ => err(errno::EINVAL),
     })
@@ -234,8 +230,7 @@ pub fn fstat_is_dir(fd: i32) -> bool {
 /// Release a synthetic directory on `close`. `Some(0)` if it was ours.
 pub fn try_close(fd: i32) -> Option<i64> {
     REG.if_used()?.as_mut()?.remove(&fd)?;
-    // SAFETY: `fd` is the /dev/null descriptor we reserved.
-    unsafe { libc::close(fd) };
+    crate::host::sys::close(fd);
     Some(0)
 }
 

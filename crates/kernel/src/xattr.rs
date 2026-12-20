@@ -312,8 +312,7 @@ fn frozen(t: &Target) -> bool {
     if let Some(file) = stored(t) {
         return in_store(file, |s| s.stat(file.ino)).is_ok_and(|st| st.flags & FROZEN_FLAGS != 0);
     }
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let mut st: libc::stat = crate::host::sys::zeroed();
     // SAFETY: a valid path or descriptor, and the out-parameter above.
     let r = unsafe {
         match t {

@@ -113,8 +113,7 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
         fwe_kernel::timing::mark("exit: recorded");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         forkcopies::report();
-        // SAFETY: terminating the process.
-        unsafe { libc::_exit(code) }
+        fwe_kernel::host::sys::_exit(code)
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -349,8 +348,7 @@ impl Platform for NativePlatform {
         fwe_kernel::timing::mark("exit: recorded");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         forkcopies::report();
-        // SAFETY: terminating the process; the guest owns all its state.
-        unsafe { libc::_exit(code) }
+        fwe_kernel::host::sys::_exit(code)
     }
 
     fn exit_thread(&mut self, code: i32) -> ! {
@@ -512,8 +510,7 @@ fn open_fs(options: &Options) -> Result<fwe_kernel::Fs, Error> {
     }
     if let Some(fd) = options.exe_fd {
         // fwe's own from here on, out of the guest's reach.
-        // SAFETY: plain host call on the descriptor fwe was handed.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        fwe_kernel::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         // A file of fwe's store, which the descriptor stands in for.
         if let Some((file, id)) = options.exe_store {
             fwe_kernel::filestore::desc::adopt_exe(fd, file, id);
@@ -649,8 +646,7 @@ pub(crate) fn guest_execfn(path: &Path, options: &Options) -> Vec<u8> {
 pub fn adopt_user_dir(dir: &[u8]) {
     use std::os::unix::fs::MetadataExt;
     let Ok(m) = std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(dir)) else { return };
-    // SAFETY: getuid cannot fail.
-    let mine = m.uid() == unsafe { libc::getuid() };
+    let mine = m.uid() == fwe_kernel::host::sys::getuid();
     if mine && m.is_dir() && m.mode() & 0o077 == 0 {
         fwe_kernel::fs::adopt_host_dir(dir.to_vec());
     }
@@ -758,9 +754,9 @@ pub(crate) fn reexec(
     // across the host `execve`.
     let held = match fs.exec_fd(path).map(fwe_kernel::fdtable::dup_reserved) {
         Some(Ok(held)) => {
-            // SAFETY: plain host call on fwe's own descriptor, which then
-            // survives the host `execve` (the new fwe takes it over).
-            unsafe { libc::fcntl(held, libc::F_SETFD, 0) };
+            // fwe's own descriptor, which then survives the host `execve`
+            // (the new fwe takes it over).
+            fwe_kernel::host::sys::fcntl(held, libc::F_SETFD, 0);
             argv.push(b"--exe-fd".to_vec());
             argv.push(held.to_string().into_bytes());
             // A file of fwe's store: which, for the new fwe to read it by.
@@ -776,8 +772,7 @@ pub(crate) fn reexec(
         Some(Err(e)) => return err(e),
         None => None,
     };
-    // SAFETY: closing fwe's own descriptor, when the exec did not happen.
-    let release = || held.map(|fd| unsafe { libc::close(fd) });
+    let release = || held.map(fwe_kernel::host::sys::close);
     argv.push(b"--".to_vec());
     argv.push(path.to_vec());
     argv.extend(args.iter().skip(1).cloned());
@@ -1343,8 +1338,7 @@ pub fn cmdline(args: &[&[u8]]) -> Vec<u8> {
 
 /// Online CPU count.
 pub fn ncpu() -> u32 {
-    // SAFETY: plain host call.
-    (unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }).max(1) as u32
+    fwe_kernel::host::sys::sysconf(libc::_SC_NPROCESSORS_ONLN).max(1) as u32
 }
 
 /// The host name, as the guest's kernel holds it.

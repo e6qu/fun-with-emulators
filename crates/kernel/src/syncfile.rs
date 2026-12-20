@@ -37,8 +37,7 @@ impl Signal {
 pub fn create() -> Result<(i32, Signal), i32> {
     let _numbers = crate::fdtable::numbers_held();
     let mut ends = [0i32; 2];
-    // SAFETY: an array of two descriptors for the host to fill.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+    if crate::host::sys::pipe(&mut ends) != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     let [read, write] = ends;
@@ -46,23 +45,18 @@ pub fn create() -> Result<(i32, Signal), i32> {
     let write = match crate::fdtable::reserve(write) {
         Ok(w) => w,
         Err(e) => {
-            // SAFETY: the pipe's reading end, just made, not yet the guest's.
-            unsafe { libc::close(read) };
+            crate::host::sys::close(read);
             return Err(e);
         }
     };
     // SAFETY: the reserved descriptor just made, owned here from now on.
     let signal = Signal(unsafe { OwnedFd::from_raw_fd(write) });
     if !crate::fdtable::guest_visible(read) || crate::fdtable::over_limit(&[read]) {
-        // SAFETY: as above.
-        unsafe { libc::close(read) };
+        crate::host::sys::close(read);
         return Err(fwe_abi::errno::EMFILE);
     }
-    // SAFETY: plain host calls on the descriptor just made.
-    unsafe {
-        libc::fcntl(read, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(write, libc::F_SETFL, libc::O_NONBLOCK);
-    }
+    crate::host::sys::fcntl(read, libc::F_SETFD, libc::FD_CLOEXEC);
+    crate::host::sys::fcntl(write, libc::F_SETFL, libc::O_NONBLOCK);
     crate::fdmarks::mark(read, crate::fdmarks::Mark::SyncFile);
     Ok((read, signal))
 }
@@ -92,10 +86,8 @@ pub fn signaled() -> Result<i32, i32> {
 /// What names sync file `fd` across its descriptors: its pipe's device and
 /// inode (`None` if the host tells neither).
 pub fn id(fd: i32) -> Option<(u64, u64)> {
-    // SAFETY: a `stat` of a local for the host to fill.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev as u64, st.st_ino))
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some((st.st_dev as u64, st.st_ino))
 }
 
 /// Whether sync file `fd` (any descriptor of one) is signaled, waiting for
@@ -104,8 +96,7 @@ pub fn id(fd: i32) -> Option<(u64, u64)> {
 pub fn wait(fd: i32, timeout_ms: i32) -> Result<bool, i32> {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     loop {
-        // SAFETY: one `pollfd` of a local.
-        let n = unsafe { libc::poll(&mut p, 1, timeout_ms) };
+        let n = crate::host::sys::poll(std::slice::from_mut(&mut p), timeout_ms);
         if n < 0 {
             if crate::host::last_errno().is(libc::EINTR) {
                 continue;
@@ -136,8 +127,7 @@ mod tests {
         let mut byte = 0u8;
         let read = [fd as u64, &mut byte as *mut u8 as u64, 1, 0, 0, 0];
         assert_eq!(io(fwe_abi::nr::READ, &read), Some(-i64::from(fwe_abi::errno::EINVAL)));
-        // SAFETY: plain host call.
-        assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, libc::FD_CLOEXEC);
+        assert_eq!(crate::host::sys::fcntl(fd, libc::F_GETFD, 0), libc::FD_CLOEXEC);
         assert_eq!(wait(fd, 0), Ok(false));
         signal.signal();
         assert_eq!(wait(fd, 0), Ok(true));

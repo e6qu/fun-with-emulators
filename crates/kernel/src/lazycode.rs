@@ -63,8 +63,7 @@ fn pages() -> std::sync::MutexGuard<'static, Pages> {
 /// The host's page size, which protections are set by.
 fn page() -> u64 {
     static PAGE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    // SAFETY: plain host call.
-    *PAGE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64)
+    *PAGE.get_or_init(|| crate::host::sys::sysconf(libc::_SC_PAGESIZE) as u64)
 }
 
 /// Owe `writes` to the pages they fall in, which the caller has prepared

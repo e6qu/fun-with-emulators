@@ -29,9 +29,7 @@ const HZ: u64 = 100;
 pub fn host_info(pid: HostPid) -> Option<HostInfo> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are valid for both structures, which the
-        // calls fill.
-        let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut b: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let bsize = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: a valid out-buffer of `bsize` bytes.
         if unsafe {
@@ -56,8 +54,7 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
                 },
                 ppid: crate::reaper::parent_of(pid, z.ppid),
                 pgid: z.pgid,
-                // SAFETY: plain host call.
-                sid: unsafe { libc::getsid(pid.get()) },
+                sid: crate::host::sys::getsid(pid.get()),
                 nice: 0,
                 threads: 1,
                 rss_bytes: 0,
@@ -67,8 +64,7 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
                 start: ticks_since_boot(z.start as f64 / 1e6),
             });
         }
-        // SAFETY: as above.
-        let mut t: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let tsize = std::mem::size_of::<libc::proc_taskinfo>() as i32;
         // SAFETY: a valid out-buffer of `tsize` bytes.
         let have_task = unsafe {
@@ -96,8 +92,7 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
         };
         let ns_to_ticks = |ns: u64| ns * HZ / 1_000_000_000;
         let started = b.pbi_start_tvsec as f64 + b.pbi_start_tvusec as f64 / 1e6;
-        // SAFETY: plain host call.
-        let sid = unsafe { libc::getsid(pid.get()) };
+        let sid = crate::host::sys::getsid(pid.get());
         Some(HostInfo {
             state,
             // The guest's parent: an orphan's is the reaper that adopted it.
@@ -182,9 +177,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
     if got < 8 {
         return b'R';
     }
-    // SAFETY: zeroed bytes are a valid `proc_threadinfo`, which the call
-    // fills.
-    let mut t: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+    let mut t: libc::proc_threadinfo = crate::host::sys::zeroed();
     let tsize = std::mem::size_of::<libc::proc_threadinfo>() as i32;
     // SAFETY: a valid out-buffer of `tsize` bytes.
     let n = unsafe {
@@ -207,9 +200,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
 pub fn cpu_ns(pid: HostPid) -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_taskinfo`, which the call
-        // fills.
-        let mut t: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
         // SAFETY: a valid out-buffer of `size` bytes.
         let got = unsafe {
@@ -1166,8 +1157,7 @@ fn peer_offset() -> Option<usize> {
     static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
         let mut sv = [-1i32; 2];
-        // SAFETY: a valid out-array.
-        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) } != 0 {
+        if crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, &mut sv) != 0 {
             return None;
         }
         let me = crate::host::pid();
@@ -1179,11 +1169,8 @@ fn peer_offset() -> Option<usize> {
                 .step_by(8)
                 .find(|&i| u64::from_ne_bytes(a[i..i + 8].try_into().unwrap()) == other)
         })();
-        // SAFETY: closing the pair just made.
-        unsafe {
-            libc::close(sv[0]);
-            libc::close(sv[1]);
-        }
+        crate::host::sys::close(sv[0]);
+        crate::host::sys::close(sv[1]);
         found
     })
 }

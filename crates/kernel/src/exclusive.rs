@@ -200,8 +200,7 @@ mod tests {
     #[test]
     fn a_made_pipe_frees_a_slot_its_identity_had() {
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         // A slot with no write left to take can go to another pipe when
         // all are in use (the table is the user's, shared by other tests):
         // until this one keeps its own.
@@ -216,10 +215,7 @@ mod tests {
         // nothing left by the old one.
         super::made(fds[0]);
         assert_eq!(super::writes(fds[0]), None);
-        // SAFETY: closing the descriptors made above.
-        unsafe {
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
+        crate::host::sys::close(fds[0]);
+        crate::host::sys::close(fds[1]);
     }
 }

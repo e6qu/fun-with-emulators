@@ -47,15 +47,11 @@ fn with<R>(f: impl FnOnce(&mut HashMap<i32, File>) -> R) -> R {
 pub(crate) fn null_stand_in(fd: i32) -> bool {
     static NULL: std::sync::OnceLock<Option<libc::dev_t>> = std::sync::OnceLock::new();
     let null = *NULL.get_or_init(|| {
-        // SAFETY: an all-zero `stat` is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a constant NUL-terminated path.
-        (unsafe { libc::stat(c"/dev/null".as_ptr(), &mut st) } == 0).then_some(st.st_rdev)
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        (crate::host::sys::stat(c"/dev/null", &mut st) == 0).then_some(st.st_rdev)
     });
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let open = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let open = crate::host::sys::fstat(fd, &mut st) == 0;
     open && st.st_mode & libc::S_IFMT == libc::S_IFCHR && Some(st.st_rdev) == null
 }
 
@@ -93,8 +89,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
 /// `/dev/null`, which the record makes the file again), as Linux keeps an
 /// open file across it.
 pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
-    // SAFETY: F_GETFD only queries the descriptor.
-    let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+    let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
     with(|m| {
         let kept: HashMap<i32, &File> =
             m.iter().filter(|&(&fd, _)| survives(fd)).map(|(&fd, f)| (fd, f)).collect();
@@ -262,8 +257,7 @@ fn read(
     let pos = match at {
         Some(at) if at < 0 => return Some(Err(errno::EINVAL)),
         Some(at) => at as u64,
-        // SAFETY: plain host call on the guest's descriptor.
-        None => match unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } {
+        None => match crate::host::sys::lseek(fd, 0, libc::SEEK_CUR) {
             p if p < 0 => return Some(Err(crate::host::errno_to_linux(crate::host::last_errno()))),
             p => p as u64,
         },
@@ -274,8 +268,7 @@ fn read(
         Err(e) => return Some(Err(e)),
     };
     if at.is_none() && done > 0 {
-        // SAFETY: plain host call on the guest's descriptor.
-        unsafe { libc::lseek(fd, (pos + done as u64) as libc::off_t, libc::SEEK_SET) };
+        crate::host::sys::lseek(fd, (pos + done as u64) as libc::off_t, libc::SEEK_SET);
     }
     Some(Ok(done))
 }
@@ -313,8 +306,7 @@ mod tests {
         let mut b = [0u8; 5];
         assert_eq!(read_into(fd, &mut b, None), Some(Ok(5)));
         assert_eq!(&b, b"hello");
-        // SAFETY: plain host call.
-        let dup = unsafe { libc::dup(fd) };
+        let dup = crate::host::sys::dup(fd);
         duplicated(fd, dup);
         assert_eq!(read_into(dup, &mut b, None), Some(Ok(5)));
         assert_eq!(&b, b", wor");
@@ -328,14 +320,12 @@ mod tests {
         assert_eq!(path_of(dup).as_deref(), Some(&b"/proc/self/test"[..]));
         for d in [fd, dup] {
             closed(d);
-            // SAFETY: closing the descriptors made above.
-            unsafe { libc::close(d) };
+            crate::host::sys::close(d);
         }
         assert!(!is(fd) && !is(dup));
         let w = open(b"/proc/self/w", b"x".to_vec(), fcntl::O_WRONLY) as i32;
         assert_eq!(read_into(w, &mut b, None), Some(Err(errno::EBADF)));
         closed(w);
-        // SAFETY: as above.
-        unsafe { libc::close(w) };
+        crate::host::sys::close(w);
     }
 }

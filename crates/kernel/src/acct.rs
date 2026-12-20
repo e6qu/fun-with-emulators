@@ -164,8 +164,7 @@ fn record_end(status: i32) {
 
 /// This process's `struct acct_v3`.
 fn record(status: i32) -> [u8; 64] {
-    // SAFETY: getpid and getppid cannot fail.
-    let parent = unsafe { libc::getppid() };
+    let parent = crate::host::sys::getppid();
     let me = crate::host::pid();
     let rec = crate::procreg::read(me);
     let ids = crate::procreg::ids(me);
@@ -173,9 +172,8 @@ fn record(status: i32) -> [u8; 64] {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64);
+    let mut ru: libc::rusage = crate::host::sys::zeroed();
     // SAFETY: an all-zero rusage is a valid out-parameter.
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let mut flag = 0u8;
     if FORKED.load(Ordering::Relaxed) {

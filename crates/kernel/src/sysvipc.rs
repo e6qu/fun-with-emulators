@@ -1041,8 +1041,7 @@ fn make_segment(nonce: u64, size: u64) -> Result<std::os::fd::OwnedFd, i32> {
     }
     // SAFETY: the descriptor just opened, owned from here on.
     let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    // SAFETY: a plain host call on it.
-    if unsafe { libc::ftruncate(std::os::fd::AsRawFd::as_raw_fd(&fd), size as libc::off_t) } != 0 {
+    if crate::host::sys::ftruncate(std::os::fd::AsRawFd::as_raw_fd(&fd), size as libc::off_t) != 0 {
         // SAFETY: the name made above.
         unsafe { libc::shm_unlink(name.as_ptr()) };
         return Err(errno::ENOMEM);

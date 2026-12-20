@@ -33,10 +33,8 @@ pub struct FileId([u64; 7]);
 impl FileId {
     /// The identity of the regular file open as `fd`.
     pub fn of_fd(fd: i32) -> Option<FileId> {
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
             return None;
         }
         FileId::of_stat(&st)
@@ -265,10 +263,8 @@ impl FileId {
     /// no guest file for its own ends).
     #[cfg(target_os = "macos")]
     fn of_path(path: &std::ffi::CStr) -> Option<FileId> {
-        // SAFETY: zeroed bytes are a valid `stat`; `stat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a NUL-terminated path and a valid out-parameter.
-        if unsafe { libc::stat(path.as_ptr(), &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::stat(path, &mut st) != 0 {
             return None;
         }
         FileId::of_stat(&st)

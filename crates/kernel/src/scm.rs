@@ -145,8 +145,7 @@ pub fn parse(ctl: &[u8]) -> Result<Outgoing, i32> {
                     }
                     for i in 0..n {
                         let fd = word32(at + CMSG_HDR + 4 * i);
-                        // SAFETY: F_GETFD only queries the descriptor.
-                        let open = unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+                        let open = crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0;
                         if fd < 0 || !crate::fdtable::guest_visible(fd) || !open {
                             return Err(errno::EBADF);
                         }
@@ -194,8 +193,7 @@ impl Prepared {
     pub fn unsent(mut self) {
         self.objects.clear();
         for fd in self.bundle.take().into_iter().chain(self.lifeline.take()).flatten() {
-            // SAFETY: the bundle's and the lifeline's ends, made by `prepare`.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
         for state in self.stored.drain(..) {
             crate::filestore::desc::unsent(&state);
@@ -206,12 +204,10 @@ impl Prepared {
 impl Drop for Prepared {
     fn drop(&mut self) {
         let (Some([w, r]), Some([life, sent])) = (self.bundle, self.lifeline) else { return };
-        // SAFETY: the bundle's end written to, and the lifeline's end sent
-        // (its copy in flight stays), made by `prepare`.
-        unsafe {
-            libc::close(w);
-            libc::close(sent);
-        }
+        // The bundle's end written to, and the lifeline's end sent (its copy
+        // in flight stays), made by `prepare`.
+        crate::host::sys::close(w);
+        crate::host::sys::close(sent);
         let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         sweep(&mut p);
         let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -221,12 +217,8 @@ impl Drop for Prepared {
             // Unwatched, it would outlive the message: let go at once (as a
             // sender that ends does, the manifest kept for the receiver).
             settle(r);
-            // SAFETY: the bundle's and the lifeline's ends, no longer
-            // anyone's here.
-            unsafe {
-                libc::close(r);
-                libc::close(life);
-            }
+            crate::host::sys::close(r);
+            crate::host::sys::close(life);
         }
     }
 }
@@ -247,8 +239,7 @@ fn watch(life: i32, serial: u64) -> bool {
     use std::sync::atomic::Ordering::SeqCst;
     let mut kq = WATCHER.load(SeqCst);
     if kq < 0 {
-        // SAFETY: a new kqueue, moved into the reserved range.
-        let made = unsafe { libc::kqueue() };
+        let made = crate::host::sys::kqueue();
         let Ok(made) = crate::fdtable::reserve(made) else { return false };
         // Started under PENDING's lock, held by the caller: one watcher.
         // Signals are for the guest's threads, never this one: it starts
@@ -257,8 +248,7 @@ fn watch(life: i32, serial: u64) -> bool {
             std::thread::Builder::new().name("fwe-bundles".into()).spawn(move || watcher(made))
         });
         if started.is_err() {
-            // SAFETY: the kqueue made above, unused.
-            unsafe { libc::close(made) };
+            crate::host::sys::close(made);
             return false;
         }
         WATCHER.store(made, SeqCst);
@@ -284,8 +274,7 @@ fn watch(life: i32, serial: u64) -> bool {
 /// The watcher thread: closes each pending bundle whose lifeline closed.
 fn watcher(kq: i32) {
     loop {
-        // SAFETY: zeroed bytes are a valid `kevent`.
-        let mut ev: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
+        let mut ev: [libc::kevent; 16] = crate::host::sys::zeroed();
         // SAFETY: room for 16 events, no timeout.
         let n =
             unsafe { libc::kevent(kq, std::ptr::null(), 0, ev.as_mut_ptr(), 16, std::ptr::null()) };
@@ -360,11 +349,8 @@ pub(crate) struct Pending {
 impl Pending {
     /// Let go of the bundle and its lifeline.
     fn close(&self) {
-        // SAFETY: the pending bundle's and lifeline's ends, this process's.
-        unsafe {
-            libc::close(self.bundle);
-            libc::close(self.life);
-        }
+        crate::host::sys::close(self.bundle);
+        crate::host::sys::close(self.life);
     }
 }
 
@@ -737,8 +723,7 @@ fn last() -> i32 {
 /// reach. The first end is written to; the second is sent.
 fn make_bundle() -> Result<[i32; 2], i32> {
     let mut sv = [0i32; 2];
-    // SAFETY: a valid out-array of two descriptors.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) } != 0 {
+    if crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, &mut sv) != 0 {
         return Err(last());
     }
     let mut ends = [-1i32; 2];
@@ -747,8 +732,7 @@ fn make_bundle() -> Result<[i32; 2], i32> {
             Ok(r) => ends[i] = r,
             Err(e) => {
                 for &f in ends.iter().chain(&sv[i + 1..]).filter(|&&f| f >= 0) {
-                    // SAFETY: descriptors made above.
-                    unsafe { libc::close(f) };
+                    crate::host::sys::close(f);
                 }
                 return Err(e);
             }
@@ -768,10 +752,8 @@ fn make_bundle() -> Result<[i32; 2], i32> {
 
 /// Whether host descriptor `fd` is a socket.
 fn is_socket(fd: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `stat`, filled by the call.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK
 }
 
 /// Write the manifest of `exports`, `files` (after them, as the receiver
@@ -833,8 +815,7 @@ fn fill_bundle(
 fn send_datagram(s: i32, data: &[u8], fds: &[i32]) -> Result<(), i32> {
     let mut iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
     let mut ctl = if fds.is_empty() { Vec::new() } else { host_rights(fds) };
-    // SAFETY: zeroed bytes are a valid `msghdr`, filled below.
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut m: libc::msghdr = crate::host::sys::zeroed();
     m.msg_iov = &mut iov;
     m.msg_iovlen = 1;
     if !ctl.is_empty() {
@@ -872,8 +853,7 @@ fn take_datagram(b: i32, peek: bool) -> Option<(Vec<u8>, Vec<i32>)> {
     let mut data = vec![0u8; size as usize];
     let mut ctl = vec![0u8; 12 + 4 * CHUNK + 64];
     let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
-    // SAFETY: zeroed bytes are a valid `msghdr`, filled below.
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut m: libc::msghdr = crate::host::sys::zeroed();
     m.msg_iov = &mut iov;
     m.msg_iovlen = 1;
     m.msg_control = ctl.as_mut_ptr().cast();
@@ -896,8 +876,7 @@ struct Closing(Option<i32>);
 impl Drop for Closing {
     fn drop(&mut self) {
         if let Some(fd) = self.0 {
-            // SAFETY: a descriptor received for fwe, taken by nothing else.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 }
@@ -920,8 +899,7 @@ fn is_lifeline(fd: i32) -> bool {
 /// the end sent marked ([`LIFELINE_MARK`]).
 fn make_lifeline() -> Result<[i32; 2], i32> {
     let mut sv = [0i32; 2];
-    // SAFETY: a valid out-array of two descriptors.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) } != 0 {
+    if crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &mut sv) != 0 {
         return Err(last());
     }
     let mut ends = [-1i32; 2];
@@ -930,8 +908,7 @@ fn make_lifeline() -> Result<[i32; 2], i32> {
             Ok(r) => ends[i] = r,
             Err(e) => {
                 for &f in ends.iter().chain(&sv[i + 1..]).filter(|&&f| f >= 0) {
-                    // SAFETY: descriptors made above.
-                    unsafe { libc::close(f) };
+                    crate::host::sys::close(f);
                 }
                 return Err(e);
             }
@@ -1048,8 +1025,7 @@ fn read_bundle(b: i32) -> Option<Manifest> {
 
 fn close_all(fds: impl IntoIterator<Item = i32>) {
     for fd in fds {
-        // SAFETY: descriptors received for this call, not the guest's.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
 }
 
@@ -1183,8 +1159,7 @@ pub fn linux_control(
             let mut data = Vec::with_capacity(4 * fit);
             for &fd in &fds[..fit] {
                 if cloexec {
-                    // SAFETY: plain host call on a descriptor just received.
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                    crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                 }
                 data.extend_from_slice(&fd.to_ne_bytes());
             }
@@ -1501,16 +1476,14 @@ mod tests {
     #[test]
     fn control_written_back_is_cut_as_linux_cuts_it() {
         // Room for the credentials and one descriptor of two.
-        // SAFETY: plain host calls.
-        let (a, b) = unsafe { (libc::dup(0), libc::dup(0)) };
+        let (a, b) = (crate::host::sys::dup(0), crate::host::sys::dup(0));
         let cap = 32 + CMSG_HDR + 4;
         let (out, trunc) = linux_control(cap, Some([1, 2, 3]), &[a, b], false);
         assert!(trunc);
         assert_eq!(out.len(), cap);
         assert_eq!(u64::from_ne_bytes(out[0..8].try_into().unwrap()), 28);
         assert_eq!(u64::from_ne_bytes(out[32..40].try_into().unwrap()), 20);
-        // SAFETY: the descriptor kept (the other was closed).
-        unsafe { libc::close(a) };
+        crate::host::sys::close(a);
         // No room even for a header: nothing, truncated.
         assert_eq!(linux_control(8, Some([1, 2, 3]), &[], false), (Vec::new(), true));
     }

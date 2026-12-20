@@ -163,8 +163,7 @@ pub fn open(file: File, flags: u64, id: u64) -> Result<i32, i32> {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     if crate::fdtable::over_limit(&[fd]) {
-        // SAFETY: the descriptor opened above.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         return Err(errno::EMFILE);
     }
     adopt(fd, file, id, flags & fwe_abi::fcntl::O_PATH != 0);
@@ -574,8 +573,7 @@ mod tests {
                 lost += 1;
             }
             fdmarks::closed(fd);
-            // SAFETY: the descriptor opened above.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
         stop.store(true, Ordering::Relaxed);
         counter.join().unwrap();
@@ -609,8 +607,7 @@ mod tests {
                 gone += 1;
             }
             fdmarks::closed(fd);
-            // SAFETY: the memfd made above.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             sync(&[]);
         }
         stop.store(true, Ordering::Relaxed);

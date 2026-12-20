@@ -85,8 +85,7 @@ fn main() {
     let (to_ui, ui_rx) = std::sync::mpsc::channel();
     let (from_ui, from_rx) = std::sync::mpsc::channel();
     let mut ends = [0; 2];
-    // SAFETY: pipe writes the two descriptors it makes.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
         eprintln!("fwe-display: pipe: {}", std::io::Error::last_os_error());
         std::process::exit(1);
     }

@@ -686,11 +686,9 @@ pub fn keeper() -> ! {
     // SAFETY: a fork of this single-threaded process; the parent only ends.
     match unsafe { libc::fork() } {
         0 => {}
-        // SAFETY: ending the intermediate process.
-        _ => unsafe { libc::_exit(0) },
+        _ => fwe_kernel::host::sys::_exit(0),
     }
-    // SAFETY: plain host call.
-    unsafe { libc::setsid() };
+    fwe_kernel::host::sys::setsid();
     let code = match keep() {
         Ok(()) => 0,
         Err(e) => {
@@ -698,8 +696,7 @@ pub fn keeper() -> ! {
             1
         }
     };
-    // SAFETY: ending this process.
-    unsafe { libc::_exit(code) }
+    fwe_kernel::host::sys::_exit(code)
 }
 
 fn keep() -> Result<(), String> {
@@ -811,8 +808,7 @@ pub fn arrive(intermediate: i32) -> ! {
             // failed past its point of no return.
             fwe_kernel::trace::note_to_file(&format!("the move into a fresh fwe failed: {e}"));
             eprintln!("fwe: the move into a fresh fwe failed: {e}");
-            // SAFETY: ending the process.
-            unsafe { libc::_exit(127) }
+            fwe_kernel::host::sys::_exit(127)
         }
     }
 }
@@ -852,8 +848,8 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
     for _ in 0..n {
         let (fd, cloexec) = (d.i32(), d.bool());
         if cloexec {
-            // SAFETY: setting back the flag the descriptor had.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // Setting back the flag the descriptor had.
+            fwe_kernel::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
     }
     let tp = d.u32();

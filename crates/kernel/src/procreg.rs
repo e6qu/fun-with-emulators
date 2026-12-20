@@ -912,8 +912,7 @@ fn parent_autoreaps(lineage: &[Proc]) -> bool {
 
 /// Host process `pid` (this one or a child) has changed process group.
 pub fn record_pgid(pid: HostPid) {
-    // SAFETY: plain host call.
-    let pgid = unsafe { libc::getpgid(pid.get()) };
+    let pgid = crate::host::sys::getpgid(pid.get());
     if read(pid).is_some_and(|r| r.pgid != pgid) {
         let _ = change(pid, |r| r.pgid = pgid);
     }
@@ -984,8 +983,7 @@ fn fresh(pid: HostPid, start: u64) -> ProcRecord {
         subreaper: false,
         declined: Vec::new(),
         kept: Vec::new(),
-        // SAFETY: plain host call.
-        pgid: unsafe { libc::getpgid(pid.get()) },
+        pgid: crate::host::sys::getpgid(pid.get()),
         autoreap: false,
         oom_score_adj: 0,
         oom_score_adj_min: 0,
@@ -1709,8 +1707,7 @@ impl Prepared {
             declined: &[],
             kept: &[],
             // Its process group is this process's, which it inherits.
-            // SAFETY: plain host call.
-            pgid: unsafe { libc::getpgid(me().get()) },
+            pgid: crate::host::sys::getpgid(me().get()),
             autoreap: from.autoreap,
             oom_score_adj: inherit.oom.0,
             oom_score_adj_min: inherit.oom.1,
@@ -1804,8 +1801,7 @@ pub fn own_foster() -> bool {
 fn host_stopped_by(pid: HostPid) -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`, which the call fills.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: a valid out-buffer of `size` bytes.
         let n = unsafe {
@@ -1979,8 +1975,7 @@ pub fn alive_kept((pid, start): (i32, u64)) -> bool {
 pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`, which the call fills.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: a valid out-buffer of `size` bytes.
         let n = unsafe {
@@ -2021,8 +2016,7 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
                 return None;
             }
             if tries < 8 {
-                // SAFETY: a plain host call.
-                unsafe { libc::sched_yield() };
+                crate::host::sys::sched_yield();
             } else {
                 crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
             }
@@ -2274,8 +2268,7 @@ fn write_end(
         pid: me,
         start,
         status,
-        // SAFETY: plain host call.
-        pgid: unsafe { libc::getpgrp() },
+        pgid: crate::host::sys::getpgrp(),
         numbers: crate::pidns::current()
             .iter()
             .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))

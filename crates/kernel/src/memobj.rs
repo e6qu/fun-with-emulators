@@ -112,13 +112,11 @@ pub fn nameless(len: u64) -> Result<std::os::fd::OwnedFd, i32> {
     if fd < 0 {
         return Err(last());
     }
-    // SAFETY: fwe's own object, open above, held by its descriptor.
-    unsafe { libc::shm_unlink(name.as_ptr()) };
+    crate::host::sys::shm_unlink(&name);
     // SAFETY: a descriptor just opened, owned from here on.
     let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
     use std::os::fd::AsRawFd;
-    // SAFETY: a plain host call on the object just made.
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+    if crate::host::sys::ftruncate(fd.as_raw_fd(), len as libc::off_t) != 0 {
         return Err(last());
     }
     let moved = crate::fdtable::reserve(std::os::fd::IntoRawFd::into_raw_fd(fd))?;
@@ -193,11 +191,9 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
     if fd < 0 {
         return Err(last());
     }
-    // SAFETY: a plain host call on the descriptor just opened. (Linux's
-    // `bpf` makes its descriptors close-on-exec.)
-    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-    // SAFETY: a plain host call on the object just made.
-    let sized = unsafe { libc::ftruncate(fd, len as libc::off_t) } == 0;
+    // Linux's `bpf` makes its descriptors close-on-exec.
+    crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+    let sized = crate::host::sys::ftruncate(fd, len as libc::off_t) == 0;
     let made = if sized { Mapping::of(fd, len) } else { Err(last()) };
     match made {
         Ok(m) => Ok((fd, m)),
@@ -224,8 +220,7 @@ pub fn reopen(kind: u8, id: u64) -> Option<i32> {
     if fd < 0 {
         return None;
     }
-    // SAFETY: a plain host call on the descriptor just opened.
-    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
     Some(fd)
 }
 
@@ -242,10 +237,8 @@ pub fn open(kind: u8, id: u64) -> Option<(Mapping, usize)> {
     // SAFETY: a descriptor just opened, closed once mapped.
     let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
     let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
-    // SAFETY: zeroed bytes are a valid `stat`, filled by the call.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(raw, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(raw, &mut st) != 0 {
         return None;
     }
     let size = usize::try_from(st.st_size).ok()?;

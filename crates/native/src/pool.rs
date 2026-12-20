@@ -63,8 +63,7 @@ pub fn give<T>(job: Box<T>) -> Result<libc::pthread_t, Box<T>> {
 /// host thread). The caller holds no lock and blocks every host signal.
 pub fn wait<T>() -> Option<Box<T>> {
     let parked = Parked::<T> {
-        // SAFETY: plain host call.
-        host: unsafe { libc::pthread_self() },
+        host: fwe_kernel::host::sys::pthread_self(),
         word: AtomicU32::new(0),
         given: AtomicPtr::new(std::ptr::null_mut()),
     };

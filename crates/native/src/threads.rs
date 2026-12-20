@@ -161,8 +161,7 @@ fn run(spawn: Box<Spawn>) -> ! {
     thread::adopt(&spawn.pending);
     // Its host thread named at once, by itself: a signal for the process
     // posted from here wakes it too, not only once its maker names it.
-    // SAFETY: pthread_self cannot fail.
-    thread::set_host_thread(&spawn.pending, unsafe { libc::pthread_self() });
+    thread::set_host_thread(&spawn.pending, fwe_kernel::host::sys::pthread_self());
     thread::set_mask(spawn.sigmask);
     thread::set_clear_child_tid(spawn.clear_child_tid);
     set_thread_pointer(spawn.tls);

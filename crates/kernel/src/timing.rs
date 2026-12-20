@@ -41,8 +41,7 @@ pub fn init() {
 fn since_process_start_us() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: a valid out-parameter of `size` bytes.
         let got = unsafe {
@@ -92,8 +91,7 @@ fn write_mark(name: &str) {
     let _ = write!(at, "[fwe {pid}] timing: ");
     let head_len = at.position() as usize;
     let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) };
+    crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock);
     let at_us = clock.tv_sec as u64 * 1_000_000 + clock.tv_nsec as u64 / 1000;
     let mut tail = [0u8; 160];
     let mut at = std::io::Cursor::new(&mut tail[..]);
@@ -116,8 +114,7 @@ fn write_mark(name: &str) {
 /// The page faults this process has taken: those the kernel resolved
 /// without reading anything (a copy on write, a page zeroed) and the rest.
 fn faults() -> u64 {
-    // SAFETY: zeroed bytes are a valid `rusage`; `getrusage` fills it.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    let mut u: libc::rusage = crate::host::sys::zeroed();
     // SAFETY: a valid out-parameter.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
         return 0;
@@ -213,8 +210,7 @@ pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
 /// The calling thread's time on a CPU so far, in nanoseconds.
 fn thread_cpu_ns() -> u64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    crate::host::sys::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t);
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 

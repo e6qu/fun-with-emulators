@@ -89,8 +89,7 @@ pub fn made(fd: i32, now: bool) {
         return;
     };
     if now {
-        // SAFETY: a NUL-terminated host path of the file fwe just made.
-        unsafe { libc::unlink(path.as_ptr()) };
+        crate::host::sys::unlink(&path);
         return;
     }
     let Some(id) = crate::fsops::host_identity(fd) else { return };
@@ -115,8 +114,7 @@ pub fn closed(fd: i32) {
         Some(o) => names[i].0 = o,
         None => {
             let (_, path, _) = names.swap_remove(i);
-            // SAFETY: a NUL-terminated host path of a file fwe made.
-            unsafe { libc::unlink(path.as_ptr()) };
+            crate::host::sys::unlink(&path);
         }
     }
 }
@@ -164,7 +162,6 @@ pub fn clear_hidden(parent: i32, name: &std::ffi::CStr) -> bool {
             }
         }
     }
-    // SAFETY: closing the descriptor opened above.
-    unsafe { libc::close(dir) };
+    crate::host::sys::close(dir);
     cleared
 }

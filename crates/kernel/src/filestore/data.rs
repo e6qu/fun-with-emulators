@@ -127,8 +127,7 @@ fn create(object: u64, len: u64) -> Result<OwnedFd, crate::host::HostErrno> {
     }
     // SAFETY: the descriptor just opened, owned from here on.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: a plain host call on the object just made.
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+    if crate::host::sys::ftruncate(fd.as_raw_fd(), len as libc::off_t) != 0 {
         let e = crate::host::last_errno();
         // SAFETY: the name made above.
         unsafe { libc::shm_unlink(n.as_ptr()) };
@@ -153,10 +152,8 @@ fn object(id: u64, k: u32, read_only: bool, make: bool) -> Result<Option<OwnedFd
             // Another process making it at once sizes it: waited for (and
             // sized here if it ended first, through a descriptor that
             // writes).
-            // SAFETY: zeroed bytes are a valid `stat`.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid out-parameter.
-            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && st.st_size != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::fstat(fd.as_raw_fd(), &mut st) == 0 && st.st_size != 0 {
                 return Ok(Some(fd));
             }
             let writes = if read_only {
@@ -649,10 +646,8 @@ mod tests {
         assert!(whole(id, (64 << 20) + 1, true).unwrap().is_none());
         let p = pieces(id, 60 << 20, 8 << 20, false).unwrap();
         let size = |fd: &OwnedFd| {
-            // SAFETY: zeroed bytes are a valid `stat`, which fstat fills.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            assert_eq!(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }, 0);
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            assert_eq!(crate::host::sys::fstat(fd.as_raw_fd(), &mut st), 0);
             st.st_size as u64
         };
         assert_eq!(

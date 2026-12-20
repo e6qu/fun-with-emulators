@@ -71,8 +71,7 @@ pub fn of(fd: i32) -> Option<Target> {
 /// Whether the process (or thread) descriptor `fd` names has ended.
 pub fn ended(fd: i32) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid pollfd; no waiting.
-    unsafe { libc::poll(&mut p, 1, 0) > 0 }
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0) > 0
 }
 
 /// Host process `host`, which ended with Linux wait status `wstatus`, was
@@ -102,13 +101,11 @@ fn watch(t: Target) -> Result<i32, i32> {
 pub fn open(t: Target, cloexec: bool) -> Result<i32, i32> {
     let fd = watch(t)?;
     if fd as u64 >= crate::fdtable::limit().0 {
-        // SAFETY: the kqueue made above.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         return Err(errno::EMFILE);
     }
     if cloexec {
-        // SAFETY: plain host call on the kqueue made above.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     if t.tid != 0 {
         THREAD_FDS.fetch_add(1, Ordering::Relaxed);
@@ -123,12 +120,10 @@ pub fn open(t: Target, cloexec: bool) -> Result<i32, i32> {
 pub fn reserve() -> Result<i32, i32> {
     let fd = imp::reserve()?;
     if fd as u64 >= crate::fdtable::limit().0 {
-        // SAFETY: the kqueue made above.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         return Err(errno::EMFILE);
     }
-    // SAFETY: plain host call on the kqueue made above.
-    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
     Ok(fd)
 }
 
@@ -235,8 +230,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
         .filter_map(|(fd, m)| match m {
             Mark::Pid { host, tid, nonblock } => {
                 let host = HostPid::new(host)?;
-                // SAFETY: F_GETFD only queries the descriptor.
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                let flags = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
                 (flags >= 0).then_some((
                     fd,
                     Target { host, tid, nonblock },
@@ -315,8 +309,7 @@ fn restore_fds(d: &mut crate::snapshot::Dec, exec: bool, n: usize) {
 /// `waitid(P_PIDFD, fd, ...)`: the host pid `fd` names, and whether a wait
 /// on it does not block (`PIDFD_NONBLOCK`).
 pub fn wait_target(fd: i32) -> Result<(i32, bool), i32> {
-    // SAFETY: F_GETFD only queries the descriptor.
-    if fd < 0 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+    if fd < 0 || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
         return Err(errno::EBADF);
     }
     let t = of(fd).ok_or(errno::EBADF)?;
@@ -410,8 +403,7 @@ impl<P: Platform> Kernel<P> {
         if flags & !scopes != 0 || (flags & scopes).count_ones() > 1 {
             return err(errno::EINVAL);
         }
-        // SAFETY: F_GETFD only queries the descriptor.
-        if fd < 0 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        if fd < 0 || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
             return err(errno::EBADF);
         }
         let (t, gone) = match of(fd) {
@@ -446,8 +438,7 @@ impl<P: Platform> Kernel<P> {
             return self.queue_info(pid, tid, sig, info);
         }
         if flags & PIDFD_SIGNAL_PROCESS_GROUP != 0 {
-            // SAFETY: plain host call.
-            let pgid = unsafe { libc::getpgid(t.host.get()) };
+            let pgid = crate::host::sys::getpgid(t.host.get());
             if pgid < 0 {
                 return err(errno::ESRCH);
             }
@@ -482,8 +473,7 @@ impl<P: Platform> Kernel<P> {
             if !crate::fdtable::guest_visible(target_fd) {
                 return Err(err(errno::EBADF));
             }
-            // SAFETY: plain host call on a guest descriptor.
-            let r = unsafe { libc::fcntl(target_fd, libc::F_DUPFD_CLOEXEC, 0) };
+            let r = crate::host::sys::fcntl(target_fd, libc::F_DUPFD_CLOEXEC, 0);
             if r < 0 {
                 return Err(crate::host::last_error());
             }
@@ -637,8 +627,7 @@ impl<P: Platform> Kernel<P> {
             for &f in fds {
                 fdmarks::closed(f);
                 crate::nsfd::closed(f);
-                // SAFETY: a descriptor opened here.
-                unsafe { libc::close(f) };
+                crate::host::sys::close(f);
             }
         };
         for (kind, name) in kinds.iter().filter(|(k, _)| flags & k != 0) {
@@ -729,15 +718,13 @@ mod imp {
     /// A kqueue with the user event a descriptor of an ended process is
     /// made readable with.
     pub(super) fn reserve() -> Result<i32, i32> {
-        // SAFETY: plain host call.
-        let kq = unsafe { libc::kqueue() };
+        let kq = crate::host::sys::kqueue();
         if kq < 0 {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
         if change(kq, user(libc::EV_ADD | libc::EV_CLEAR, 0)) != 0 {
             let e = crate::host::errno_to_linux(crate::host::last_errno());
-            // SAFETY: the kqueue made above.
-            unsafe { libc::close(kq) };
+            crate::host::sys::close(kq);
             return Err(e);
         }
         Ok(kq)
@@ -808,12 +795,10 @@ mod imp {
             return err(errno::EBADF);
         }
         if fd as u64 >= crate::fdtable::limit().0 {
-            // SAFETY: the descriptor received.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             return err(errno::EMFILE);
         }
-        // SAFETY: the descriptor received.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         crate::net::adopt(fd);
         i64::from(fd)
     }

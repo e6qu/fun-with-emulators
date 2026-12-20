@@ -40,11 +40,8 @@ pub fn fifo_file(fd: i32, st: &libc::stat) -> Option<File> {
     static DEV: std::sync::OnceLock<Option<libc::dev_t>> = std::sync::OnceLock::new();
     let dev = DEV.get_or_init(|| {
         let c = CString::new(dir().ok()?).ok()?;
-        // SAFETY: an all-zero `stat` is a valid out-parameter; a
-        // NUL-terminated path.
-        let mut d: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        (unsafe { libc::stat(c.as_ptr(), &mut d) } == 0).then_some(d.st_dev)
+        let mut d: libc::stat = crate::host::sys::zeroed();
+        (crate::host::sys::stat(&c, &mut d) == 0).then_some(d.st_dev)
     });
     if *dev != Some(st.st_dev) {
         return None;
@@ -72,11 +69,8 @@ pub fn file_of(host: &[u8]) -> Option<File> {
         Some(r) => r.strip_prefix(b"/")?,
         None if !host.contains(&b'/') => {
             let c = CString::new(crate::mounts::join(&d, host)).ok()?;
-            // SAFETY: an all-zero `stat` is a valid out-parameter; a
-            // NUL-terminated path.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            if unsafe { libc::lstat(c.as_ptr(), &mut st) } != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::lstat(&c, &mut st) != 0 {
                 return None;
             }
             host
@@ -116,8 +110,7 @@ pub fn bind_at(
     t.set_xattr(ino, BOUND, Some(guest))?;
     let host = path(d.fs.id, ino)?;
     let c = CString::new(host.clone()).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated path in fwe's private directory.
-    unsafe { libc::unlink(c.as_ptr()) };
+    crate::host::sys::unlink(&c);
     Ok(host)
 }
 
@@ -128,11 +121,8 @@ pub fn connect_to(d: &StoreDir, name: &[u8]) -> Result<Vec<u8>, i32> {
     let (ino, st) = d.find(name)?;
     let host = path(d.fs.id, ino)?;
     let c = CString::new(host.clone()).map_err(|_| errno::EINVAL)?;
-    // SAFETY: an all-zero `stat` is a valid out-parameter; a NUL-terminated
-    // path.
-    let mut node: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let there = unsafe { libc::lstat(c.as_ptr(), &mut node) } == 0;
+    let mut node: libc::stat = crate::host::sys::zeroed();
+    let there = crate::host::sys::lstat(&c, &mut node) == 0;
     if st.mode & S_IFMT != S_IFSOCK || !there {
         return Err(errno::ECONNREFUSED);
     }
@@ -188,9 +178,8 @@ pub fn make(d: &StoreDir, ino: Ino, kind: u32) -> Result<(), i32> {
         return Ok(());
     }
     let c = CString::new(path(d.fs.id, ino)?).map_err(|_| errno::EINVAL)?;
+    crate::host::sys::unlink(&c);
     // SAFETY: a NUL-terminated path in fwe's private directory.
-    unsafe { libc::unlink(c.as_ptr()) };
-    // SAFETY: as above.
     if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
@@ -202,7 +191,6 @@ pub fn gone(fs: u64, ino: Ino) {
     if let Ok(p) = path(fs, ino)
         && let Ok(c) = CString::new(p)
     {
-        // SAFETY: a NUL-terminated path in fwe's private directory.
-        unsafe { libc::unlink(c.as_ptr()) };
+        crate::host::sys::unlink(&c);
     }
 }

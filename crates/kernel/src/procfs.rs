@@ -878,8 +878,7 @@ fn stat(ncpu: u32) -> Vec<u8> {
 
 /// The online CPUs.
 pub fn ncpu_hint() -> u32 {
-    // SAFETY: plain host call.
-    (unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }).max(1) as u32
+    crate::host::sys::sysconf(libc::_SC_NPROCESSORS_ONLN).max(1) as u32
 }
 
 #[cfg(test)]

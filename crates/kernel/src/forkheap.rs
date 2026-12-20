@@ -64,8 +64,7 @@ impl Drop for Scope {
 }
 
 fn this_thread() -> u64 {
-    // SAFETY: plain host call.
-    unsafe { libc::pthread_self() as u64 }
+    crate::host::sys::pthread_self() as u64
 }
 
 /// The class of a block for `size` bytes aligned to `align`.

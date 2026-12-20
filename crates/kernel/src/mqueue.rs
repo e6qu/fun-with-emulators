@@ -457,8 +457,7 @@ fn may(creds: &Creds, q: &Queue, want: u32) -> bool {
 /// The guest's access mode of queue descriptor `fd`: (readable,
 /// writable, non-blocking).
 fn access(fd: i32) -> Result<(bool, bool, bool), i32> {
-    // SAFETY: plain host call.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl < 0 {
         return Err(errno::EBADF);
     }
@@ -774,8 +773,7 @@ fn io_of(nr: u64, a: &[u64; 6], write: bool) -> Option<i64> {
     if at.is_some_and(|p| (p as i64) < 0) {
         return Some(err(errno::EINVAL));
     }
-    // SAFETY: plain host call on the queue's file.
-    let pos = at.unwrap_or_else(|| unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) }.max(0) as u64);
+    let pos = at.unwrap_or_else(|| crate::host::sys::lseek(fd, 0, libc::SEEK_CUR).max(0) as u64);
     let mut rest = text.get(pos as usize..).unwrap_or_default();
     let iov = if matches!(nr, n::READ | n::PREAD64) {
         uaccess::host_buffer(a[1], a[2], true).map(|v| vec![v])
@@ -796,8 +794,7 @@ fn io_of(nr: u64, a: &[u64; 6], write: bool) -> Option<i64> {
         done += n as u64;
     }
     if at.is_none() {
-        // SAFETY: as above.
-        unsafe { libc::lseek(fd, (pos + done) as libc::off_t, libc::SEEK_SET) };
+        crate::host::sys::lseek(fd, (pos + done) as libc::off_t, libc::SEEK_SET);
     }
     Some(done as i64)
 }
@@ -840,8 +837,7 @@ pub fn exec_closing(creds: &Creds) {
     }
     let mut closed = Vec::new();
     for fd in crate::fdtable::open_fds() {
-        // SAFETY: plain host call on an open descriptor.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        let flags = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
         if flags >= 0 && flags & libc::FD_CLOEXEC != 0 && is_queue(fd) {
             // The queue's freeing is left to the next look, once it is closed.
             let _ = closing(fd, creds);
@@ -875,15 +871,13 @@ impl<P: Platform> Kernel<P> {
             return err(last());
         }
         if crate::fdtable::over_limit(&[slot]) {
-            // SAFETY: the descriptor taken above.
-            unsafe { libc::close(slot) };
+            crate::host::sys::close(slot);
             return err(errno::EMFILE);
         }
         let (ns, ns_dir) = match self.mq_namespace() {
             Ok(n) => n,
             Err(e) => {
-                // SAFETY: the descriptor taken above.
-                unsafe { libc::close(slot) };
+                crate::host::sys::close(slot);
                 return err(e);
             }
         };
@@ -987,8 +981,7 @@ impl<P: Platform> Kernel<P> {
         let (fd, k) = match opened {
             Ok(fd) => fd,
             Err(e) => {
-                // SAFETY: the descriptor taken above.
-                unsafe { libc::close(slot) };
+                crate::host::sys::close(slot);
                 return err(e);
             }
         };
@@ -1178,10 +1171,8 @@ fn sweep_addresses(ns_dir: &[u8]) {
 /// name: `EBADF` for no descriptor, `ENOTSOCK` for one that is not a
 /// socket, `ECONNREFUSED` for another socket.
 fn notify_socket(fd: i32) -> Result<(), i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(errno::EBADF);
     }
     if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {

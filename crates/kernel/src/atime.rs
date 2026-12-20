@@ -79,10 +79,8 @@ pub fn before(n: u64, a: &[u64; 6]) -> Option<Before> {
     if crate::filestore::desc::of(fd).is_some() {
         return None;
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return None;
     }
     let dir = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
@@ -112,10 +110,8 @@ pub fn after(b: Option<Before>, r: i64) {
     if r < 0 {
         return;
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(b.fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(b.fd, &mut st) != 0 {
         return;
     }
     let now = (st.st_atime, st.st_atime_nsec);
@@ -131,8 +127,7 @@ pub fn after(b: Option<Before>, r: i64) {
             return;
         }
         let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid out-parameter.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+        crate::host::sys::clock_gettime(libc::CLOCK_REALTIME, &mut now);
         now
     };
     set_access_time(b.fd, atime);
@@ -146,10 +141,8 @@ fn note(fd: i32, when: &str) {
     if crate::trace::file().is_none() {
         return;
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return;
     }
     crate::trace::note_to_file(&format!(
@@ -169,8 +162,7 @@ fn note(fd: i32, when: &str) {
 /// access time alone moves no change time (`futimens` would).
 #[cfg(target_os = "macos")]
 fn set_access_time(fd: i32, t: libc::timespec) {
-    // SAFETY: zeroed bytes are a valid `attrlist`.
-    let mut list: libc::attrlist = unsafe { std::mem::zeroed() };
+    let mut list: libc::attrlist = crate::host::sys::zeroed();
     list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     list.commonattr = libc::ATTR_CMN_ACCTIME;
     // SAFETY: a valid attribute list and a buffer of the one timespec it

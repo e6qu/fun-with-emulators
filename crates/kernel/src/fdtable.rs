@@ -260,8 +260,7 @@ pub fn reserve(fd: i32) -> Result<i32, i32> {
         return Ok(fd);
     }
     let high = dup_reserved(fd);
-    // SAFETY: closing the caller's descriptor, now moved (or not wanted).
-    unsafe { libc::close(fd) };
+    crate::host::sys::close(fd);
     high
 }
 
@@ -269,8 +268,7 @@ pub fn reserve(fd: i32) -> Result<i32, i32> {
 /// call it is in, at the lowest free number of the reserved range (or
 /// `EMFILE` when the range is full).
 pub fn dup_transient(fd: i32) -> Result<i32, i32> {
-    // SAFETY: plain host call on a descriptor the caller holds.
-    let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max()) };
+    let high = crate::host::sys::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max());
     if high < 0 { Err(fwe_abi::errno::EMFILE) } else { Ok(high) }
 }
 
@@ -278,8 +276,7 @@ pub fn dup_transient(fd: i32) -> Result<i32, i32> {
 /// reserved range, or `EMFILE` when the range is full (`EBADF` if `fd` is
 /// not open).
 pub fn dup_reserved(fd: i32) -> Result<i32, i32> {
-    // SAFETY: a plain host call on a descriptor the caller holds.
-    let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max()) };
+    let high = crate::host::sys::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max());
     if high >= 0 {
         Ok(high)
     } else if crate::host::last_errno().is(libc::EBADF) {
@@ -315,22 +312,19 @@ pub fn plugged<R>(f: impl FnOnce() -> R) -> Result<R, i32> {
     let max = guest_max();
     let mut plugs = Vec::new();
     let full = loop {
-        // SAFETY: a plain host call on fwe's own descriptor.
-        let fd = unsafe { libc::fcntl(null, libc::F_DUPFD_CLOEXEC, 0) };
+        let fd = crate::host::sys::fcntl(null, libc::F_DUPFD_CLOEXEC, 0);
         if fd < 0 {
             break false;
         }
         if fd >= max {
-            // SAFETY: the duplicate just made, fwe's own.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             break true;
         }
         plugs.push(fd);
     };
     let r = full.then(f);
     for fd in plugs.iter().copied().chain([null]) {
-        // SAFETY: the plugs made above, fwe's own.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
     PLUGGED.store(false, Ordering::SeqCst);
     if crate::timing::on() {
@@ -452,10 +446,7 @@ pub fn open_fds() -> Vec<i32> {
             n *= 2;
         }
     }
-    (0..guest_max())
-        // SAFETY: F_GETFD only queries the descriptor.
-        .filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0)
-        .collect()
+    (0..guest_max()).filter(|&fd| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0).collect()
 }
 
 /// Whether system call `nr` takes a descriptor as its first argument, so a
@@ -680,8 +671,7 @@ mod tests {
         let _one = alone();
         init();
         let mut fds = [0; 2];
-        // SAFETY: a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let high = reserve(fds[1]).unwrap();
         assert!(high >= guest_max(), "{high} below {}", guest_max());
         assert!(!guest_visible(high));
@@ -719,11 +709,8 @@ mod tests {
         assert!(!guest_visible(root));
         set_limit(soft, hard).unwrap();
         root_closed(root);
-        // SAFETY: closing the descriptors opened above.
-        unsafe {
-            libc::close(root);
-            libc::close(dir);
-        }
+        crate::host::sys::close(root);
+        crate::host::sys::close(dir);
     }
 
     #[test]

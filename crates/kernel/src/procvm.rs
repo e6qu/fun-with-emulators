@@ -317,8 +317,7 @@ fn request_once<R>(
     // SAFETY: a descriptor just made, owned here.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let result = (|| {
-        // SAFETY: a plain host call on the object just made.
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) } != 0 {
+        if crate::host::sys::ftruncate(fd.as_raw_fd(), size as libc::off_t) != 0 {
             return Err(errno::ENOMEM);
         }
         let mut map = crate::hostmap::HostMap::file(

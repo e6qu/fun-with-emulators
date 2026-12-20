@@ -195,8 +195,7 @@ pub fn thread_reused() {
 
 /// Whether the host delivers `sig` to [`on_async`] (the guest catches it).
 fn caught(sig: libc::c_int) -> bool {
-    // SAFETY: zeroed bytes are a valid `sigaction`; this only reads it.
-    let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
+    let mut act: libc::sigaction = fwe_kernel::host::sys::zeroed();
     // SAFETY: a valid out parameter; no change is made.
     unsafe { libc::sigaction(sig, std::ptr::null(), &mut act) };
     act.sa_sigaction == on_async as *const () as usize
@@ -1027,8 +1026,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     regs.pc = guest_site(regs.pc);
     if kernel().is_none() {
         report("fwe: system call before the kernel was initialized\n");
-        // SAFETY: terminating the process.
-        unsafe { libc::_exit(127) }
+        fwe_kernel::host::sys::_exit(127)
     }
     reroute_parked(thread::mask(), || false);
     // A traced process stopping at system calls: the entry's stop, where
@@ -1906,8 +1904,7 @@ extern "C" fn on_probe_signal(
          esr {:#x}, far {:#x}, x18 {:#x}, lr {:#x}, custom x18 ABI on: {mode_was_on}\n",
         mc.ss.pc, mc.es.esr, mc.es.far, mc.ss.x[18], mc.ss.lr
     ));
-    // SAFETY: terminating the probe process.
-    unsafe { libc::_exit(99) }
+    fwe_kernel::host::sys::_exit(99)
 }
 
 /// Report synchronous signals during host probes instead of dying silently.
@@ -1959,8 +1956,7 @@ fn report_frames(pc: u64, lr: u64, fp: u64) {
         }
         // A return address is named by its call, the instruction before it.
         let named = if k == 0 { at } else { at - 4 };
-        // SAFETY: zeroed is a valid `Dl_info`, which dladdr fills.
-        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        let mut info: libc::Dl_info = fwe_kernel::host::sys::zeroed();
         // SAFETY: dladdr reads only `info`, which it fills.
         let found = unsafe { libc::dladdr(named as *const libc::c_void, &mut info) } != 0;
         let cstr = |p: *const libc::c_char| {

@@ -501,8 +501,7 @@ fn wait(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u
 /// The host's `CLOCK_MONOTONIC` (the guest's), in nanoseconds.
 fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 

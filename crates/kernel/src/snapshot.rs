@@ -236,8 +236,7 @@ pub(crate) fn read_queue(d: &mut Dec) -> VecDeque<[u8; crate::signalfd::SIGINFO_
 
 /// Whether descriptor `fd` is close-on-exec.
 pub(crate) fn cloexec(fd: i32) -> bool {
-    // SAFETY: F_GETFD only queries the descriptor.
-    let f = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    let f = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
     f >= 0 && f & libc::FD_CLOEXEC != 0
 }
 

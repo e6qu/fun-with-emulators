@@ -245,8 +245,7 @@ fn cpu_to_host(soft: u64, hard: u64) {
 pub fn cpu_signal() -> bool {
     use std::sync::atomic::Ordering::SeqCst;
     let hard = CPU[1].load(SeqCst);
-    // SAFETY: an all-zero rusage is a valid out-parameter.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    let mut u: libc::rusage = crate::host::sys::zeroed();
     // SAFETY: plain host call.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
     let used = (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as u64;

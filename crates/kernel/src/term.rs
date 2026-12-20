@@ -168,11 +168,8 @@ mod tests {
         assert_eq!(lflag2 & (ICANON | ECHO), 0, "raw mode should clear ICANON/ECHO");
         assert_eq!(t2[17 + VMIN], 1, "VMIN should round-trip");
 
-        // SAFETY: plain host cleanup.
-        unsafe {
-            libc::close(master);
-            libc::close(slave);
-        }
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
     }
 
     /// A pty's drains are Linux's: `TCSETSW`, `TCSETSF` and `TCSBRK` do not
@@ -216,10 +213,9 @@ mod tests {
             };
             // Linux hands typed input to the slave's side a moment later.
             let mut p = libc::pollfd { fd: slave, events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, as the count says.
-            assert_eq!(unsafe { libc::poll(&mut p, 1, 5000) }, 1);
+            assert_eq!(crate::host::sys::poll(std::slice::from_mut(&mut p), 5000), 1);
             assert_eq!(queued(), 6, "the typed line waits for the slave");
-            // SAFETY: as above.
+            // SAFETY: one pollfd, as the count says.
             assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETSF, t.as_ptr() as u64) }, 0);
             assert_eq!(queued(), 0, "TCSETSF throws queued input away");
             done.send(()).unwrap();
@@ -234,11 +230,8 @@ mod tests {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
         assert_eq!(tcflsh(fd, TCIFLUSH), -(fwe_abi::errno::ENOTTY as i64));
         assert_eq!(tcsbrk(fd, ioctl::TCSBRK, 1), -(fwe_abi::errno::ENOTTY as i64));
-        // SAFETY: plain host cleanup of the pty made here.
-        unsafe {
-            libc::close(master);
-            libc::close(slave);
-        }
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
     }
 
     /// A control character Linux disables (0) is disabled on the host, not
@@ -265,8 +258,7 @@ mod tests {
         t[17 + VMIN] = 0;
         // SAFETY: `t` is a readable Linux termios.
         assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
-        // SAFETY: a zeroed termios is a valid out-parameter.
-        let mut host: libc::termios = unsafe { std::mem::zeroed() };
+        let mut host: libc::termios = crate::host::sys::zeroed();
         // SAFETY: plain host call on the pty made here.
         assert_eq!(unsafe { libc::tcgetattr(slave, &mut host) }, 0);
         assert_eq!(host.c_cc[libc::VLNEXT], libc::_POSIX_VDISABLE as libc::cc_t);
@@ -275,11 +267,8 @@ mod tests {
         // SAFETY: `back` is a writable Linux termios.
         assert_eq!(unsafe { tcgetattr(slave, back.as_mut_ptr() as u64) }, 0);
         assert_eq!((back[17 + VLNEXT], back[17 + VMIN]), (0, 0));
-        // SAFETY: plain host cleanup of the pty made here.
-        unsafe {
-            libc::close(master);
-            libc::close(slave);
-        }
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
     }
 }
 
@@ -455,8 +444,7 @@ mod imp {
 
     /// The terminal's settings as a Linux `termios`.
     fn linux_termios(fd: i32) -> Result<[u8; TERMIOS_SIZE], i64> {
-        // SAFETY: a zeroed termios is a valid out-parameter.
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        let mut t: libc::termios = crate::host::sys::zeroed();
         // SAFETY: plain host call.
         if unsafe { libc::tcgetattr(fd, &mut t) } < 0 {
             return Err(tty_error());
@@ -482,18 +470,13 @@ mod imp {
     /// a slave (a `ttys` device).
     fn is_pty(fd: i32) -> bool {
         static PTMX_MAJOR: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
-        // SAFETY: a zeroed stat is valid to be written.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstat writes the stat it is given.
-        if unsafe { libc::fstat(fd, &mut st) } < 0 || st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd, &mut st) < 0 || st.st_mode & libc::S_IFMT != libc::S_IFCHR {
             return false;
         }
         let ptmx = *PTMX_MAJOR.get_or_init(|| {
-            // SAFETY: as above.
-            let mut p: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a NUL-terminated path and a stat to write.
-            (unsafe { libc::stat(c"/dev/ptmx".as_ptr(), &mut p) } == 0)
-                .then(|| libc::major(p.st_rdev))
+            let mut p: libc::stat = crate::host::sys::zeroed();
+            (crate::host::sys::stat(c"/dev/ptmx", &mut p) == 0).then(|| libc::major(p.st_rdev))
         });
         if ptmx == Some(libc::major(st.st_rdev)) {
             return true;
@@ -510,8 +493,7 @@ mod imp {
 
     /// Whether `fd` is a terminal, as `tty_error` tells it if not.
     fn terminal(fd: i32) -> Result<(), i64> {
-        // SAFETY: a zeroed termios is valid to be written.
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        let mut t: libc::termios = crate::host::sys::zeroed();
         // SAFETY: tcgetattr writes the termios it is given.
         if unsafe { libc::tcgetattr(fd, &mut t) } < 0 { Err(tty_error()) } else { Ok(()) }
     }
@@ -578,8 +560,7 @@ mod imp {
         let raw: [u8; TERMIOS_SIZE] = guest!(crate::uaccess::read(arg));
         let word = |i: usize| u32::from_ne_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
         let (iflag, oflag, cflag, lflag) = (word(0), word(1), word(2), word(3));
-        // SAFETY: a zeroed termios is a valid starting point.
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        let mut t: libc::termios = crate::host::sys::zeroed();
         t.c_iflag = l2h(iflag, IFLAG);
         t.c_oflag = l2h(oflag, OFLAG);
         t.c_cflag = l2h(cflag, CFLAG) | csize_l2h(cflag);

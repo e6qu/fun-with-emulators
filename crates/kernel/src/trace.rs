@@ -82,8 +82,7 @@ pub fn note_raw(parts: &[(&str, i64)]) {
         // them after the process ([`write_raw`] puts that), read by a call
         // a signal handler can make.
         let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid `timespec` to fill.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+        crate::host::sys::clock_gettime(libc::CLOCK_REALTIME, &mut now);
         let day = now.tv_sec.rem_euclid(86_400);
         line.padded(day / 3600, 2);
         line.put(b":");

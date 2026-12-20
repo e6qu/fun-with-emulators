@@ -390,20 +390,17 @@ fn map() -> Result<Store, String> {
 // which a busy mark is kept in.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn sized(fd: i32, len: usize) -> Option<libc::stat> {
-    // SAFETY: zeroed bytes are a valid `stat`.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let mut st: libc::stat = crate::host::sys::zeroed();
     let mut tries = 0u32;
     loop {
-        // SAFETY: a valid out-parameter.
-        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        if crate::host::sys::fstat(fd, &mut st) != 0 {
             return None;
         }
         if st.st_size != 0 {
             return Some(st);
         }
         if tries >= 100 {
-            // SAFETY: a plain host call on the caller's descriptor.
-            unsafe { libc::ftruncate(fd, len as libc::off_t) };
+            crate::host::sys::ftruncate(fd, len as libc::off_t);
         }
         tries = tries.saturating_add(1);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -680,8 +677,7 @@ pub fn wait_to_go(me: HostPid, token: u64, parent: HostPid) -> bool {
         w,
         token,
         // A parent that ended lets it go on, with nothing written for it.
-        // SAFETY: plain host call.
-        || unsafe { libc::getppid() } != parent.get(),
+        || crate::host::sys::getppid() != parent.get(),
         |waiting| wait64(w, waiting, 10_000_000),
     )
 }

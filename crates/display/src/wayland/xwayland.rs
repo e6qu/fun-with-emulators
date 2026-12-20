@@ -123,8 +123,7 @@ pub(super) enum Wait {
 fn home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut buf = vec![0 as libc::c_char; 4096];
-    // SAFETY: zeroed bytes are a valid `passwd`, which getpwuid_r fills.
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut pw: libc::passwd = fwe_kernel::host::sys::zeroed();
     let mut found: *mut libc::passwd = std::ptr::null_mut();
     // SAFETY: getpwuid_r writes the entry and its strings into `pw` and
     // `buf`, of the length given, and `found` to `pw` or null.
@@ -177,8 +176,7 @@ fn fwe() -> Result<PathBuf, String> {
 /// A descriptor of `fd`'s, close-on-exec, numbered 10 or more (so that a
 /// child's `dup2` to 3, 4 or 5 never closes another it is handed).
 fn high(fd: i32) -> std::io::Result<OwnedFd> {
-    // SAFETY: a plain host call duplicating a descriptor of ours.
-    let n = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
+    let n = fwe_kernel::host::sys::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
     if n < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -320,18 +318,14 @@ impl Xserver {
             }
         }
         let mut ends = [0; 2];
-        // SAFETY: pipe writes the two descriptors it makes.
-        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         // SAFETY: the pipe's ends, just made, owned from here on.
         let (output, said) =
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-        // SAFETY: plain host calls on the descriptor just made.
-        unsafe {
-            libc::fcntl(output.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-            libc::fcntl(output.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
-        }
+        fwe_kernel::host::sys::fcntl(output.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        fwe_kernel::host::sys::fcntl(output.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
         let err = said.try_clone().map_err(|e| e.to_string())?;
         cmd.stdin(std::process::Stdio::null()).stdout(said).stderr(err);
         let child = cmd.spawn().map_err(|e| format!("{step:?}: {e}"))?;
@@ -345,8 +339,7 @@ impl Xserver {
         let Some(p) = self.preparing.as_mut() else { return };
         let mut buf = [0u8; 4096];
         loop {
-            // SAFETY: a read into a buffer of its length.
-            let n = unsafe { libc::read(p.output.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let n = fwe_kernel::host::sys::read(p.output.as_raw_fd(), &mut buf);
             if n > 0 {
                 use std::io::Write;
                 let _ = std::io::stderr().write_all(&buf[..n as usize]);
@@ -379,8 +372,7 @@ impl Xserver {
         let fwe = fwe()?;
         let (wm_end, xwayland_end) = UnixStream::pair().map_err(|e| e.to_string())?;
         let mut ends = [0; 2];
-        // SAFETY: pipe writes the two descriptors it makes.
-        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         // SAFETY: the pipe's ends, just made, owned from here on.
@@ -392,8 +384,7 @@ impl Xserver {
             high(said.as_raw_fd()).map_err(|e| e.to_string())?,
         ];
         let raw: [i32; 3] = [handed[0].as_raw_fd(), handed[1].as_raw_fd(), handed[2].as_raw_fd()];
-        // SAFETY: getuid has no preconditions.
-        let uid = unsafe { libc::getuid() };
+        let uid = fwe_kernel::host::sys::getuid();
         let runtime = format!("/run/user/{uid}");
         let mut cmd = std::process::Command::new(&fwe);
         if std::env::var_os("FWE_DISPLAY_TRACE").is_some() {
@@ -473,8 +464,7 @@ pub(super) fn peer_pid(fd: i32) -> Option<i32> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // SAFETY: zeroed bytes are a valid `ucred`.
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut cred: libc::ucred = fwe_kernel::host::sys::zeroed();
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: an option buffer of the length given.
         let r = unsafe {

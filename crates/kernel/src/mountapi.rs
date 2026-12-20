@@ -130,10 +130,7 @@ pub fn closed(fd: i32) {
     if let Some(k) = tree {
         // Not while another descriptor of the tree is open: fwe's own of a
         // program run through it (`/proc/self/exe`) is one.
-        let open = |o: i32| {
-            // SAFETY: F_GETFD only queries the descriptor.
-            unsafe { libc::fcntl(o, libc::F_GETFD) >= 0 }
-        };
+        let open = |o: i32| crate::host::sys::fcntl(o, libc::F_GETFD, 0) >= 0;
         let held =
             fdmarks::marks().into_iter().any(|(o, m)| o != fd && m == Mark::Detached(k) && open(o));
         if !held {
@@ -149,8 +146,7 @@ fn last() -> i32 {
 /// Give descriptor `fd` (a new one of fwe's making) the guest's
 /// close-on-exec flag.
 fn set_cloexec(fd: i32, cloexec: bool) {
-    // SAFETY: plain host call on a descriptor of this call's.
-    unsafe { libc::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 }) };
+    crate::host::sys::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 });
 }
 
 /// An `O_PATH`-like descriptor of a detached tree's root: its directory,
@@ -490,19 +486,15 @@ impl<P: Platform> Kernel<P> {
             if !empty {
                 return Err(errno::ENOENT);
             }
-            // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid out-parameter.
-            if dirfd < 0 || unsafe { libc::fstat(dirfd, &mut st) } != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if dirfd < 0 || crate::host::sys::fstat(dirfd, &mut st) != 0 {
                 return Err(errno::EBADF);
             }
             return self.fs().fd_ns_path(dirfd).ok_or(errno::EINVAL);
         }
         if !path.starts_with(b"/") && dirfd != fcntl::AT_FDCWD as i32 {
-            // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid out-parameter.
-            if dirfd < 0 || unsafe { libc::fstat(dirfd, &mut st) } != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if dirfd < 0 || crate::host::sys::fstat(dirfd, &mut st) != 0 {
                 return Err(errno::EBADF);
             }
         }
@@ -538,10 +530,8 @@ impl<P: Platform> Kernel<P> {
         if !ok {
             return err(errno::EINVAL);
         }
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd, &mut st) != 0 {
             return err(errno::EBADF);
         }
         let Some(k) = context_key(fd) else { return err(errno::EINVAL) };
@@ -556,8 +546,7 @@ impl<P: Platform> Kernel<P> {
                 Value::String(guest!(uaccess::read_cstr(value, uaccess::PATH_MAX)))
             }
             FSCONFIG_SET_FD => {
-                // SAFETY: a valid out-parameter.
-                if unsafe { libc::fstat(aux, &mut st) } != 0 {
+                if crate::host::sys::fstat(aux, &mut st) != 0 {
                     return err(errno::EBADF);
                 }
                 Value::Other
@@ -682,10 +671,8 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         let fd = fd as i32;
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
             return err(errno::EBADF);
         }
         let Some(k) = context_key(fd) else { return err(errno::EINVAL) };
@@ -739,8 +726,7 @@ impl<P: Platform> Kernel<P> {
         if !clone {
             // A plain `O_PATH` descriptor.
             if name.is_empty() && empty {
-                // SAFETY: plain host call; the new descriptor is the guest's.
-                let r = unsafe { libc::fcntl(dfd as i32, libc::F_DUPFD, 0) };
+                let r = crate::host::sys::fcntl(dfd as i32, libc::F_DUPFD, 0);
                 if r < 0 {
                     return err(errno::EBADF);
                 }
@@ -823,10 +809,8 @@ impl<P: Platform> Kernel<P> {
                 // A path inside the detached tree: there, but not a mount's
                 // root.
                 let Ok(c) = std::ffi::CString::new(from.clone()) else { return err(errno::EINVAL) };
-                // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                // SAFETY: a live descriptor and NUL-terminated name.
-                if unsafe { libc::fstatat(from_dfd as i32, c.as_ptr(), &mut st, 0) } != 0 {
+                let mut st: libc::stat = crate::host::sys::zeroed();
+                if crate::host::sys::fstatat(from_dfd as i32, &c, &mut st, 0) != 0 {
                     return err(last());
                 }
                 return err(errno::EINVAL);

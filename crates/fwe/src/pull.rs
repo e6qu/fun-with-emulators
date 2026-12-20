@@ -974,8 +974,7 @@ fn keep_metadata(
     skipped: &std::collections::HashSet<&str>,
 ) -> Result<(), String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    // SAFETY: plain host call.
-    let group = unsafe { libc::getegid() };
+    let group = fwe_kernel::host::sys::getegid();
     // The directory of the entries last seen: a layer lists a directory's
     // entries together.
     let mut parent: Option<(String, OwnedFd)> = None;
@@ -1009,10 +1008,8 @@ fn keep_metadata(
         let cname =
             std::ffi::CString::new(name).map_err(|_| format!("a path with a NUL: {}", e.path))?;
         let fail = |what: &str, errno: i32| format!("{} ({what}): Linux errno {errno}", e.path);
-        // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a live directory, a NUL-terminated name, an out-parameter.
-        if unsafe { libc::fstatat(fd, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+        if fwe_kernel::host::sys::fstatat(fd, &cname, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
             let err = std::io::Error::last_os_error();
             // Not made: an AppleDouble entry (`._name`) the host's `tar`
             // turns into the attributes of `name`.
@@ -1022,7 +1019,8 @@ fn keep_metadata(
             return Err(format!("{}: {err}", e.path));
         }
         if st.st_gid != group {
-            // SAFETY: as above; only the group changes, to one of the user's.
+            // SAFETY: a live directory, a NUL-terminated name, an
+            // out-parameter; only the group changes, to one of the user's.
             let r = unsafe {
                 libc::fchownat(fd, cname.as_ptr(), u32::MAX, group, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -1457,8 +1455,7 @@ mod tests {
         keep_metadata(&root, &entries, &Default::default()).unwrap();
         let at = |f: &str| {
             let path = std::ffi::CString::new(root.join(f).as_os_str().as_bytes()).unwrap();
-            // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
             // SAFETY: a NUL-terminated path and an out-parameter.
             assert_eq!(unsafe { libc::lstat(path.as_ptr(), &mut st) }, 0, "{f}");
             (path, st)
@@ -1466,8 +1463,7 @@ mod tests {
         let (su, st) = at("bin/su");
         assert!(fwe_kernel::modes::kept_path(&su));
         assert_eq!(fwe_kernel::owners::of_path(&su, &st), (7, 8));
-        // SAFETY: plain host call.
-        assert_eq!(st.st_gid, unsafe { libc::getegid() });
+        assert_eq!(st.st_gid, fwe_kernel::host::sys::getegid());
         let (secret, _) = at("home/u/secret");
         assert!(fwe_kernel::modes::kept_path(&secret));
         let (plain, _) = at("bin/plain");

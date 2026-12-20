@@ -233,8 +233,7 @@ fn route_io_signal() {
     };
     let mut p =
         libc::pollfd { fd, events: libc::POLLIN | libc::POLLOUT | libc::POLLPRI, revents: 0 };
-    // SAFETY: one valid pollfd, not waited on.
-    unsafe { libc::poll(&mut p, 1, 0) };
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
     let ev = p.revents;
     // Linux's `si_code` for the events, and `si_band` as `poll` reports
     // them.
@@ -1195,8 +1194,7 @@ impl<P: Platform> Kernel<P> {
         let target = match pid {
             -1 => return self.kill_every(sig),
             0 => {
-                // SAFETY: getpgrp cannot fail.
-                let Some(pgid) = HostPid::new(unsafe { libc::getpgrp() }) else {
+                let Some(pgid) = HostPid::new(crate::host::sys::getpgrp()) else {
                     return err(errno::ESRCH);
                 };
                 return self.kill_group(pgid, sig);
@@ -1390,8 +1388,8 @@ impl<P: Platform> Kernel<P> {
         if self.creds.has_in(&crate::procreg::user_ns(target), crate::caps::CAP_KILL) {
             return true;
         }
-        // SAFETY: plain host calls.
-        sig == signal::SIGCONT && unsafe { libc::getsid(target.get()) == libc::getsid(0) }
+        sig == signal::SIGCONT
+            && crate::host::sys::getsid(target.get()) == crate::host::sys::getsid(0)
     }
 
     /// `sig` for thread `tid` of host process `owner` (not this one): in the

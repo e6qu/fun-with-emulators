@@ -108,8 +108,7 @@ pub fn init() {
 
 fn now_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid out-parameter; async-signal-safe.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
@@ -660,8 +659,7 @@ pub const MEM_NAME: usize = 21;
 /// user, the process and the token, within the host's 31 bytes;
 /// NUL-terminated. Async-signal-safe.
 pub fn mem_name(pid: i32, token: u64) -> [u8; MEM_NAME] {
-    // SAFETY: getuid cannot fail.
-    let uid = unsafe { libc::getuid() };
+    let uid = crate::host::sys::getuid();
     let mut key = [0u8; 4 + 4 + 8 + 3];
     key[..3].copy_from_slice(b"mem");
     key[3..7].copy_from_slice(&uid.to_ne_bytes());
@@ -1149,8 +1147,7 @@ fn reply_path(pid: i32, token: u64, buf: &mut [u8; SUN_PATH]) -> Option<usize> {
     }
     at = 0;
     put_bytes(b"/tmp/fwe-", buf, &mut at)?;
-    // SAFETY: getuid cannot fail.
-    put_decimal(u64::from(unsafe { libc::getuid() }), buf, &mut at)?;
+    put_decimal(u64::from(crate::host::sys::getuid()), buf, &mut at)?;
     put_bytes(b"-fd", buf, &mut at)?;
     name(buf, &mut at)?;
     Some(at)
@@ -1194,8 +1191,7 @@ pub(crate) fn remove_service_path() {
     if let Some(p) = service_path(crate::host::pid().get())
         && let Ok(c) = std::ffi::CString::new(p)
     {
-        // SAFETY: a NUL-terminated path.
-        unsafe { libc::unlink(c.as_ptr()) };
+        crate::host::sys::unlink(&c);
     }
 }
 
@@ -1223,8 +1219,7 @@ fn bound_socket(token: u64) -> Option<Reply> {
             }
         }
     }
-    // SAFETY: plain host call.
-    let sock = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+    let sock = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
     let sock = crate::fdtable::reserve(sock).ok()?;
     let reply = Reply { sock, token, path };
     // SAFETY: a valid address of the length given.

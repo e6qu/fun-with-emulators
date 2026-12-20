@@ -679,10 +679,8 @@ fn fill_by_mapping(out: &mut [u8], file: &OwnedFd, offset: u64) -> Result<(), i3
         return Err(errno::EINVAL);
     }
     let mut size = 0u64;
-    // SAFETY: a `stat` of a local.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } == 0 {
+    let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+    if fwe_kernel::host::sys::fstat(file.as_raw_fd(), &mut st) == 0 {
         size = st.st_size as u64;
     }
     let have = (size.saturating_sub(offset) as usize).min(out.len());
@@ -706,17 +704,14 @@ fn held_fd(fd: i32) -> Result<Arc<OwnedFd>, i32> {
 
 /// Whether descriptor `fd` is open for writing.
 fn writable_fd(fd: i32) -> bool {
-    // SAFETY: F_GETFL only queries the descriptor.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let flags = fwe_kernel::host::sys::fcntl(fd, libc::F_GETFL, 0);
     flags & libc::O_ACCMODE != libc::O_RDONLY
 }
 
 /// The size of the file `fd` holds.
 fn file_size(fd: &OwnedFd) -> Option<u64> {
-    // SAFETY: a `stat` of a local.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    (unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0).then_some(st.st_size as u64)
+    let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+    (fwe_kernel::host::sys::fstat(fd.as_raw_fd(), &mut st) == 0).then_some(st.st_size as u64)
 }
 
 impl Mem {
@@ -724,10 +719,8 @@ impl Mem {
     /// it holds already for another mapping of the file, opened the same
     /// way, or a new one.
     fn held(&mut self, fd: i32) -> Result<Arc<OwnedFd>, i32> {
-        // SAFETY: a `stat` of a local.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        let id = (unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_ino != 0)
+        let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+        let id = (fwe_kernel::host::sys::fstat(fd, &mut st) == 0 && st.st_ino != 0)
             .then(|| (st.st_dev as u64, st.st_ino, writable_fd(fd)));
         if let Some(id) = id
             && let Some(f) = self.files.get(&id).and_then(std::sync::Weak::upgrade)

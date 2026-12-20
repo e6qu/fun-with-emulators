@@ -418,11 +418,10 @@ fn host_short_of_memory() -> Option<String> {
         };
         let level = number(c"kern.memorystatus_level");
         let total = number(c"hw.memsize");
-        // SAFETY: zeroed bytes are a valid `vm_statistics64`, which the
-        // call fills with `n` words at most.
-        let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut stats: libc::vm_statistics64 = fwe_kernel::host::sys::zeroed();
         let mut n = libc::HOST_VM_INFO64_COUNT;
-        // SAFETY: as above, for this host.
+        // SAFETY: zeroed bytes are a valid `vm_statistics64`, which the call
+        // fills with `n` words at most, for this host.
         let r = unsafe {
             #[allow(deprecated)]
             libc::host_statistics64(
@@ -2539,8 +2538,10 @@ impl OnAPty {
             );
             let mut p =
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, as the count says.
-            let n = unsafe { libc::poll(&mut p, 1, left.as_millis().min(1000) as i32) };
+            let n = fwe_kernel::host::sys::poll(
+                std::slice::from_mut(&mut p),
+                left.as_millis().min(1000) as i32,
+            );
             if n <= 0 {
                 continue;
             }
@@ -2604,8 +2605,11 @@ impl OnAPty {
             }
             let mut p =
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, as the count says.
-            let n = if open { unsafe { libc::poll(&mut p, 1, 20) } } else { 0 };
+            let n = if open {
+                fwe_kernel::host::sys::poll(std::slice::from_mut(&mut p), 20)
+            } else {
+                0
+            };
             if n > 0 {
                 let mut buf = [0u8; 4096];
                 match self.master.read(&mut buf) {
@@ -3659,8 +3663,7 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     listener.set_nonblocking(true).unwrap();
     // A copy numbered 10 or more, as the display hands it: `dup2` of a
     // descriptor onto itself would leave it close-on-exec.
-    // SAFETY: a plain host call duplicating the listener's descriptor.
-    let fd = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    let fd = fwe_kernel::host::sys::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10);
     assert!(fd >= 10);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--root").arg(&root).arg(&prog);
@@ -3676,8 +3679,7 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     }
     let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_alone().unwrap();
     drop(listener);
-    // SAFETY: the copy made above, closed once.
-    unsafe { libc::close(fd) };
+    fwe_kernel::host::sys::close(fd);
     // A client, as an X client is: connected (into the listener's queue,
     // which the program holds from its start), its request written in two
     // parts, the answer awaited.
@@ -8173,8 +8175,7 @@ fn alpine_wine_runs_windows_programs() {
     // Processes beyond what a step needs fail to start, rather than a run
     // that goes wrong taking the machine's: the user's processes now, and
     // room for Wine's (each VM process has a stand-in watcher too).
-    // SAFETY: getuid cannot fail.
-    let uid = unsafe { libc::getuid() };
+    let uid = fwe_kernel::host::sys::getuid();
     let mine =
         Command::new("ps").args(["-U", &uid.to_string(), "-o", "pid="]).output_alone().unwrap();
     let cap = (stdout(&mine).lines().count() + 300) as libc::rlim_t;
@@ -14543,8 +14544,7 @@ fn a_host_process_maps_a_memfd_it_is_sent() {
         let mut byte = [0u8; 1];
         let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
         let mut ctl = [0u8; 64];
-        // SAFETY: zeroed bytes are a valid `msghdr`, given valid buffers.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut msg: libc::msghdr = fwe_kernel::host::sys::zeroed();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = ctl.as_mut_ptr().cast();

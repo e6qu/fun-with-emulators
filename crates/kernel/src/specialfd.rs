@@ -566,8 +566,7 @@ mod imp {
 
     fn now_ns() -> i64 {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: valid timespec out-parameter.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
         t.tv_sec.saturating_mul(1_000_000_000) + t.tv_nsec
     }
 
@@ -586,8 +585,7 @@ mod imp {
             for s in m.values() {
                 if let Special::Event(ev) = s {
                     for fd in [ev.wfd, ev.mfd] {
-                        // SAFETY: plain host call on fwe's own descriptor.
-                        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+                        crate::host::sys::fcntl(fd, libc::F_SETFD, 0);
                     }
                 }
             }
@@ -667,8 +665,7 @@ mod imp {
                 };
                 // fwe's own, out of a program's reach across its `execve`.
                 for fd in [wfd, mfd] {
-                    // SAFETY: plain host call on fwe's own descriptor.
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                    crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                 }
                 let ev = EventFd { rfd: fd, wfd, mfd, shared, semaphore: d.bool() };
                 reg.insert(fd, Special::Event(ev));
@@ -783,14 +780,12 @@ mod imp {
         if kind == crate::scm::kind::EVENTFD {
             let [wfd, mfd] = companions[..] else {
                 for c in companions {
-                    // SAFETY: descriptors received for this eventfd.
-                    unsafe { libc::close(c) };
+                    crate::host::sys::close(c);
                 }
                 return false;
             };
             let close = |fd: i32| {
-                // SAFETY: a descriptor received for this eventfd.
-                unsafe { libc::close(fd) };
+                crate::host::sys::close(fd);
             };
             let Ok(wfd) = crate::fdtable::reserve(wfd) else {
                 close(mfd);
@@ -801,11 +796,8 @@ mod imp {
                 return false;
             };
             let Ok(shared) = map_shared(mfd) else {
-                // SAFETY: fwe's own descriptors, received above.
-                unsafe {
-                    libc::close(wfd);
-                    libc::close(mfd);
-                }
+                crate::host::sys::close(wfd);
+                crate::host::sys::close(mfd);
                 return false;
             };
             let ev = EventFd { rfd: fd, wfd, mfd, shared, semaphore: d.bool() };
@@ -814,8 +806,7 @@ mod imp {
         }
         // A timerfd: a kqueue of the receiver's in the placeholder's place,
         // on the sender's schedule.
-        // SAFETY: plain host call.
-        let kq = unsafe { libc::kqueue() };
+        let kq = crate::host::sys::kqueue();
         if kq < 0 || !crate::scm::replace(fd, kq) {
             return false;
         }
@@ -874,16 +865,12 @@ mod imp {
                     // fwe's, as a received eventfd has.
                     let Ok(wfd) = crate::fdtable::dup_reserved(ev.wfd) else { return };
                     let Ok(mfd) = crate::fdtable::dup_reserved(ev.mfd) else {
-                        // SAFETY: the duplicate just made.
-                        unsafe { libc::close(wfd) };
+                        crate::host::sys::close(wfd);
                         return;
                     };
                     let Ok(shared) = map_shared(mfd) else {
-                        // SAFETY: the duplicates just made.
-                        unsafe {
-                            libc::close(wfd);
-                            libc::close(mfd);
-                        }
+                        crate::host::sys::close(wfd);
+                        crate::host::sys::close(mfd);
                         return;
                     };
                     Special::Event(EventFd { rfd: new, wfd, mfd, shared, semaphore: ev.semaphore })
@@ -908,8 +895,7 @@ mod imp {
     }
 
     fn set_cloexec(fd: i32) {
-        // SAFETY: plain host call on a fresh descriptor.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
     }
 
     /// Write/drain the single readiness byte on a pipe end.
@@ -930,16 +916,14 @@ mod imp {
             return err(errno::EINVAL);
         }
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        if crate::host::sys::pipe(&mut fds) != 0 {
             return last_error();
         }
         // The write end is fwe's: out of the guest's reach.
         let wfd = match crate::fdtable::reserve(fds[1]) {
             Ok(w) => w,
             Err(e) => {
-                // SAFETY: closing the read end made above.
-                unsafe { libc::close(fds[0]) };
+                crate::host::sys::close(fds[0]);
                 return err(e);
             }
         };
@@ -957,11 +941,8 @@ mod imp {
         let (mfd, shared) = match new_shared(initval) {
             Ok(v) => v,
             Err(e) => {
-                // SAFETY: closing the pipe made above.
-                unsafe {
-                    libc::close(rfd);
-                    libc::close(wfd);
-                }
+                crate::host::sys::close(rfd);
+                crate::host::sys::close(wfd);
                 return err(e);
             }
         };
@@ -988,15 +969,13 @@ mod imp {
         if !clocks.contains(&clockid) || flags & !(TFD_NONBLOCK | TFD_CLOEXEC) != 0 {
             return err(errno::EINVAL);
         }
-        // SAFETY: plain host call.
-        let kq = unsafe { libc::kqueue() };
+        let kq = crate::host::sys::kqueue();
         if kq < 0 {
             return last_error();
         }
         // The host makes a kqueue close-on-exec; the guest's flag decides.
         let cloexec = if flags & TFD_CLOEXEC != 0 { libc::FD_CLOEXEC } else { 0 };
-        // SAFETY: plain host call on the descriptor just made.
-        unsafe { libc::fcntl(kq, libc::F_SETFD, cloexec) };
+        crate::host::sys::fcntl(kq, libc::F_SETFD, cloexec);
         with_reg(|m| {
             m.insert(
                 kq,
@@ -1054,8 +1033,7 @@ mod imp {
                 // One already past is due at once, the periods since it
                 // counted as expiries.
                 let mut c = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                // SAFETY: valid timespec out-parameter.
-                unsafe { libc::clock_gettime(t.clock, &mut c) };
+                crate::host::sys::clock_gettime(t.clock, &mut c);
                 let clock_now = c.tv_sec.saturating_mul(1_000_000_000) + c.tv_nsec;
                 Some(now.saturating_add(value.saturating_sub(clock_now)))
             } else {
@@ -1111,8 +1089,7 @@ mod imp {
 
     /// `fd` is open (`EBADF`) and a timerfd (`EINVAL`).
     fn timer_fd_check(fd: i32) -> Result<(), i32> {
-        // SAFETY: F_GETFD only queries.
-        if fd < 0 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        if fd < 0 || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
             return Err(errno::EBADF);
         }
         if with_reg(|m| matches!(m.get(&fd), Some(Special::Timer(_)))) {
@@ -1207,8 +1184,7 @@ mod imp {
                             }),
                             // Non-blocking as the descriptor is now (its
                             // own flag, which `fcntl` shows and changes).
-                            // SAFETY: F_GETFL only queries the descriptor.
-                            None if unsafe { libc::fcntl(rfd, libc::F_GETFL) }
+                            None if crate::host::sys::fcntl(rfd, libc::F_GETFL, 0)
                                 & libc::O_NONBLOCK
                                 != 0 =>
                             {
@@ -1324,8 +1300,7 @@ mod imp {
             }) else {
                 return Some(err(errno::EBADF));
             };
-            // SAFETY: F_GETFL only queries the descriptor.
-            if unsafe { libc::fcntl(rfd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+            if crate::host::sys::fcntl(rfd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
                 return Some(r);
             }
             // The write waits for room, as Linux's sleeps.
@@ -1446,10 +1421,7 @@ mod tests {
     fn close_fd(fd: i32) -> i64 {
         match try_close(fd) {
             Some(r) => r,
-            None => {
-                // SAFETY: plain host close.
-                crate::host::ret(unsafe { libc::close(fd) })
-            }
+            None => crate::host::ret(crate::host::sys::close(fd)),
         }
     }
 
@@ -1503,8 +1475,7 @@ mod tests {
 
     /// A host duplicate of `fd`, as the guest's `dup` makes it.
     fn dup(fd: i32) -> i32 {
-        // SAFETY: plain host call.
-        let new = unsafe { libc::dup(fd) };
+        let new = crate::host::sys::dup(fd);
         assert!(new >= 0);
         duplicated(fd, new);
         new
@@ -1577,18 +1548,18 @@ mod tests {
         save(&mut e);
         let state = e.into_bytes();
         // A new process has neither kqueue.
-        // SAFETY: the descriptors just made.
-        unsafe {
-            libc::close(fd);
-            libc::close(other);
-        }
+        crate::host::sys::close(fd);
+        crate::host::sys::close(other);
         restore(&mut crate::snapshot::Dec::new(&state), crate::snapshot::Restoring::NewProcess);
         let soon: [i64; 4] = [0, 0, 0, 1_000_000];
         // SAFETY: a valid itimerspec; no old value.
         assert_eq!(unsafe { timerfd_settime(fd as u64, 0, soon.as_ptr() as u64, 0) }, 0);
         let mut p = libc::pollfd { fd: other, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd.
-        assert_eq!(unsafe { libc::poll(&mut p, 1, 1000) }, 1, "the duplicate is readable");
+        assert_eq!(
+            crate::host::sys::poll(std::slice::from_mut(&mut p), 1000),
+            1,
+            "the duplicate is readable"
+        );
         let mut v = 0u64;
         assert_eq!(read_into(other, &mut v), 8);
         assert_eq!(v, 1);
@@ -1701,8 +1672,7 @@ mod tests {
     fn clock_ns(id: u64) -> i64 {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         let hid = crate::host::clock_to_host(id).unwrap();
-        // SAFETY: valid timespec out-parameter.
-        unsafe { libc::clock_gettime(hid, &mut t) };
+        crate::host::sys::clock_gettime(hid, &mut t);
         t.tv_sec * 1_000_000_000 + t.tv_nsec
     }
 

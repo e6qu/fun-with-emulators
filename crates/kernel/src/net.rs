@@ -125,10 +125,8 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
         // Linux's `bind` takes a name that exists, a symlink included, as
         // in use; macOS's would follow the symlink.
         let c = std::ffi::CString::new(host.clone()).map_err(|_| err(errno::EINVAL))?;
-        // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: `c` is NUL-terminated; `st` is a valid out-parameter.
-        if unsafe { libc::lstat(c.as_ptr(), &mut st) } == 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::lstat(&c, &mut st) == 0 {
             return Err(err(errno::EADDRINUSE));
         }
     }
@@ -139,10 +137,8 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
 fn guest_socket_at(name: &[u8]) -> bool {
     let Ok(host) = crate::fs::resolve_host(name, false) else { return false };
     let Ok(c) = std::ffi::CString::new(host) else { return false };
-    // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `c` is NUL-terminated; `st` is a valid out-parameter.
-    unsafe { libc::lstat(c.as_ptr(), &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::lstat(&c, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK
 }
 
 /// Whether the caller can write to the Unix socket file host address `hb`
@@ -188,10 +184,8 @@ fn may_write_socket(hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> Result<(), i32> {
     }
     let Ok(name) = std::ffi::CString::new(&hb[2..end]) else { return Ok(()) };
     let dir = a.dir.as_ref().map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a NUL-terminated name, relative to a live directory.
-    if unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstatat(dir, &name, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
         return Ok(());
     }
     let perm = crate::modes::guest_perm_at(dir, &name, &st);
@@ -404,8 +398,7 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
     if bytes.len() + 1 > UNIX_PATH_MAX {
         return Err(errno::ENAMETOOLONG);
     }
-    // SAFETY: duplicating a live directory descriptor, owned below.
-    let d = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
+    let d = crate::host::sys::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0);
     if d < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
@@ -421,8 +414,7 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
     #[cfg(target_os = "linux")]
     sa[..2].copy_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
     sa[2..2 + bytes.len()].copy_from_slice(bytes);
-    // SAFETY: a fresh socket of this function's, closed below.
-    let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    let s = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
     if s < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
@@ -430,8 +422,7 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
     // SAFETY: a valid host sockaddr of `len` bytes.
     let r = in_dir(Some(&d), || unsafe { libc::bind(s, sa.as_ptr().cast(), len) });
     let e = crate::host::last_errno();
-    // SAFETY: closing the socket made above; the node stays.
-    unsafe { libc::close(s) };
+    crate::host::sys::close(s);
     if r != 0 {
         return Err(crate::host::errno_to_linux(e));
     }
@@ -496,8 +487,7 @@ pub fn at_unix_path(
     if name.is_empty() || name.len() + 1 > UNIX_PATH_MAX {
         return Err(errno::ENAMETOOLONG);
     }
-    // SAFETY: zeroed bytes are a valid `sockaddr_un`.
-    let mut a: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut a: libc::sockaddr_un = crate::host::sys::zeroed();
     a.sun_family = libc::AF_UNIX as libc::sa_family_t;
     for (d, &b) in a.sun_path.iter_mut().zip(name) {
         *d = b as libc::c_char;
@@ -739,8 +729,7 @@ fn unconnected_read_error(fd: i32, r: i64) -> i64 {
         } == 0;
         ok.then_some(v)
     };
-    // SAFETY: zeroed bytes are a valid `sockaddr_storage`.
-    let mut name: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut name: libc::sockaddr_storage = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
     // SAFETY: a valid out-buffer of its length.
     let named = unsafe {
@@ -879,8 +868,7 @@ pub unsafe fn socket(domain: u64, type_: u64, protocol: u64) -> i64 {
     if seqpacket {
         base = libc::SOCK_STREAM;
     }
-    // SAFETY: plain host call.
-    let fd = unsafe { libc::socket(dom, base, protocol as i32) };
+    let fd = crate::host::sys::socket(dom, base, protocol as i32);
     if fd < 0 {
         return last_error();
     }
@@ -976,8 +964,7 @@ unsafe fn ping_recvmsg(fd: i32, hmsg: &mut libc::msghdr, hflags: i32, whole: boo
 /// `read` or `readv` of ping socket `fd` ([`crate::fdmarks::is_ping`])
 /// into translated guest buffers `iov` ([`ping_recvmsg`]).
 pub fn ping_read(fd: i32, iov: &[libc::iovec]) -> i64 {
-    // SAFETY: an all-zero `msghdr` is valid: no name, no control.
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut m: libc::msghdr = crate::host::sys::zeroed();
     m.msg_iov = iov.as_ptr().cast_mut();
     m.msg_iovlen = iov.len() as _;
     // SAFETY: no name or control; the iovecs given.
@@ -1010,8 +997,7 @@ pub unsafe fn socketpair(domain: u64, type_: u64, protocol: u64, sv: u64) -> i64
         base = libc::SOCK_STREAM;
     }
     let mut fds = [0i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    let r = unsafe { libc::socketpair(dom, base, protocol as i32, fds.as_mut_ptr()) };
+    let r = crate::host::sys::socketpair(dom, base, protocol as i32, &mut fds);
     if r < 0 {
         return last_error();
     }
@@ -1035,11 +1021,8 @@ pub unsafe fn socketpair(domain: u64, type_: u64, protocol: u64, sv: u64) -> i64
     remember_peer(fds[0], own_peer());
     remember_peer(fds[1], own_peer());
     if uaccess::write(sv, fds).is_err() {
-        // SAFETY: closing the sockets just made.
-        unsafe {
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
+        crate::host::sys::close(fds[0]);
+        crate::host::sys::close(fds[1]);
         return err(errno::EFAULT);
     }
     0
@@ -1257,10 +1240,8 @@ pub(crate) static SOCKETS: std::sync::Mutex<Vec<(u64, SocketInode)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn inode(fd: i32) -> Option<u64> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some(st.st_ino as u64)
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some(st.st_ino as u64)
 }
 
 /// Socket `fd` was made or accepted by this process, as its file-system
@@ -1523,8 +1504,7 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
             note_syn_passed(fd);
             return None;
         }
-        // SAFETY: a duplicate of the guest's socket, made aside.
-        let own = crate::fdtable::made_aside(|| unsafe { libc::dup(fd) }).ok()?;
+        let own = crate::fdtable::made_aside(|| crate::host::sys::dup(fd)).ok()?;
         crate::sockstate::update(fd, |s| s.syn = Some(crate::sockstate::Syn::Held));
         let number = crate::sockstate::number(fd);
         let (retries, give_up) = syn_schedule(syn_retries(fd));
@@ -1545,8 +1525,7 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         start_syn_thread();
         SYN_THREAD.notify_all();
     }
-    // SAFETY: plain host call on the guest's descriptor.
-    if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+    if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
         return Some(err(if held { errno::EALREADY } else { errno::EINPROGRESS }));
     }
     // Waited for: writable once connected, failed once it gave up.
@@ -1582,9 +1561,11 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         }
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
         let slice = std::time::Instant::now();
-        // SAFETY: one descriptor of the guest's; a slice of the wait, so
-        // that the thread's outcome is looked at.
-        let r = unsafe { libc::poll(&mut p, 1, if wait < 0 { 100 } else { wait.min(100) }) };
+        // A slice of the wait, so that the thread's outcome is looked at.
+        let r = crate::host::sys::poll(
+            std::slice::from_mut(&mut p),
+            if wait < 0 { 100 } else { wait.min(100) },
+        );
         longest = longest.max(slice.elapsed());
         if r < 0 {
             let e = crate::host::last_errno();
@@ -1681,13 +1662,11 @@ fn syn_at_accept(
     if let Some(i) = key.and_then(|k| stand.iter().position(|s| s.0 == k)) {
         let (_, held, end) = stand.remove(i);
         drop(stand);
-        // SAFETY: the held socket takes the stand-in's place; fwe's own
-        // descriptors closed.
-        unsafe {
-            libc::dup2(held, conn);
-            libc::close(held);
-            libc::close(end);
-        }
+        // The held socket takes the stand-in's place; fwe's own descriptors
+        // closed.
+        crate::host::sys::dup2(held, conn);
+        crate::host::sys::close(held);
+        crate::host::sys::close(end);
         *hl = SOCKADDR_MAX as libc::socklen_t;
         // SAFETY: valid out-parameters of their lengths.
         unsafe { libc::getpeername(conn, hb.as_mut_ptr().cast(), hl) };
@@ -1761,8 +1740,7 @@ fn held_accepts_due() -> Option<std::time::Instant> {
         }
         if gone || h.next >= retries.len() {
             let h = l.remove(i);
-            // SAFETY: fwe's own socket for the connection.
-            unsafe { libc::close(h.conn) };
+            crate::host::sys::close(h.conn);
             continue;
         }
         if syn_passes(h.conn, &h.at, &h.from, &h.to) == Some(false) {
@@ -1772,9 +1750,12 @@ fn held_accepts_due() -> Option<std::time::Instant> {
         }
         let h = l.remove(i);
         let v6 = h.at.get(1).is_some_and(|&f| i32::from(f) == libc::AF_INET6);
-        // SAFETY: fwe's own socket, made aside, connected to the listener.
-        let end = crate::fdtable::made_aside(|| unsafe {
-            libc::socket(if v6 { libc::AF_INET6 } else { libc::AF_INET }, libc::SOCK_STREAM, 0)
+        let end = crate::fdtable::made_aside(|| {
+            crate::host::sys::socket(
+                if v6 { libc::AF_INET6 } else { libc::AF_INET },
+                libc::SOCK_STREAM,
+                0,
+            )
         });
         let mut at = h.at.clone();
         // A listener on the wildcard is reached on the loopback.
@@ -1785,8 +1766,7 @@ fn held_accepts_due() -> Option<std::time::Instant> {
         // Bound and recorded before it connects, so that the listener's
         // `accept` knows it for what it is however soon it comes.
         let Ok(e) = end else {
-            // SAFETY: fwe's own socket for the connection.
-            unsafe { libc::close(h.conn) };
+            crate::host::sys::close(h.conn);
             continue;
         };
         let (lo, ll) = crate::netns::host_address(v6, true);
@@ -1809,11 +1789,8 @@ fn held_accepts_due() -> Option<std::time::Instant> {
             let mut stand = STAND_INS.lock().unwrap_or_else(|e| e.into_inner());
             stand.retain(|s| s.2 != e);
             drop(stand);
-            // SAFETY: fwe's own sockets.
-            unsafe {
-                libc::close(h.conn);
-                libc::close(e);
-            }
+            crate::host::sys::close(h.conn);
+            crate::host::sys::close(e);
         }
     }
     l.iter().map(due).min()
@@ -1832,8 +1809,9 @@ fn syn_outcome(fd: i32) -> i64 {
     let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
     // Waited for through a handled signal: a connection still under way
     // has no outcome to tell yet.
-    // SAFETY: one descriptor of the guest's; the connection under way.
-    while unsafe { libc::poll(&mut p, 1, -1) } < 0 && crate::host::last_errno().is(libc::EINTR) {}
+    while crate::host::sys::poll(std::slice::from_mut(&mut p), -1) < 0
+        && crate::host::last_errno().is(libc::EINTR)
+    {}
     let mut so_error: libc::c_int = 0;
     let mut len = 4 as libc::socklen_t;
     // SAFETY: a valid out-parameter of its length.
@@ -1889,8 +1867,7 @@ fn syn_thread() {
             // The guest's socket gone, or another in its place.
             if crate::sockstate::number(h.fd) != h.number {
                 let h = l.remove(i);
-                // SAFETY: fwe's own duplicate.
-                unsafe { libc::close(h.own) };
+                crate::host::sys::close(h.own);
                 continue;
             }
             if due(h) > now {
@@ -2067,14 +2044,12 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
         }
     }
     if e.is(libc::EALREADY) {
-        // SAFETY: plain host call on the guest's socket.
-        if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+        if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
             connecting(fd, true);
             return err(errno::EALREADY);
         }
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one valid pollfd.
-        if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
+        if crate::host::sys::poll(std::slice::from_mut(&mut p), -1) < 0 {
             let e = crate::host::last_errno();
             connecting(fd, true);
             return err(crate::host::errno_to_linux(e));
@@ -2098,8 +2073,7 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
 /// room, until it is made, the listener goes (its refusal then told), a
 /// signal comes (`EINTR`) or the socket's send timeout ends (`EAGAIN`).
 fn connect_when_room(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
-    // SAFETY: plain host call on the guest's socket.
-    if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+    if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
         return err(errno::EAGAIN);
     }
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
@@ -2318,8 +2292,7 @@ pub unsafe fn accept4(fd: u64, addr: u64, addrlen: u64, flags: u64) -> i64 {
         crate::seqpacket::make(r);
     }
     if want && name_to_guest(&hb, hl, addr, addrlen).is_err() {
-        // SAFETY: closing the connection just accepted.
-        unsafe { libc::close(r) };
+        crate::host::sys::close(r);
         return err(errno::EFAULT);
     }
     apply_sock_flags(r, flags);
@@ -2967,8 +2940,7 @@ pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>
         let mut hb = empty_sockaddr();
         let mut ctl = [0u8; 256];
         let mut v = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
-        // SAFETY: an all-zero `msghdr` is valid; its buffers are set below.
-        let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut m: libc::msghdr = crate::host::sys::zeroed();
         m.msg_name = hb.as_mut_ptr().cast();
         m.msg_namelen = SOCKADDR_MAX as libc::socklen_t;
         m.msg_iov = &mut v;
@@ -3180,8 +3152,7 @@ pub(crate) fn filtered_readable(fd: i32) -> Option<(bool, bool)> {
 #[cfg(not(target_os = "linux"))]
 fn stream_ended(fd: i32) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one descriptor of the guest's, not waited for.
-    unsafe { libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLIN != 0 }
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0) == 1 && p.revents & libc::POLLIN != 0
 }
 
 /// What a `read` of socket `fd` can take, as its filter lets it in
@@ -3199,8 +3170,7 @@ fn filtered_cap(fd: i32, flags: u64) -> Result<Option<usize>, i64> {
     if !crate::sockfilter::any() {
         return Ok(None);
     }
-    // SAFETY: plain host call on the guest's descriptor.
-    let nonblocking = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let nonblocking = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0;
     let dontwait = flags & MSG_DONTWAIT != 0 || nonblocking;
     if ip_stream(fd) { screened_stream(fd, dontwait) } else { screened_datagram(fd, dontwait) }
 }
@@ -3662,8 +3632,7 @@ pub unsafe fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrl
     if crate::fdmarks::is_ping(fd as i32) {
         let mut v = [guest!(uaccess::host_buffer(buf, len, true))];
         let mut hb = empty_sockaddr();
-        // SAFETY: an all-zero `msghdr` is valid: no name, no control.
-        let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut m: libc::msghdr = crate::host::sys::zeroed();
         m.msg_iov = v.as_mut_ptr();
         m.msg_iovlen = 1;
         if addr != 0 {
@@ -3826,8 +3795,7 @@ pub(crate) fn hung_up(fd: i32) -> bool {
 pub(crate) fn ways(fd: i32) -> (libc::c_short, libc::c_short) {
     let ask = |events| {
         let mut p = libc::pollfd { fd, events, revents: 0 };
-        // SAFETY: one valid entry; no wait.
-        unsafe { libc::poll(&mut p, 1, 0) };
+        crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
         p.revents
     };
     (ask(libc::POLLIN), ask(libc::POLLOUT))
@@ -3865,8 +3833,7 @@ pub fn linux_send_error(nr: u64, fd: i32, r: i64) -> i64 {
     // A full socket buffer the host calls out of buffers: Linux's `EAGAIN`
     // for a socket that does not wait.
     if sends && r == err(errno::ENOBUFS) {
-        // SAFETY: F_GETFL only queries the descriptor.
-        if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+        if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
             return err(errno::EAGAIN);
         }
     }
@@ -4599,8 +4566,7 @@ fn peergroups(fd: i32, optval: u64, optlen: u64) -> i64 {
 fn host_peer_groups(fd: i32) -> Vec<u32> {
     const SOL_LOCAL: i32 = 0;
     const LOCAL_PEERCRED: i32 = 1;
-    // SAFETY: zeroed bytes are a valid `xucred`, which the call fills.
-    let mut cred: libc::xucred = unsafe { std::mem::zeroed() };
+    let mut cred: libc::xucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::xucred>() as libc::socklen_t;
     // SAFETY: valid out-parameters of the given length.
     let r = unsafe {
@@ -4721,10 +4687,9 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
     {
         return fail();
     }
-    // SAFETY: zeroed bytes are a valid `xucred`, which the call fills.
-    let mut cred: libc::xucred = unsafe { std::mem::zeroed() };
+    let mut cred: libc::xucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::xucred>() as libc::socklen_t;
-    // SAFETY: as above.
+    // SAFETY: zeroed bytes are a valid `xucred`, which the call fills.
     if unsafe {
         libc::getsockopt(
             fd,
@@ -4743,8 +4708,7 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
 
 #[cfg(not(target_os = "macos"))]
 fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
-    // SAFETY: zeroed bytes are a valid `ucred`, which the call fills.
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut cred: libc::ucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: valid out-parameters of the given length.
     if unsafe {
@@ -5122,10 +5086,8 @@ fn host_at_mark(fd: i32) -> Result<i32, i64> {
 /// `fd` is a socket: `EBADF` if it is not open, `ENOTSOCK` if it is
 /// something else.
 fn socket_fd(fd: i32) -> Result<(), i64> {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if fd < 0 || !crate::fdtable::guest_visible(fd) || unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if fd < 0 || !crate::fdtable::guest_visible(fd) || crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(err(errno::EBADF));
     }
     if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {
@@ -5353,8 +5315,7 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         }
         if uaccess::write_from(control, &bytes).is_err() {
             for &fd in &inc.fds {
-                // SAFETY: descriptors received for this call, not delivered.
-                unsafe { libc::close(fd) };
+                crate::host::sys::close(fd);
             }
             return err(errno::EFAULT);
         }
@@ -5481,8 +5442,7 @@ fn host_peer(fd: i32) -> bool {
 /// it listens at is the display's socket ([`crate::display`]).
 #[cfg(not(target_os = "linux"))]
 fn peer_is_display(fd: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `sockaddr_un`.
-    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut addr: libc::sockaddr_un = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
     // SAFETY: an address buffer of the length given.
     if unsafe { libc::getpeername(fd, (&raw mut addr).cast(), &mut len) } != 0 {
@@ -5558,8 +5518,7 @@ mod tests {
     }
 
     fn close(fd: i64) {
-        // SAFETY: plain host close of a socket we opened.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
     }
 
     fn sockaddr_in_v4(port: u16) -> [u8; 16] {
@@ -5577,12 +5536,10 @@ mod tests {
         // SAFETY: `sv` holds two i32s.
         let r = unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, p) };
         assert_eq!(r, 0, "socketpair failed: {r}");
-        // SAFETY: valid fd and buffer.
-        let n = unsafe { libc::write(sv[0], b"ping".as_ptr() as *const _, 4) };
+        let n = crate::host::sys::write(sv[0], b"ping");
         assert_eq!(n, 4);
         let mut buf = [0u8; 8];
-        // SAFETY: valid fd and buffer.
-        let got = unsafe { libc::read(sv[1], buf.as_mut_ptr() as *mut _, buf.len()) };
+        let got = crate::host::sys::read(sv[1], &mut buf);
         assert_eq!(got, 4);
         assert_eq!(&buf[..4], b"ping");
         close(sv[0] as i64);
@@ -5909,8 +5866,7 @@ mod tests {
 
         // A pipe whose read end we send across.
         let mut pipe = [0i32; 2];
-        // SAFETY: valid array.
-        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut pipe), 0);
 
         // Build a Linux msghdr with a one-byte payload and an SCM_RIGHTS cmsg.
         let iovbuf = *b"x";
@@ -6041,14 +5997,12 @@ pub(crate) mod scm_tests {
     }
 
     pub(crate) fn cloexec(fd: i32) -> bool {
-        // SAFETY: F_GETFD only queries.
-        unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
+        crate::host::sys::fcntl(fd, libc::F_GETFD, 0) & libc::FD_CLOEXEC != 0
     }
 
     pub(crate) fn close_all(fds: &[i32]) {
         for &fd in fds {
-            // SAFETY: descriptors of this test's.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 
@@ -6074,8 +6028,7 @@ pub(crate) mod scm_tests {
     /// another test made could be closed or marked meanwhile).
     fn pipe_ends() -> [i32; 2] {
         let mut p = [0i32; 2];
-        // SAFETY: a valid out-array.
-        assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut p), 0);
         p
     }
 
@@ -6126,8 +6079,7 @@ pub(crate) mod scm_tests {
     fn descriptors_that_do_not_fit_are_closed() {
         let _g = serial();
         let mut p = [0i32; 2];
-        // SAFETY: a valid out-array.
-        assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut p), 0);
         let sv = pair(SOCK_STREAM);
         // Four of the pipe's write end; room for two.
         assert_eq!(send_control(sv[0], &rights(&[p[1]; 4])), 1);
@@ -6345,8 +6297,11 @@ mod udp_option_tests {
     /// Wait, 10 s at most, until socket `fd` has something to read.
     fn until_readable(fd: i32) {
         let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd.
-        assert_eq!(unsafe { libc::poll(&mut p, 1, 10_000) }, 1, "nothing came to read");
+        assert_eq!(
+            crate::host::sys::poll(std::slice::from_mut(&mut p), 10_000),
+            1,
+            "nothing came to read"
+        );
     }
 
     /// Descriptors sent on a socket that is not a Unix one are let by, as
@@ -6361,8 +6316,8 @@ mod udp_option_tests {
         let (r, control, _) = scm_tests::recv_control(rx, 64, MSG_DONTWAIT);
         assert_eq!(r, 1);
         assert!(scm_tests::fds_in(&control).is_empty());
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(rx), libc::close(tx)) };
+        crate::host::sys::close(rx);
+        crate::host::sys::close(tx);
     }
 
     #[test]
@@ -6378,8 +6333,8 @@ mod udp_option_tests {
         until_readable(rx);
         assert_eq!(next(rx).as_deref(), Some(&b"abcd"[..]));
         closed(tx);
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(rx), libc::close(tx)) };
+        crate::host::sys::close(rx);
+        crate::host::sys::close(tx);
     }
 
     #[test]
@@ -6398,8 +6353,8 @@ mod udp_option_tests {
         assert_eq!(next(rx), None);
         assert_eq!(set(tx, SOL_UDP, UDP_SEGMENT, 70_000), err(errno::EINVAL));
         closed(tx);
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(rx), libc::close(tx)) };
+        crate::host::sys::close(rx);
+        crate::host::sys::close(tx);
     }
 
     #[test]
@@ -6413,8 +6368,8 @@ mod udp_option_tests {
         assert_eq!(set(tx, 6, 1, 1), err(errno::ENOPROTOOPT));
         assert_eq!(set(tx, SOL_UDP, UDP_GRO, 1), 0);
         assert_eq!(get(tx, SOL_UDPLITE, UDP_GRO), Ok(1));
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(rx), libc::close(tx)) };
+        crate::host::sys::close(rx);
+        crate::host::sys::close(tx);
     }
 }
 
@@ -6457,8 +6412,7 @@ mod fastopen_tests {
         assert_eq!(&b[..5], data);
         assert_eq!(send(a.as_ptr() as u64), err(errno::EISCONN));
         for fd in [srv, cli, conn] {
-            // SAFETY: the sockets made above.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 }
@@ -6501,8 +6455,7 @@ mod protocol_tests {
             assert_eq!(protocol(ping), 1);
         }
         for fd in [tcp, udp, ping] {
-            // SAFETY: the sockets made above.
-            unsafe { libc::close(fd as i32) };
+            crate::host::sys::close(fd as i32);
         }
     }
 
@@ -6516,8 +6469,8 @@ mod protocol_tests {
         // SAFETY: a valid buffer; the socket's queue holds nothing.
         let r = unsafe { recvfrom(sv[0] as u64, b.as_mut_ptr() as u64, 4, MSG_ERRQUEUE, 0, 0) };
         assert_eq!(r, err(errno::EAGAIN));
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(sv[0]), libc::close(sv[1])) };
+        crate::host::sys::close(sv[0]);
+        crate::host::sys::close(sv[1]);
     }
 
     /// The IP header before a received ICMP message is measured by its
@@ -6539,8 +6492,7 @@ mod protocol_tests {
     #[test]
     fn ping_replies_come_without_the_ip_header() {
         let mut sv = [0i32; 2];
-        // SAFETY: a valid array.
-        let r = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) };
+        let r = crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, &mut sv);
         assert_eq!(r, 0);
         crate::fdmarks::mark(sv[1], crate::fdmarks::Mark::Ping);
         assert!(crate::fdmarks::is_ping(sv[1]));
@@ -6561,8 +6513,8 @@ mod protocol_tests {
         let iov = [libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: 64 }];
         assert_eq!(ping_read(sv[1], &iov), 10);
         crate::fdmarks::closed(sv[1]);
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(sv[0]), libc::close(sv[1])) };
+        crate::host::sys::close(sv[0]);
+        crate::host::sys::close(sv[1]);
     }
 
     /// A Unix `SOCK_RAW` socket is a datagram one, as Linux makes it.
@@ -6584,8 +6536,7 @@ mod protocol_tests {
             )
         };
         assert_eq!((r, ty), (0, SOCK_DGRAM as i32));
-        // SAFETY: the socket made here.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
     }
 
     /// A Unix socket bound with its family alone is named as Linux's
@@ -6618,8 +6569,7 @@ mod protocol_tests {
         assert_eq!(unsafe { bind(fd as u64, fam.as_ptr() as u64, 2, false, 0) }, 0);
         assert_eq!(name(fd), first);
         assert_eq!(autobind_name(0xabc), "00abc");
-        // SAFETY: the socket made here.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
     }
 }
 
@@ -6767,8 +6717,7 @@ mod kept_option_tests {
         };
         assert_eq!((r, v[1] != 0, v[1]), (0, true, 7));
         closed(s as i32);
-        // SAFETY: the socket made above.
-        unsafe { libc::close(s as i32) };
+        crate::host::sys::close(s as i32);
     }
 
     /// A priority past 6 needs `CAP_NET_ADMIN`; `accept4` takes Linux's
@@ -6783,8 +6732,7 @@ mod kept_option_tests {
         // SAFETY: no out pointers.
         assert_eq!(unsafe { accept4(s as u64, 0, 0, 1) }, err(errno::EINVAL));
         closed(s as i32);
-        // SAFETY: the socket made above.
-        unsafe { libc::close(s as i32) };
+        crate::host::sys::close(s as i32);
     }
 
     /// `MSG_TRUNC` on a datagram socket returns the datagram's whole
@@ -6804,7 +6752,7 @@ mod kept_option_tests {
         // SAFETY: as above.
         let r = unsafe { recvfrom(sv[1] as u64, b.as_mut_ptr() as u64, 4, MSG_TRUNC, 0, 0) };
         assert_eq!((r, &b), (10, b"0123"));
-        // SAFETY: the sockets made above.
-        unsafe { (libc::close(sv[0]), libc::close(sv[1])) };
+        crate::host::sys::close(sv[0]);
+        crate::host::sys::close(sv[1]);
     }
 }

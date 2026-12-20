@@ -174,8 +174,7 @@ fn receive_memory(sock: i32) -> Result<(), String> {
 
 fn write_all(fd: i32, mut buf: &[u8]) -> bool {
     while !buf.is_empty() {
-        // SAFETY: writing our buffer to our socket.
-        let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        let n = fwe_kernel::host::sys::write(fd, buf);
         if n < 0 && host::last_errno().is(libc::EINTR) {
             continue;
         }
@@ -278,8 +277,7 @@ pub(super) fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
                 && !guarded(f.proc_fd, f.proc_fdtype)
         })
         .map(|f| {
-            // SAFETY: F_GETFD only queries the descriptor.
-            let flags = unsafe { libc::fcntl(f.proc_fd, libc::F_GETFD) };
+            let flags = fwe_kernel::host::sys::fcntl(f.proc_fd, libc::F_GETFD, 0);
             (f.proc_fd, flags >= 0 && flags & libc::FD_CLOEXEC != 0)
         })
         .collect()
@@ -338,8 +336,7 @@ pub(super) fn fork(
     // is made and the parent's write end closed under the kernel lock, so
     // no other thread's fork hands it to its child.
     let mut word = [-1i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::pipe(word.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::pipe(&mut word) != 0 {
         return host::last_error();
     }
     let word = match crate::process::reserve_pair(word) {
@@ -349,24 +346,17 @@ pub(super) fn fork(
     // The memory's channel; the child's end is handed on like any
     // descriptor.
     let mut sv = [-1i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &mut sv) != 0 {
         let e = host::last_error();
-        // SAFETY: closing the pipe made above.
-        unsafe {
-            libc::close(word[0]);
-            libc::close(word[1]);
-        }
+        fwe_kernel::host::sys::close(word[0]);
+        fwe_kernel::host::sys::close(word[1]);
         return e;
     }
     let sv = match crate::process::reserve_pair(sv) {
         Ok(s) => s,
         Err(e) => {
-            // SAFETY: closing the pipe made above.
-            unsafe {
-                libc::close(word[0]);
-                libc::close(word[1]);
-            }
+            fwe_kernel::host::sys::close(word[0]);
+            fwe_kernel::host::sys::close(word[1]);
             return err(e);
         }
     };
@@ -378,13 +368,10 @@ pub(super) fn fork(
         match crate::mmgroup::prepare_spawned() {
             Ok(j) => Some(j),
             Err(e) => {
-                // SAFETY: closing the pipe and socket made above.
-                unsafe {
-                    libc::close(word[0]);
-                    libc::close(word[1]);
-                    libc::close(sv[0]);
-                    libc::close(sv[1]);
-                }
+                fwe_kernel::host::sys::close(word[0]);
+                fwe_kernel::host::sys::close(word[1]);
+                fwe_kernel::host::sys::close(sv[0]);
+                fwe_kernel::host::sys::close(sv[1]);
                 return err(e);
             }
         }
@@ -498,10 +485,9 @@ pub(super) fn fork(
         }
         r
     };
-    // SAFETY: the child holds its own copy of the socket's end.
-    unsafe { libc::close(sv[1]) };
-    // SAFETY: the child holds its own copy of the write end.
-    unsafe { libc::close(word[1]) };
+    // The child holds its own copies of the socket's end and the write end.
+    fwe_kernel::host::sys::close(sv[1]);
+    fwe_kernel::host::sys::close(word[1]);
     let shown = k.fork_parent(token, *spawned.as_ref().unwrap_or(&-1));
     drop(guard);
     // The child's first word to the group taken, every member told of it,
@@ -514,11 +500,8 @@ pub(super) fn fork(
         Ok(pid) => pid,
         Err(msg) => {
             note(&format!("fork failed: {msg}"));
-            // SAFETY: closing the read end and the socket opened above.
-            unsafe {
-                libc::close(word[0]);
-                libc::close(sv[0]);
-            }
+            fwe_kernel::host::sys::close(word[0]);
+            fwe_kernel::host::sys::close(sv[0]);
             return err(errno::EAGAIN);
         }
     };
@@ -536,11 +519,8 @@ pub(super) fn fork(
         }
         while read_byte(word[0]) {}
     }
-    // SAFETY: closing the read end and the socket opened above.
-    unsafe {
-        libc::close(word[0]);
-        libc::close(sv[0]);
-    }
+    fwe_kernel::host::sys::close(word[0]);
+    fwe_kernel::host::sys::close(sv[0]);
     if !ready {
         // The child ended before it could run: reap it; the fork failed.
         let mut status = 0;
@@ -768,8 +748,8 @@ pub fn child() -> ! {
             // the fork failed. A VM made by then goes first.
             note(&format!("fork child: {msg}"));
             backend::teardown();
-            // SAFETY: terminating the process, with no VM.
-            unsafe { libc::_exit(127) }
+            // Terminating the process, with no VM.
+            fwe_kernel::host::sys::_exit(127)
         }
     }
 }
@@ -817,8 +797,8 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let fds: Vec<(i32, bool)> = (0..n).map(|_| (d.i32(), d.bool())).collect();
     for (fd, cloexec) in fds {
         if cloexec {
-            // SAFETY: setting back the flag the parent's descriptor had.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // Setting back the flag the parent's descriptor had.
+            fwe_kernel::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
     }
     let mut regs = read_regs(&mut d);
@@ -892,9 +872,9 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if share && !crate::mmgroup::join_spawned(hello) {
         return Err("joining the parent's address space failed".into());
     }
-    // SAFETY: the word's write end is ours: close-on-exec, so a vfork parent
-    // also sees it close when the child execs.
-    unsafe { libc::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC) };
+    // The word's write end is ours: close-on-exec, so a vfork parent also
+    // sees it close when the child execs.
+    fwe_kernel::host::sys::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC);
     regs.x[0] = 0;
     regs.pc += 4;
     if child_stack != 0 {
@@ -903,10 +883,9 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     backend::use_vtimer_offset(vtimer_offset);
     let vcpu = backend::Vcpu::create()?;
     vcpu.set_thread_pointer(tpidr);
-    // SAFETY: one byte from a local to the parent's pipe. Written before
-    // any access to guest memory: a vfork child's first one asks the
-    // parent, which serves it only once it has this byte.
-    unsafe { libc::write(word, b"1".as_ptr().cast(), 1) };
+    // Written before any access to guest memory: a vfork child's first one
+    // asks the parent, which serves it only once it has this byte.
+    fwe_kernel::host::sys::write(word, b"1");
     // Until the parent has recorded what its end is told with ([`GO`]).
     if !read_byte(sock) {
         return Err("the parent did not let the child go".into());
@@ -914,9 +893,8 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if vfork {
         mem::start_lazy(sock);
     } else {
-        // SAFETY: the memory and the parent's byte have arrived; the
-        // channel is done.
-        unsafe { libc::close(sock) };
+        // The memory and the parent's byte have arrived; the channel is done.
+        fwe_kernel::host::sys::close(sock);
     }
     fwe_kernel::timing::mark("vm fork child: runs");
     if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
@@ -926,8 +904,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
         thread::set_clear_child_tid(child_tid);
     }
     if !waits {
-        // SAFETY: the parent has its answer; the pipe is done.
-        unsafe { libc::close(word) };
+        fwe_kernel::host::sys::close(word);
     } else {
         VFORK_WORD.store(word, Ordering::SeqCst);
     }

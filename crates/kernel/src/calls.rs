@@ -160,8 +160,7 @@ impl<P: Platform> Kernel<P> {
     /// ahead by its own rule.
     pub(crate) fn sys_readahead(&mut self, fd: u64) -> i64 {
         let fd = fd as i32;
-        // SAFETY: F_GETFL only queries the descriptor.
-        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         if fl < 0 || fl & libc::O_ACCMODE == libc::O_WRONLY {
             return err(errno::EBADF);
         }
@@ -198,8 +197,7 @@ impl<P: Platform> Kernel<P> {
         }
         // A file of fwe's store is in memory: nothing to write back.
         if flags != 0 && crate::filestore::desc::of(fd).is_none() {
-            // SAFETY: plain host call on the guest's descriptor.
-            unsafe { libc::fsync(fd) };
+            crate::host::sys::fsync(fd);
         }
         0
     }
@@ -547,8 +545,7 @@ impl<P: Platform> Kernel<P> {
         let fd = fd as i32;
         if !crate::fdtable::guest_visible(fd)
             || crate::fdmarks::marked_if(fd, |m| *m == crate::fdmarks::Mark::Path).is_some()
-            // SAFETY: plain host call.
-            || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
+            || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0
         {
             return err(errno::EBADF);
         }
@@ -564,10 +561,8 @@ impl<P: Platform> Kernel<P> {
             guest!(uaccess::write(out, [n, n, 0u64, 0, 0]));
             return 0;
         }
-        // SAFETY: an all-zero `stat` is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        unsafe { libc::fstat(fd, &mut st) };
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        crate::host::sys::fstat(fd, &mut st);
         let mut cached = 0u64;
         // fwe's `/proc` and `/sys` files are its own, of no page cache.
         let own = crate::fdmarks::origin(fd).is_some_and(|o| {

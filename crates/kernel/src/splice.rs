@@ -53,8 +53,7 @@ fn kind(fd: i32) -> Result<(Kind, bool, bool, i32), i32> {
     if fd < 0 || !crate::fdtable::guest_visible(fd) {
         return Err(errno::EBADF);
     }
-    // SAFETY: plain host call on the guest's descriptor.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl < 0 {
         return Err(errno::EBADF);
     }
@@ -91,10 +90,8 @@ fn kind(fd: i32) -> Result<(Kind, bool, bool, i32), i32> {
     if special {
         return Ok((Kind::Other, reads, writes, fl));
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(errno::EBADF);
     }
     let k = match st.st_mode & libc::S_IFMT {
@@ -153,20 +150,16 @@ fn same_pipe(a: i32, b: i32) -> bool {
 /// What a pipe end's pipe holds now: the host's `st_size` of either end
 /// (`FIONREAD` counts it only at the read end).
 pub(crate) fn held(fd: i32) -> u64 {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st);
     st.st_size.max(0) as u64
 }
 
 /// The room a pipe's write end `fd` has: its capacity (as set, at most
 /// what a host pipe takes) less what it holds.
 pub(crate) fn room(fd: i32) -> u64 {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st);
     let capacity = crate::fdstate::pipe_size((crate::host::dev_of(&st), st.st_ino)).min(HOST_PIPE);
     capacity.saturating_sub(st.st_size.max(0) as u64)
 }
@@ -175,8 +168,7 @@ pub(crate) fn room(fd: i32) -> u64 {
 /// for a signal).
 fn ready(fd: i32, events: i16, nonblock: bool) -> Result<(), i32> {
     let mut p = libc::pollfd { fd, events, revents: 0 };
-    // SAFETY: one pollfd.
-    let n = unsafe { libc::poll(&mut p, 1, if nonblock { 0 } else { -1 }) };
+    let n = crate::host::sys::poll(std::slice::from_mut(&mut p), if nonblock { 0 } else { -1 });
     match n {
         n if n < 0 => Err(last()),
         0 => Err(errno::EAGAIN),
@@ -192,8 +184,7 @@ fn wait_data(fd: i32, nonblock: bool) -> Result<bool, i32> {
             return Ok(true);
         }
         let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one pollfd, without waiting.
-        let n = unsafe { libc::poll(&mut p, 1, 0) };
+        let n = crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
         if n > 0 && p.revents & libc::POLLHUP != 0 && held(fd) == 0 {
             // No writer is left (the host's end of file), and nothing in
             // it. (Readable with nothing in it but a writer left is data
@@ -404,8 +395,8 @@ fn write_end_of(fd: i32) -> Option<i32> {
 /// it.
 fn hung_up(fd: i32) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-    // SAFETY: one pollfd, without waiting.
-    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0 }
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0) > 0
+        && p.revents & (libc::POLLHUP | libc::POLLERR) != 0
 }
 
 /// A write to a pipe or socket with no reader: `EPIPE`, and `SIGPIPE` for

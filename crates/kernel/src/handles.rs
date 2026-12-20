@@ -38,9 +38,8 @@ const AT_EMPTY_PATH: u64 = 0x1000;
 
 /// The host file system of the file open as `fd`: its id's two words.
 fn fsid_of(fd: i32) -> Option<[i32; 2]> {
+    let mut sf: libc::statfs = crate::host::sys::zeroed();
     // SAFETY: an all-zero `statfs` is a valid out-parameter.
-    let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
     if unsafe { libc::fstatfs(fd, &mut sf) } != 0 {
         return None;
     }
@@ -157,8 +156,7 @@ impl<P: Platform> Kernel<P> {
                 Ok(n) => n,
                 Err(e) => return err(e),
             };
-            // SAFETY: an all-zero `stat` is a valid out-parameter.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let mut st: libc::stat = crate::host::sys::zeroed();
             let how = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
             // SAFETY: the resolved directory and a NUL-terminated name.
             if unsafe {
@@ -253,9 +251,8 @@ impl<P: Platform> Kernel<P> {
         // Any open descriptor names a mount; one fwe has no path for (the
         // host's `/dev/null` as standard input) holds no file a handle
         // names (`ESTALE`, once the handle is read).
-        // SAFETY: F_GETFD only queries the descriptor.
-        let open =
-            i64::from(mfd) == fcntl::AT_FDCWD || unsafe { libc::fcntl(mfd, libc::F_GETFD) } >= 0;
+        let open = i64::from(mfd) == fcntl::AT_FDCWD
+            || crate::host::sys::fcntl(mfd, libc::F_GETFD, 0) >= 0;
         let (fsid, anchor) = match anchor {
             Some((Some(fsid), anchor)) => (Some(fsid), anchor),
             _ if open => (None, Vec::new()),

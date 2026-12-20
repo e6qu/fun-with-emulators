@@ -550,8 +550,7 @@ pub fn host_page_size() -> u64 {
     if size != 0 {
         return size;
     }
-    // SAFETY: sysconf only reads a system value.
-    let size = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let size = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
     size
 }
@@ -676,8 +675,7 @@ pub(crate) fn regions_of(pid: i32, start: u64, end: u64) -> Vec<(u64, u64, u64, 
     const _: () =
         assert!(size_of::<RegionInfo>() == 96 && std::mem::offset_of!(RegionInfo, address) == 80);
     const PROC_PIDREGIONINFO: libc::c_int = 7;
-    // SAFETY: plain host call.
-    let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut out = Vec::new();
     let mut at = start;
     while at < end {
@@ -843,8 +841,7 @@ impl MapsView {
 /// How many bytes of guest memory `[start, end)` are in memory, by the
 /// host's pages.
 pub(crate) fn resident(start: u64, end: u64) -> u64 {
-    // SAFETY: plain host call.
-    let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut total = 0;
     let mut at = start;
     while at < end {
@@ -1035,8 +1032,7 @@ fn host_any_mapped(host: u64, len: u64) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // SAFETY: plain host call.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+        let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
         let mut at = host & !(page - 1);
         let mut byte = 0u8;
         while at < host.saturating_add(len) {
@@ -1083,8 +1079,7 @@ pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
 /// fails with `ENOMEM` for a hole, and has no other effect.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
-    // SAFETY: plain host call.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut vec = [0u8; 4096];
     let end = host.saturating_add(len);
     let mut at = host & !(page - 1);
@@ -1846,10 +1841,8 @@ fn exec_file_ranges(fd: i32, file: Option<crate::prepcache::FileId>) -> Option<E
 
 /// [`exec_file_ranges`], read from the file.
 fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
-    // SAFETY: zeroing a stat value, which is plain data.
-    let mut st: libc::stat = unsafe { core::mem::zeroed() };
-    // SAFETY: fstat on a borrowed fd, writing into the stat just created.
-    let fstat_ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let fstat_ok = crate::host::sys::fstat(fd, &mut st) == 0;
     if !fstat_ok || st.st_mode & libc::S_IFMT != libc::S_IFREG {
         return None;
     }
@@ -2116,8 +2109,7 @@ impl<P: Platform> Kernel<P> {
             }
             // (A guest's call never names fwe's own descriptors, which its
             // System V segments are mapped through.)
-            // SAFETY: F_GETFD only queries the descriptor.
-            if unsafe { libc::fcntl(fd as i32, libc::F_GETFD) } < 0 {
+            if crate::host::sys::fcntl(fd as i32, libc::F_GETFD, 0) < 0 {
                 return err(errno::EBADF);
             }
             // Huge pages are a hugetlbfs file's, which no file here is.
@@ -2257,11 +2249,10 @@ impl<P: Platform> Kernel<P> {
         };
         // A shared mapping of a file open only for reading cannot be made
         // writable later.
-        // SAFETY: F_GETFL only queries the descriptor.
         let nowrite = flags & mman::MAP_ANONYMOUS == 0
             && flags & mman::MAP_TYPE != mman::MAP_PRIVATE
             && (sealed
-                || unsafe { libc::fcntl(fd as i32, libc::F_GETFL) } & libc::O_ACCMODE
+                || crate::host::sys::fcntl(fd as i32, libc::F_GETFL, 0) & libc::O_ACCMODE
                     == libc::O_RDONLY);
         // `/dev/zero` maps new memory, shared between the processes that
         // share the mapping (the host has no mapping of the device).
@@ -3366,8 +3357,8 @@ impl<P: Platform> Kernel<P> {
             && !anonymous
             && hflags & libc::MAP_SHARED != 0
             && self.platform.translates_jit()
-            // SAFETY: F_GETFL only queries the descriptor.
-            && unsafe { libc::fcntl(fd as i32, libc::F_GETFL) } & libc::O_ACCMODE == libc::O_RDWR;
+            && crate::host::sys::fcntl(fd as i32, libc::F_GETFL, 0) & libc::O_ACCMODE
+                == libc::O_RDWR;
         // It, and memory mapped writable and executable (a JIT's), runs by
         // translation: never prepared, its words as the program wrote them.
         // So does code mapped in an address space other processes share
@@ -4519,8 +4510,7 @@ impl<P: Platform> Kernel<P> {
 /// multiple of the host's page (the VM's guest pages are smaller): the
 /// object is mapped from the host page holding it.
 pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result<(), i32> {
-    // SAFETY: sysconf only reads a value.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
     let delta = offset % page;
     let span = (delta + len) as usize;
     let src = crate::hostmap::HostMap::file(fd, offset - delta, span, libc::PROT_READ, true)
@@ -4557,10 +4547,8 @@ struct FilePart {
 
 /// Whether `fd` is `/dev/zero`.
 fn is_dev_zero(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let ok = crate::host::sys::fstat(fd, &mut st) == 0;
     ok && crate::devnodes::linux_numbers_of_host(&st).is_some_and(|n| (n.major, n.minor) == (1, 5))
 }
 

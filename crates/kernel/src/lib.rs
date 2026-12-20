@@ -904,8 +904,7 @@ impl<P: Platform> Kernel<P> {
         let at_cwd = dirfd == fcntl::AT_FDCWD as i32;
         // The guest path of an open descriptor, if it names a file.
         let fd_path = |fd: i32| -> Result<Vec<u8>, i32> {
-            // SAFETY: F_GETFD only queries the descriptor.
-            if !fdtable::guest_visible(fd) || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            if !fdtable::guest_visible(fd) || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
                 return Err(errno::EBADF);
             }
             let p = fs.fd_target(fd);
@@ -1347,8 +1346,7 @@ impl<P: Platform> Kernel<P> {
     /// but sit above the guest's range ([`fdtable`]), so they are kept.
     pub fn close_on_exec(&mut self) {
         for fd in fdtable::open_fds() {
-            // SAFETY: plain host call on an open guest descriptor.
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            let flags = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
             if flags >= 0 && flags & libc::FD_CLOEXEC != 0 {
                 self.dispatch(fwe_abi::nr::CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
             }
@@ -1987,10 +1985,8 @@ pub(crate) fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
 
 /// Whether `fd` is a regular file.
 fn is_regular(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG
 }
 
 /// The host status of the file open as `fd` (a file of fwe's store's as
@@ -1999,10 +1995,8 @@ fn file_stat(fd: i32) -> Result<libc::stat, i32> {
     if let Some(st) = filestore::io::stat(fd) {
         return st;
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
     Ok(st)
@@ -2045,8 +2039,7 @@ fn copy_range_checks(
         if p != 0 {
             return uaccess::read::<i64>(p).map(|v| v as u64);
         }
-        // SAFETY: plain host call on the guest's descriptor.
-        Ok(unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) }.max(0) as u64)
+        Ok(crate::host::sys::lseek(fd, 0, libc::SEEK_CUR).max(0) as u64)
     };
     let (ipos, opos) = (offset(input, in_off)?, offset(output, out_off)?);
     if flags != 0 {
@@ -2060,9 +2053,10 @@ fn copy_range_checks(
     if kind(&si) != libc::S_IFREG || kind(&so) != libc::S_IFREG || device(input) || device(output) {
         return Err(errno::EINVAL);
     }
-    // SAFETY: F_GETFL only queries the descriptors.
-    let (iacc, oacc) =
-        unsafe { (libc::fcntl(input, libc::F_GETFL), libc::fcntl(output, libc::F_GETFL)) };
+    let (iacc, oacc) = (
+        crate::host::sys::fcntl(input, libc::F_GETFL, 0),
+        crate::host::sys::fcntl(output, libc::F_GETFL, 0),
+    );
     if iacc & libc::O_ACCMODE == libc::O_WRONLY
         || oacc & libc::O_ACCMODE == libc::O_RDONLY
         || oacc & libc::O_APPEND != 0
@@ -2106,9 +2100,10 @@ fn copy_between(
     // A loop device reads and writes as a block device: `sendfile` takes
     // one, `copy_file_range` only regular files.
     // The input open for reading, the output for writing.
-    // SAFETY: F_GETFL only queries the descriptors.
-    let (iacc, oacc) =
-        unsafe { (libc::fcntl(input, libc::F_GETFL), libc::fcntl(output, libc::F_GETFL)) };
+    let (iacc, oacc) = (
+        crate::host::sys::fcntl(input, libc::F_GETFL, 0),
+        crate::host::sys::fcntl(output, libc::F_GETFL, 0),
+    );
     if (iacc >= 0 && iacc & libc::O_ACCMODE == libc::O_WRONLY)
         || (oacc >= 0 && oacc & libc::O_ACCMODE == libc::O_RDONLY)
     {
@@ -2239,8 +2234,7 @@ fn copy_between(
         }
         // What was read and not written goes back to the input.
         if sent < n as usize && ipos.is_none() {
-            // SAFETY: plain host call on the input.
-            unsafe { libc::lseek(input, -((n as usize - sent) as i64), libc::SEEK_CUR) };
+            crate::host::sys::lseek(input, -((n as usize - sent) as i64), libc::SEEK_CUR);
         }
         done += sent as u64;
         if let Some(p) = ipos.as_mut() {
@@ -2282,18 +2276,15 @@ fn vectored_at(
     if offset < -1 || (offset == -1 && !v2) {
         return err(errno::EINVAL);
     }
-    // SAFETY: plain host call on the guest's descriptor.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above, into a local.
-    if unsafe { libc::fstat(fd, &mut st) } < 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) < 0 {
         return host::last_error();
     }
     let kind = st.st_mode & libc::S_IFMT;
     if offset != -1 && (kind == libc::S_IFIFO || kind == libc::S_IFSOCK) {
         return err(errno::ESPIPE);
     }
-    // SAFETY: F_GETFL only queries the descriptor.
-    let status = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let status = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if status < 0 {
         return host::last_error();
     }
@@ -2323,8 +2314,7 @@ fn vectored_at(
         // Only what is ready now: a regular file's data always is.
         let events = if write { libc::POLLOUT } else { libc::POLLIN };
         let mut p = libc::pollfd { fd, events, revents: 0 };
-        // SAFETY: one pollfd, no wait.
-        if unsafe { libc::poll(&mut p, 1, 0) } == 0 {
+        if crate::host::sys::poll(std::slice::from_mut(&mut p), 0) == 0 {
             return err(errno::EAGAIN);
         }
     }
@@ -2367,8 +2357,7 @@ fn vectored_at(
         return host::last_error();
     }
     if write && flags & (rwf::DSYNC | rwf::SYNC) != 0 {
-        // SAFETY: plain host call.
-        unsafe { libc::fsync(fd) };
+        crate::host::sys::fsync(fd);
     }
     r as i64
 }
@@ -2425,8 +2414,7 @@ pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iov
 /// descriptor needs to be open for it, as on Linux (the host refuses the
 /// call outright).
 fn no_buffers(fd: i32, write: bool) -> i64 {
-    // SAFETY: plain host call on the guest's descriptor.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl < 0 {
         return host::last_error();
     }
@@ -2486,10 +2474,8 @@ fn sigpipe_for_socket(nr: u64, a: &[u64; 6]) {
         n::SENDMMSG => a[3] & MSG_NOSIGNAL != 0,
         _ => return,
     };
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    let socket = unsafe { libc::fstat(a[0] as i32, &mut st) } == 0
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let socket = crate::host::sys::fstat(a[0] as i32, &mut st) == 0
         && st.st_mode & libc::S_IFMT == libc::S_IFSOCK;
     if socket && !quiet {
         signal::raise_self(absig::SIGPIPE);
@@ -2839,8 +2825,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 Some(r) => r,
                 None => {
                     let fd = a[0] as i32;
-                    // SAFETY: F_GETFL only queries the descriptor.
-                    let append = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_APPEND != 0;
+                    let append =
+                        crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_APPEND != 0;
                     if append && is_regular(fd) {
                         // Linux appends whatever the offset, leaving the
                         // file's own offset where it was.
@@ -2925,8 +2911,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             let made = fdtable::made(nr, &a, r);
             if fdtable::over_limit(&made) {
                 // A socket: nothing of fwe's to drop with it.
-                // SAFETY: closing the descriptor just accepted.
-                unsafe { libc::close(r as i32) };
+                crate::host::sys::close(r as i32);
                 fwe_abi::err(fwe_abi::errno::EMFILE)
             } else {
                 r

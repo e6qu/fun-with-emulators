@@ -338,10 +338,8 @@ fn identity(fd: i32) -> Option<(u64, u64)> {
     {
         return Some((dev, ino));
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return None;
     }
     let id = (crate::host::dev_of(&st), st.st_ino as u64);
@@ -666,10 +664,9 @@ pub fn status_flags(fd: i32, host: libc::c_int) -> u64 {
     if rec.is_some_and(|r| r.mark == Some(Mark::Path)) {
         return O_PATH;
     }
-    // SAFETY: an all-zero stat is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let kind = if unsafe { libc::fstat(fd, &mut st) } == 0 { st.st_mode & libc::S_IFMT } else { 0 };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let kind =
+        if crate::host::sys::fstat(fd, &mut st) == 0 { st.st_mode & libc::S_IFMT } else { 0 };
     let made_otherwise = kind == libc::S_IFSOCK || kind == libc::S_IFIFO && origin(fd).is_none();
     if made_otherwise { status } else { status | O_LARGEFILE }
 }
@@ -828,8 +825,7 @@ pub fn shared_elsewhere(fd: i32) -> bool {
             .filter(|(o, r)| **o != fd && r.mark == Some(m))
             .map(|(o, _)| *o)
             .collect();
-        // SAFETY: F_GETFD only queries the descriptor.
-        return others.into_iter().any(|o| unsafe { libc::fcntl(o, libc::F_GETFD) } >= 0);
+        return others.into_iter().any(|o| crate::host::sys::fcntl(o, libc::F_GETFD, 0) >= 0);
     }
     let Some(id) = identity(fd) else { return false };
     crate::fdtable::open_fds().into_iter().any(|o| o != fd && identity(o) == Some(id))
@@ -840,9 +836,8 @@ pub fn shared_elsewhere(fd: i32) -> bool {
 /// lends its record to a later descriptor at its number.
 pub fn forget_closed() {
     let mut r = records();
-    // SAFETY: F_GETFD only queries the descriptor.
     let gone: Vec<i32> =
-        r.keys().copied().filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0).collect();
+        r.keys().copied().filter(|&fd| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0).collect();
     for fd in gone {
         take(&mut r, fd);
     }

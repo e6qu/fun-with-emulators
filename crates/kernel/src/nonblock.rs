@@ -116,8 +116,7 @@ mod tests {
     }
 
     fn non_blocking(fd: i32) -> bool {
-        // SAFETY: F_GETFL only queries the descriptor.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let flags = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         flags & libc::O_NONBLOCK != 0
     }
 

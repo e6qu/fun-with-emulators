@@ -244,8 +244,7 @@ fn adopted() -> std::sync::MutexGuard<'static, Vec<(i32, u64, Vec<i32>)>> {
 /// Close host descriptors `fds`, fwe's own.
 fn close_all(fds: &[i32]) {
     for &fd in fds {
-        // SAFETY: descriptors this process received and holds alone.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
 }
 /// This process's server's socket (-1: none).
@@ -302,14 +301,12 @@ pub fn dir() -> Option<Vec<u8>> {
 
 /// Whether descriptor `n` is open here, on the host.
 fn host_open(n: i32) -> bool {
-    // SAFETY: plain host call.
-    unsafe { libc::fcntl(n, libc::F_GETFD) >= 0 }
+    crate::host::sys::fcntl(n, libc::F_GETFD, 0) >= 0
 }
 
 /// Whether descriptor `n` is close-on-exec here.
 fn host_cloexec(n: i32) -> bool {
-    // SAFETY: plain host call.
-    unsafe { libc::fcntl(n, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
+    crate::host::sys::fcntl(n, libc::F_GETFD, 0) & libc::FD_CLOEXEC != 0
 }
 
 /// Before the host `fork` of a `clone` with `CLONE_FILES`: the record the
@@ -346,8 +343,7 @@ pub(crate) fn forked_child(shares: bool) {
     // handed to it and not yet taken in.
     let s = SERVER.swap(-1, Ordering::SeqCst);
     if s >= 0 {
-        // SAFETY: fwe's own descriptor, this process's copy.
-        unsafe { libc::close(s) };
+        crate::host::sys::close(s);
     }
     // (A list never taken is empty.)
     if ADOPTED.taken() {
@@ -515,8 +511,7 @@ fn reply(caller: i32, token: u64, status: i32) {
 fn send_to(path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
     let s = sending_socket()?;
     let r = send_on(s, path, data, ctl);
-    // SAFETY: the socket made above.
-    unsafe { libc::close(s) };
+    crate::host::sys::close(s);
     r
 }
 
@@ -524,8 +519,7 @@ fn send_to(path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
 /// ([`crate::fdtable::made_aside`]), as the server, which makes it, holds
 /// no kernel lock.
 fn sending_socket() -> Result<i32, i32> {
-    // SAFETY: plain host call.
-    crate::fdtable::made_aside(|| unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) })
+    crate::fdtable::made_aside(|| crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0))
         .map_err(|_| errno::EMFILE)
 }
 
@@ -539,8 +533,7 @@ fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
         match send_once(s, path, data, ctl) {
             Ok(()) => return Ok(()),
             Err(e) if e.is(libc::ENOBUFS) || e.is(libc::EAGAIN) || e.is(libc::EINTR) => {
-                // SAFETY: a plain host call.
-                unsafe { libc::sched_yield() };
+                crate::host::sys::sched_yield();
             }
             Err(_) => return Err(errno::ESRCH),
         }
@@ -552,8 +545,7 @@ fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::
     let r = crate::net::at_unix_path(path, |a, l| {
         let mut iov =
             libc::iovec { iov_base: data.as_ptr() as *mut libc::c_void, iov_len: data.len() };
-        // SAFETY: zeroed bytes are a valid `msghdr`.
-        let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut m: libc::msghdr = crate::host::sys::zeroed();
         m.msg_name = a as *mut libc::c_void;
         m.msg_namelen = l;
         m.msg_iov = &mut iov;
@@ -582,8 +574,7 @@ fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::
 fn receive(s: i32, data: &mut [u8], flags: libc::c_int) -> Option<(usize, Vec<u8>)> {
     let mut ctl = vec![0u8; 4096];
     let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
-    // SAFETY: zeroed bytes are a valid `msghdr`.
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut m: libc::msghdr = crate::host::sys::zeroed();
     m.msg_iov = &mut iov;
     m.msg_iovlen = 1;
     m.msg_control = ctl.as_mut_ptr().cast();
@@ -611,8 +602,7 @@ fn start_server() {
     });
     if !spawned {
         SERVER.store(-1, Ordering::SeqCst);
-        // SAFETY: the socket made above.
-        unsafe { libc::close(sock) };
+        crate::host::sys::close(sock);
     }
 }
 
@@ -629,8 +619,7 @@ fn serve(sock: i32) {
             crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
             -1
         } else {
-            // SAFETY: one valid pollfd.
-            unsafe { libc::poll(&mut p, 1, -1) }
+            crate::host::sys::poll(std::slice::from_mut(&mut p), -1)
         };
         if r < 0 {
             if crate::host::last_errno().is(libc::EINTR) {
@@ -709,8 +698,7 @@ fn serve(sock: i32) {
             _ => {}
         }
     }
-    // SAFETY: this process's server's socket, no longer anyone's.
-    unsafe { libc::close(sock) };
+    crate::host::sys::close(sock);
 }
 
 /// Send process `caller`'s reply socket `token` this process's copy of
@@ -766,8 +754,7 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
             }
         }
     }
-    // SAFETY: the socket made above.
-    unsafe { libc::close(s) };
+    crate::host::sys::close(s);
 }
 
 /// A descriptor that reads and writes nothing, which a dropped copy's
@@ -801,10 +788,9 @@ fn drop_copy(n: i32, serial: u64) {
             "fdgroup: number {n} (serial {serial}) closed by another process: this copy replaced"
         ));
         if p >= 0 {
-            // SAFETY: replaces this process's copy of a descriptor closed
-            // in the table; the number stays taken until the next call
-            // closes it.
-            unsafe { libc::dup2(p, n) };
+            // This replaces this process's copy of a descriptor closed in the
+            // table; the number stays taken until the next call closes it.
+            crate::host::sys::dup2(p, n);
         }
         return;
     }
@@ -902,8 +888,7 @@ fn await_reply_while(
             crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
             -1
         } else {
-            // SAFETY: one valid pollfd.
-            unsafe { libc::poll(&mut p, 1, 200) }
+            crate::host::sys::poll(std::slice::from_mut(&mut p), 200)
         };
         if r == 0 {
             if !alive_kept(from) || !listed() {

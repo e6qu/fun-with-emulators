@@ -53,8 +53,7 @@ pub fn init() {
 pub fn point() {
     #[cfg(feature = "inject")]
     if on::one_in(1) {
-        // SAFETY: a plain host call.
-        unsafe { libc::sched_yield() };
+        crate::host::sys::sched_yield();
     }
 }
 

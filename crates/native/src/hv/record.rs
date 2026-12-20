@@ -272,8 +272,7 @@ pub fn exit(code: i32) {
         return;
     }
     while let Err(BEATING) = HEART.compare_exchange(BETWEEN, STOPPED, SeqCst, SeqCst) {
-        // SAFETY: yields the processor; async-signal-safe.
-        unsafe { libc::sched_yield() };
+        fwe_kernel::host::sys::sched_yield();
     }
     Line::new().s("exit ").dec(code as u32 as u64).emit();
 }

@@ -234,8 +234,7 @@ fn wait_pipes() -> &'static [(AtomicU64, AtomicI32, AtomicI32, AtomicI32)] {
 }
 
 fn self_id() -> u64 {
-    // SAFETY: pthread_self cannot fail; async-signal-safe.
-    unsafe { libc::pthread_self() as u64 }
+    crate::host::sys::pthread_self() as u64
 }
 
 /// The calling thread's wake pipe's read end and timer kqueue (-1 for
@@ -263,8 +262,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
     let (Ok(r), Ok(w)) = (r, w) else {
         // The one moved is closed here (`reserve` closed the other).
         for end in [r, w].into_iter().flatten() {
-            // SAFETY: a pipe end made above, not kept.
-            unsafe { libc::close(end) };
+            crate::host::sys::close(end);
         }
         return None;
     };
@@ -298,9 +296,8 @@ fn wait_pipe() -> Option<(i32, i32)> {
 pub fn poke_wait() {
     if let Some(i) = own_wait_slot() {
         let saved = crate::host::last_errno();
-        // SAFETY: one byte to the thread's own pipe; a full pipe is woken
-        // already.
-        unsafe { libc::write(WAIT_PIPES[i].2.load(Ordering::SeqCst), b"w".as_ptr().cast(), 1) };
+        // One byte to the thread's own pipe; a full pipe is woken already.
+        crate::host::sys::write(WAIT_PIPES[i].2.load(Ordering::SeqCst), b"w");
         // After the byte: a spend that clears the mark first reads it.
         WAIT_POKED[i].store(true, Ordering::SeqCst);
         crate::host::set_errno(saved);
@@ -336,8 +333,7 @@ fn spend_wakes(wake: i32) {
         WAIT_POKED[i].store(false, Ordering::SeqCst);
     }
     let mut b = [0u8; 64];
-    // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
-    while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } == b.len() as isize {}
+    while crate::host::sys::read(wake, &mut b) == b.len() as isize {}
 }
 
 /// The calling thread's wake pipe goes, as it exits.
@@ -379,11 +375,8 @@ pub(crate) fn own_fds(out: &mut Vec<i32>) {
 fn forget_wait_pipes() {
     for (t, r, w, tq) in wait_pipes() {
         if t.swap(0, Ordering::SeqCst) != 0 {
-            // SAFETY: inherited descriptors of fwe's, no longer used here.
-            unsafe {
-                libc::close(r.swap(-1, Ordering::SeqCst));
-                libc::close(w.swap(-1, Ordering::SeqCst));
-            }
+            crate::host::sys::close(r.swap(-1, Ordering::SeqCst));
+            crate::host::sys::close(w.swap(-1, Ordering::SeqCst));
             tq.store(-1, Ordering::SeqCst);
         }
     }
@@ -422,8 +415,7 @@ pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32
         many.push(pipe);
         &mut many
     };
-    // SAFETY: a valid array of `all.len()` entries.
-    let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
+    let n = crate::host::sys::poll(all, ms);
     if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
@@ -500,8 +492,7 @@ pub fn wait_ready_urgent_ns(
             }
             let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
             let ms = left.map_or(20, |l| l.as_millis().min(20) as i32);
-            // SAFETY: a valid array of `fds.len()` entries.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            let n = crate::host::sys::poll(fds, ms);
             if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
                 return Err(crate::host::errno_to_linux(crate::host::last_errno()));
             }
@@ -611,8 +602,7 @@ fn wait_on(
             crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
             -1
         } else {
-            // SAFETY: a valid array of `all.len()` entries.
-            unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, poll_ms) }
+            crate::host::sys::poll(all, poll_ms)
         };
         if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
@@ -808,8 +798,7 @@ fn kqueue_fired(_: i32) -> (Vec<i32>, Vec<i32>) {
 /// `POLLNVAL`): none if it has not hung up.
 fn hung_up_now(fd: i32) -> libc::c_short {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid entry; no wait.
-    unsafe { libc::poll(&mut p, 1, 0) };
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
     p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
 }
 
@@ -818,8 +807,7 @@ fn hung_up_now(fd: i32) -> libc::c_short {
 fn wait_timer() -> i32 {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: plain host call.
-        crate::fdtable::reserve(unsafe { libc::kqueue() }).unwrap_or(-1)
+        crate::fdtable::reserve(crate::host::sys::kqueue()).unwrap_or(-1)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1855,8 +1843,7 @@ pub fn register_current() {
 fn register_current_with(reused: Option<Arc<Pending>>) {
     let pending = register_with(NewThread { tid: tid(), id: id() }, reused);
     adopt(&pending);
-    // SAFETY: plain host call.
-    set_host_thread(&pending, unsafe { libc::pthread_self() });
+    set_host_thread(&pending, crate::host::sys::pthread_self());
 }
 
 /// Register guest thread `tid` before its host thread exists, so a signal
@@ -1971,8 +1958,7 @@ pub fn change_sched_of(
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
 fn host_of(threads: &[Registered], tid: i32) -> Option<libc::pthread_t> {
     if tid == self::tid() {
-        // SAFETY: pthread_self cannot fail.
-        return Some(unsafe { libc::pthread_self() });
+        return Some(crate::host::sys::pthread_self());
     }
     threads.iter().find(|r| r.tid == tid).map(|r| r.host).filter(|&h| h != 0 as libc::pthread_t)
 }
@@ -2002,8 +1988,7 @@ fn host_realtime(tid: i32, host: libc::pthread_t, realtime: bool, was: bool) {
 #[inline(never)]
 pub fn forked_sched(s: &Sched) {
     if s.realtime() {
-        // SAFETY: pthread_self cannot fail.
-        host_realtime(tid(), unsafe { libc::pthread_self() }, true, false);
+        host_realtime(tid(), crate::host::sys::pthread_self(), true, false);
     }
 }
 
@@ -2274,8 +2259,7 @@ pub fn post_directed(t: Tid, sig: u64, info: SigInfo) -> bool {
             // is not taken away while a reader is counted.
             unsafe { (*p).post(sig, info) };
             let host = d.host.load(Ordering::Acquire);
-            // SAFETY: pthread_self cannot fail.
-            if host != 0 && host != unsafe { libc::pthread_self() } as usize {
+            if host != 0 && host != crate::host::sys::pthread_self() as usize {
                 // SAFETY: a registered thread, live while its entry is.
                 unsafe { libc::pthread_kill(host as libc::pthread_t, crate::host::WAKE_SIGNAL) };
             }

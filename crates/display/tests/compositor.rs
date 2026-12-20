@@ -461,8 +461,7 @@ impl Compositor {
         let (to_ui, ui_rx) = std::sync::mpsc::channel();
         let (from_ui, from_rx) = std::sync::mpsc::channel();
         let mut ends = [0; 2];
-        // SAFETY: pipe writes the two descriptors it makes.
-        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        assert_eq!(fwe_kernel::host::sys::pipe(&mut ends), 0);
         // SAFETY: the pipe's ends, just made, owned from here on.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
         let link = UiLink {
@@ -532,8 +531,7 @@ impl Compositor {
     /// Input, as the windowing side gives it.
     fn send(&self, event: FromUi) {
         self.from_ui.send(event).unwrap();
-        // SAFETY: a one-byte write to the compositor's wake pipe.
-        unsafe { libc::write(self.wake.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+        fwe_kernel::host::sys::write(self.wake.as_raw_fd(), b"w");
     }
 }
 
@@ -564,8 +562,7 @@ fn until(queue: &mut EventQueue<Client>, client: &mut Client, conn: &Connection,
         if let Some(guard) = queue.prepare_read() {
             let fd = guard.connection_fd().as_raw_fd();
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd.
-            unsafe { libc::poll(&mut p, 1, 100) };
+            fwe_kernel::host::sys::poll(std::slice::from_mut(&mut p), 100);
             if p.revents != 0 {
                 let _ = guard.read();
             }
@@ -952,8 +949,7 @@ fn the_clipboard_is_the_macs() {
     until(&mut queue, &mut client, &conn, "offer text/plain;charset=utf-8");
     let offer = client.offer.clone().expect("an offer");
     let mut ends = [0; 2];
-    // SAFETY: pipe writes the two descriptors it makes.
-    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    assert_eq!(fwe_kernel::host::sys::pipe(&mut ends), 0);
     // SAFETY: the pipe's ends, just made, owned from here on.
     let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     offer.receive(text, w.as_fd());

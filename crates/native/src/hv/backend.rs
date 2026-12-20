@@ -74,8 +74,8 @@ impl Platform for HvPlatform {
         mem::finish_lazy();
         teardown();
         record::exit(code);
-        // SAFETY: terminating the process, its VM gone.
-        unsafe { libc::_exit(code) }
+        // Terminating the process, its VM gone.
+        fwe_kernel::host::sys::_exit(code)
     }
 
     fn exit_thread(&mut self, code: i32) -> ! {
@@ -223,8 +223,7 @@ pub(super) fn killed_by_group(e: i32) -> ! {
         .dec(e as u64)
         .emit();
     let msg = b"fwe: a change of an address space shared with other processes could not be made in this one: killed\n";
-    // SAFETY: writing a diagnostic to standard error.
-    unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+    fwe_kernel::host::sys::write(2, msg);
     fwe_kernel::fdgroup::leave();
     fwe_kernel::procreg::exiting(fwe_kernel::host::signal_to_linux(libc::SIGKILL) as i32);
     mem::finish_lazy();
@@ -499,8 +498,7 @@ pub(super) fn teardown() {
     }
     // One thread tears down: another that ends the process meanwhile
     // gives up its vCPU and waits for the end.
-    // SAFETY: plain host call.
-    let me = unsafe { libc::pthread_self() } as u64;
+    let me = fwe_kernel::host::sys::pthread_self() as u64;
     match TEARING.compare_exchange(0, me, SeqCst, SeqCst) {
         Ok(_) => {}
         // This thread faulted (or panicked) tearing down: the teardown
@@ -551,8 +549,7 @@ pub(super) fn teardown() {
                 .s(" vCPUs of other threads")
                 .emit();
             let msg = b"fwe: the VM's teardown waits a second on vCPUs of other threads\n";
-            // SAFETY: writing a diagnostic to standard error.
-            unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+            fwe_kernel::host::sys::write(2, msg);
         }
     }
     retire_vcpu();
@@ -567,8 +564,7 @@ fn destroy_vm() {
         VM_LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     } else {
         let msg = b"fwe: the VM could not be destroyed before exit\n";
-        // SAFETY: writing a diagnostic to standard error.
-        unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+        fwe_kernel::host::sys::write(2, msg);
     }
 }
 
@@ -583,8 +579,8 @@ fn exit_thread(code: i32) -> ! {
         mem::finish_lazy();
         teardown();
         record::exit(code);
-        // SAFETY: terminating the process, its VM gone.
-        unsafe { libc::_exit(code) }
+        // Terminating the process, its VM gone.
+        fwe_kernel::host::sys::_exit(code)
     }
     retire_vcpu();
     // SAFETY: ends the calling host thread; the process keeps running.
@@ -1605,8 +1601,8 @@ pub(super) fn fatal(msg: &str) -> ! {
     // Not synced: the VM is still alive.
     record::Line::new().s("fatal: ").bytes(msg.as_bytes()).emit_unsynced();
     teardown();
-    // SAFETY: exiting, the VM gone.
-    unsafe { libc::_exit(127) }
+    // Exiting, the VM gone.
+    fwe_kernel::host::sys::_exit(127)
 }
 
 /// `execve(path, argv, envp)`: re-execute fwe on the new program, which

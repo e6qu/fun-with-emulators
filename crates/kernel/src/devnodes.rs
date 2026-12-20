@@ -232,8 +232,7 @@ pub fn linux_numbers_of_host(st: &libc::stat) -> Option<Node> {
             (c"/dev/urandom", 1, 9),
             (c"/dev/tty", 5, 0),
         ] {
-            // SAFETY: zeroed bytes are a valid `stat`; `stat` fills it.
-            let mut s: libc::stat = unsafe { std::mem::zeroed() };
+            let mut s: libc::stat = crate::host::sys::zeroed();
             // SAFETY: a NUL-terminated path and a valid out-parameter.
             if unsafe { libc::stat(path.as_ptr(), &mut s) } == 0 {
                 t.push((s.st_rdev as u64, Node { kind: S_IFCHR, major, minor }));

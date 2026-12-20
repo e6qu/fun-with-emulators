@@ -356,10 +356,8 @@ impl<P: Platform> Kernel<P> {
     /// `setns(fd, nstype)`: join the namespace `fd` names.
     pub(crate) fn sys_setns(&mut self, fd: u64, nstype: u64) -> i64 {
         let fd = fd as i32;
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if fd < 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if fd < 0 || crate::host::sys::fstat(fd, &mut st) != 0 {
             return err(errno::EBADF);
         }
         let Some(n) = of(fd) else { return err(errno::EINVAL) };

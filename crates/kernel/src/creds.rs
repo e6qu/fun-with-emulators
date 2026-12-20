@@ -596,8 +596,7 @@ mod tests {
     #[test]
     #[allow(clippy::unnecessary_cast)] // `mode_t` differs by host
     fn permission_bits_by_owner_group_and_others() {
-        // SAFETY: zeroed bytes are a valid `stat`.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut st: libc::stat = crate::host::sys::zeroed();
         st.st_mode = (libc::S_IFREG as u32 | 0o640) as libc::mode_t;
         (st.st_uid, st.st_gid) = (1000, 100);
         let who = |fsuid, fsgid, groups: Vec<u32>| Access {
@@ -622,8 +621,7 @@ mod tests {
     #[test]
     #[allow(clippy::unnecessary_cast)] // `mode_t` differs by host
     fn capabilities_in_a_user_namespace_cover_only_mapped_files() {
-        // SAFETY: zeroed bytes are a valid `stat`.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut st: libc::stat = crate::host::sys::zeroed();
         st.st_mode = (libc::S_IFREG as u32 | 0o600) as libc::mode_t;
         (st.st_uid, st.st_gid) = (0, 0);
         let root = Access {

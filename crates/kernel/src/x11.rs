@@ -552,8 +552,7 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
         let mut iov = libc::iovec { iov_base: data[at..].as_ptr() as *mut _, iov_len: len };
         // Room for one descriptor's control message, aligned for cmsghdr.
         let mut control = [0u64; 4];
-        // SAFETY: an all-zero msghdr is valid; its fields are set below.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut msg: libc::msghdr = crate::host::sys::zeroed();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         if at == 0
@@ -585,8 +584,7 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
         let e = crate::host::last_errno();
         if r < 0 && (e.is(libc::EAGAIN) || e.is(libc::EINTR)) {
             let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-            // SAFETY: one valid pollfd.
-            unsafe { libc::poll(&mut p, 1, -1) };
+            crate::host::sys::poll(std::slice::from_mut(&mut p), -1);
             continue;
         }
         return at > 0;
