@@ -37,8 +37,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
       # The SPIR-V rewrites' tests compile GLSL and validate what they
-      # make with Khronos' tools.
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # make with Khronos' tools (glslangValidator, spirv-as, spirv-val),
+      # Ubuntu's packages unpacked as the runner's user, on PATH.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       # The tests, as the README's Testing section runs them.
       - run: bash -euo pipefail -c "$(python3 tools/doc-blocks.py show README.md tests)"
 
@@ -55,7 +56,8 @@ jobs:
         with:
           key: tsan
       - run: rustup toolchain install nightly --profile minimal --component rust-src
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # Khronos' tools for the SPIR-V tests, as in lint.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       - run: >-
           cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
           -p fwe-kernel --lib
@@ -78,7 +80,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: loom
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # Khronos' tools for the SPIR-V tests, as in lint.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       - run: cargo test -p fwe-kernel --lib models
         env:
           RUSTFLAGS: --cfg loom
