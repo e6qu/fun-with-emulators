@@ -48,6 +48,7 @@ if [ "${1:-}" = traces ]; then
             echo "$trace: a behaviour of $spec.tla ($(sed -n 2p "$work/${spec}Log.tla"))"
         else
             echo "$out"
+            cat "$work/${spec}Log.tla"
             echo "$trace: no order of its steps is a behaviour of $spec.tla" >&2
             status=1
         fi
