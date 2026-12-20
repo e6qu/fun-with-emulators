@@ -7,7 +7,7 @@
 # Registries limit anonymous pulls by address, per second or per hour, and
 # CI runners share their addresses, so a pull is at times refused for
 # others' pulls. Asked again 10, 30, 60 and 120 s later; any other failure
-# ends it at once. Run as `sudo` where docker needs it.
+# ends it at once.
 set -u
 image=$1
 for wait in 10 30 60 120 end; do

@@ -8,8 +8,9 @@ natively); nothing of gVisor is kept in fwe's repository.
 
 `FWE` is the fwe binary that runs the steps that need Linux (Alpine's clang
 for the C sidecars, gVisor's generator of systrap's stub filters); on arm64
-Linux, `--chroot` runs them natively in their Alpine roots (`sudo chroot`),
-for the benchmarks' baseline of upstream runsc. `CACHE` and `ROOTS` are
+Linux, `--chroot` runs them natively in their Alpine roots (`chroot`, as
+root in a privileged container: tools/in-container.sh), for the
+benchmarks' baseline of upstream runsc. `CACHE` and `ROOTS` are
 where fetched files and unpacked Alpine roots go, as for
 tools/bench/run.py; `WORK` is where gVisor's sources are fetched. `OUT`
 receives `runsc` and `gvisor-bin/` (the Sentry and the sidecars), laid out
@@ -50,6 +51,7 @@ GO_COMMIT = "2c60c87d5cf05c1dfe87f9899e2a3350a1f20ed3"
 MASTER_COMMIT = "8b03a9963df28ecc05f4551843120d6f6479b860"
 URL = "https://github.com/google/gvisor"
 HERE = os.path.dirname(os.path.abspath(__file__))
+IN_CONTAINER = os.path.normpath(os.path.join(HERE, "..", "in-container.sh"))
 PATCH = os.path.join(HERE, "asahi-16k.patch")
 
 spec = importlib.util.spec_from_file_location("run", os.path.join(HERE, "..", "bench", "run.py"))
@@ -105,14 +107,15 @@ def fetched(commit, into):
 
 def in_root(fwe, root, prog, args):
     """The command that runs `prog` (its path in Alpine root `root`) with
-    `args` there: under fwe, or (`fwe` None) natively by `chroot`, the
-    host's `/dev` and a `/proc` mounted in it in a mount namespace of its
-    own, so nothing stays mounted."""
+    `args` there: under fwe, or (`fwe` None) natively by `chroot`, as root
+    in a privileged container (tools/in-container.sh) with the root at its
+    own path, its `/dev` and a `/proc` mounted in it in the container's
+    mount namespace, so nothing stays mounted."""
     if fwe is None:
         inner = " ".join(shlex.quote(a) for a in ["chroot", root] + ENV + [prog] + args)
-        mounts = (f"mount --make-rprivate / && mount --rbind /dev {shlex.quote(root)}/dev && "
+        mounts = (f"mount --rbind /dev {shlex.quote(root)}/dev && "
                   f"mount -t proc proc {shlex.quote(root)}/proc && exec {inner}")
-        return ["sudo", "unshare", "-m", "sh", "-c", mounts]
+        return [IN_CONTAINER, "-v", root, "--", "sh", "-c", mounts]
     return ENV + [fwe, "--root", root, os.path.join(root, prog.lstrip("/"))] + args
 
 

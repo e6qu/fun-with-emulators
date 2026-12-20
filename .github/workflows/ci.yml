@@ -682,7 +682,10 @@ jobs:
 
   # Upstream gVisor's runsc, at the commit tools/gvisor/build.py pins,
   # running the JDK workload natively on Linux arm64 (Podman, as root): the
-  # benchmarks' baseline for runsc under fwe.
+  # benchmarks' baseline for runsc under fwe. What runs as root (the
+  # build's steps in Alpine roots by `chroot`, Podman and runsc) runs in a
+  # privileged container of the runner's Ubuntu (tools/in-container.sh:
+  # the host's kernel and cgroups, no seccomp filter or AppArmor profile).
   runsc-linux:
     name: runsc (Linux arm64)
     runs-on: ubuntu-24.04-arm
@@ -694,7 +697,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - run: python3 tools/gvisor/build.py --chroot /tmp/bench-cache "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/runsc"
-      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/runsc" --cache /tmp/bench-cache --roots "$RUNNER_TEMP/roots" --out runsc-linux.json
+      - run: tools/in-container.sh -v "$RUNNER_TEMP" -p python3 -p curl -p ca-certificates -p podman -- python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/runsc" --cache /tmp/bench-cache --roots "$RUNNER_TEMP/roots" --out runsc-linux.json
       - uses: actions/upload-artifact@v4
         with:
           name: runsc-linux
@@ -880,12 +883,13 @@ jobs:
       # longer), pulled as tools/pull-image.sh asks again.
       - run: tools/pull-image.sh public.ecr.aws/docker/library/alpine:3.24
       - run: docker run --rm -v "$PWD:/w" -w /w public.ecr.aws/docker/library/alpine:3.24 sh -c 'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o vkbench tools/bench/vkbench.c'
-      # An X server for the X benchmarks.
-      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb
-      # The network benchmarks unshare a user namespace, as an unprivileged
-      # program does on Linux; Ubuntu's AppArmor holds that back by default.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: python3 tools/bench/run.py linux --bench ./bench --cache /tmp/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb /usr/bin/Xvfb --out linux.json
+      # As root in a privileged container of the runner's Ubuntu
+      # (tools/in-container.sh: the host's kernel, network and IPC, no
+      # seccomp filter or AppArmor profile, /tmp the host's), with Ubuntu's
+      # Xvfb installed there for the X benchmarks. Root's user namespaces
+      # (the network benchmarks unshare one) are not held back by Ubuntu's
+      # AppArmor, as an unprivileged program's are.
+      - run: tools/in-container.sh -v "$RUNNER_TEMP" -p python3 -p curl -p ca-certificates -p xvfb -- python3 tools/bench/run.py linux --bench ./bench --cache /tmp/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb /usr/bin/Xvfb --out linux.json
       - uses: actions/upload-artifact@v4
         with:
           name: bench-linux

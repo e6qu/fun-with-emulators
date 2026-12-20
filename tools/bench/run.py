@@ -6,7 +6,10 @@ macOS and natively on Linux.
     run.py linux --bench BENCH --cache DIR --roots DIR --xvfb XVFB --out linux.json
         On arm64 Linux: BENCH (guests/c/bench.c, built static-pie) runs
         natively; Lua is built, and the workloads run, in an Alpine 3.24
-        container (docker).
+        container (docker). The network benchmarks unshare a user
+        namespace, which Ubuntu's AppArmor holds back for a user without
+        privileges (`kernel.apparmor_restrict_unprivileged_userns`): CI
+        runs it as root, in a privileged container (tools/in-container.sh).
 
     run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
                  --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
@@ -40,7 +43,8 @@ macOS and natively on Linux.
         JDK workload: Podman, with runsc as its runtime, runs a container
         whose root is the JDK's Alpine root (`--rootfs`), in which `javac`
         compiles the application and `java` runs it. On arm64 Linux
-        natively (`sudo podman`) with upstream runsc; with FWE, under fwe
+        natively with upstream runsc, run as root (CI runs it in a
+        privileged container, tools/in-container.sh); with FWE, under fwe
         in an Alpine root of Podman's with runsc's 16 KiB port, and, given
         the Linux results, a table of the two. A failed run keeps its
         output and runsc's logs in bench-runsc-<side>-failed.
@@ -3520,10 +3524,16 @@ def runsc(a):
     run_args = ("--runtime-flag debug-log={logs}/ run --rm --network=none --rootfs {rootfs} "
                 "sh -c " + shlex.quote(work))
     if a.fwe is None:
-        # Natively: the JDK's root itself, as root.
+        # Natively: the JDK's root itself, by Podman as root. Where CI runs
+        # it, in a container (tools/in-container.sh), no systemd runs:
+        # cgroups by cgroupfs and events in a file; and Podman's storage by
+        # vfs, as its overlay does not stack on that container's own root,
+        # an overlay (`--rootfs` takes no image's layers: vfs copies none).
         rootfs = jdk
         logs = tempfile.mkdtemp()
-        cmd = ["sudo", "podman", "--runtime", os.path.join(os.path.abspath(a.runsc), "runsc")]
+        cmd = ["podman", "--cgroup-manager=cgroupfs", "--events-backend=file",
+               "--storage-driver=vfs", "--runtime",
+               os.path.join(os.path.abspath(a.runsc), "runsc")]
         cmd += shlex.split(run_args.format(rootfs=rootfs, logs=logs))
         side = "Linux"
     else:
@@ -3565,12 +3575,13 @@ def runsc(a):
         os.makedirs(kept)
         # (None where the run ended before runsc started.)
         if os.path.isdir(logs):
-            if a.fwe is None:
-                # Written by runsc as root.
-                subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
             shutil.copytree(logs, os.path.join(kept, "runsc-logs"))
         with open(os.path.join(kept, "output.txt"), "w") as f:
             f.write(f"{how}\n--- stdout\n{out}\n--- stderr\n{err}")
+        if a.fwe is None:
+            # Written as root, which runs this natively: readable by the
+            # user who keeps them (CI's runner, uploading them).
+            subprocess.run(["chmod", "-R", "a+rX", kept], check=True)
 
     # Three rounds, the median kept, as the other workloads.
     times = []
