@@ -318,12 +318,12 @@ fn stat_fd(fd: i32) -> Result<libc::stat, i32> {
 }
 
 fn open_at(dir: i32, name: &CStr, flags: i32) -> Result<OwnedFd, i32> {
-    // SAFETY: a NUL-terminated name relative to a live directory.
+    // SAFETY: [ffi] a NUL-terminated name relative to a live directory.
     let fd = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC, 0) };
     if fd < 0 {
         return Err(e());
     }
-    // SAFETY: a fresh descriptor, ours.
+    // SAFETY: [ffi] a fresh descriptor, ours.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -561,7 +561,7 @@ impl LDir {
         match self {
             LDir::Host(fd) => {
                 let n = cstr(name)?;
-                // SAFETY: a NUL-terminated name in a live directory.
+                // SAFETY: [ffi] a NUL-terminated name in a live directory.
                 if unsafe { libc::mkdirat(fd.as_raw_fd(), n.as_ptr(), 0o700) } != 0 {
                     return Err(e());
                 }
@@ -607,7 +607,7 @@ impl LDir {
             LDir::Host(fd) => {
                 let n = cstr(name)?;
                 let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
-                // SAFETY: a NUL-terminated name in a live directory.
+                // SAFETY: [ffi] a NUL-terminated name in a live directory.
                 if unsafe { libc::unlinkat(fd.as_raw_fd(), n.as_ptr(), flags) } != 0 {
                     return Err(e());
                 }
@@ -656,7 +656,7 @@ impl LDir {
 fn host_entries_ino(dir: i32) -> Result<Vec<(Vec<u8>, u8, u64)>, i32> {
     // A descriptor of its own, which `closedir` closes.
     let own = open_at(dir, c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
-    // SAFETY: a live descriptor whose ownership passes to the stream.
+    // SAFETY: [ffi] a live descriptor whose ownership passes to the stream.
     let stream = unsafe { libc::fdopendir(own.as_raw_fd()) };
     if stream.is_null() {
         return Err(e());
@@ -664,21 +664,22 @@ fn host_entries_ino(dir: i32) -> Result<Vec<(Vec<u8>, u8, u64)>, i32> {
     std::mem::forget(own);
     let mut out = Vec::new();
     loop {
-        // SAFETY: a live stream.
+        // SAFETY: [ffi] a live stream.
         let ent = unsafe { libc::readdir(stream) };
         if ent.is_null() {
             break;
         }
-        // SAFETY: `readdir` returned a valid entry, live until the next call.
+        // SAFETY: [ptr] `readdir` returned a valid entry, live until the next
+        // call.
         let ent = unsafe { &*ent };
-        // SAFETY: `d_name` is NUL-terminated.
+        // SAFETY: [ptr] `d_name` is NUL-terminated.
         let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) }.to_bytes();
         if name == b"." || name == b".." {
             continue;
         }
         out.push((name.to_vec(), ent.d_type, ent.d_ino as u64));
     }
-    // SAFETY: the stream is ours.
+    // SAFETY: [ffi] the stream is ours.
     unsafe { libc::closedir(stream) };
     Ok(out)
 }
@@ -686,7 +687,7 @@ fn host_entries_ino(dir: i32) -> Result<Vec<(Vec<u8>, u8, u64)>, i32> {
 fn readlink_at(dir: i32, name: &CStr) -> Result<Vec<u8>, i32> {
     let mut buf = vec![0u8; 4096];
     loop {
-        // SAFETY: a valid buffer of its length; a NUL-terminated name.
+        // SAFETY: [ffi] a valid buffer of its length; a NUL-terminated name.
         let n = unsafe { libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 {
             return Err(e());
@@ -1165,7 +1166,7 @@ fn copy_across(src: &LDir, name: &[u8], m: &Meta, w: &LDir, tmp: &[u8]) -> Resul
             let wdir = wfd.as_raw_fd();
             let t = cstr(tmp)?;
             let host = crate::modes::host_perm(perm, kind == tree::S_IFDIR) as libc::mode_t;
-            // SAFETY: NUL-terminated names in a live directory.
+            // SAFETY: [ffi] NUL-terminated names in a live directory.
             let r = unsafe {
                 match kind {
                     tree::S_IFDIR => libc::mkdirat(wdir, t.as_ptr(), host),
@@ -1215,7 +1216,7 @@ fn copy_across(src: &LDir, name: &[u8], m: &Meta, w: &LDir, tmp: &[u8]) -> Resul
                     tv_nsec: ns.rem_euclid(1_000_000_000) as libc::c_long,
                 };
                 let times = [split(m.times.0), split(m.times.1)];
-                // SAFETY: a NUL-terminated name; a valid times array.
+                // SAFETY: [ffi] a NUL-terminated name; a valid times array.
                 unsafe {
                     libc::utimensat(wdir, t.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW)
                 };
@@ -1241,7 +1242,8 @@ fn copy_across(src: &LDir, name: &[u8], m: &Meta, w: &LDir, tmp: &[u8]) -> Resul
                         }
                         if f != 0 {
                             crate::host::at_path(wdir, &t, |p| {
-                                // SAFETY: a NUL-terminated path, not followed.
+                                // SAFETY: [ffi] a NUL-terminated path, not
+                                // followed.
                                 if unsafe { libc::lchflags(p.as_ptr(), f) } != 0 {
                                     Err(e())
                                 } else {
@@ -1275,7 +1277,7 @@ fn copy_data(src: &LDir, name: &[u8], sink: &Sink) -> Result<(), i32> {
             Sink::Host(fd) => {
                 let mut done = 0;
                 while done < bytes.len() {
-                    // SAFETY: the bytes given, within their length.
+                    // SAFETY: [ffi] the bytes given, within their length.
                     let w = unsafe {
                         libc::pwrite(
                             *fd,
@@ -1300,7 +1302,7 @@ fn copy_data(src: &LDir, name: &[u8], sink: &Sink) -> Result<(), i32> {
             let mut buf = vec![0u8; 1 << 16];
             let mut off = 0u64;
             let r = loop {
-                // SAFETY: a valid buffer of its length.
+                // SAFETY: [ffi] a valid buffer of its length.
                 let n = unsafe {
                     libc::pread(
                         f.as_raw_fd(),
@@ -1379,7 +1381,7 @@ fn copy_host(
 ) -> Result<(), i32> {
     match st.st_mode & libc::S_IFMT {
         libc::S_IFDIR => {
-            // SAFETY: a NUL-terminated name in a live directory.
+            // SAFETY: [ffi] a NUL-terminated name in a live directory.
             if unsafe { libc::mkdirat(w, tmp.as_ptr(), 0o700) } != 0 {
                 return Err(e());
             }
@@ -1402,7 +1404,7 @@ fn copy_host(
                         libc::timespec { tv_sec: st.st_atime, tv_nsec: st.st_atime_nsec },
                         libc::timespec { tv_sec: st.st_mtime, tv_nsec: st.st_mtime_nsec },
                     ];
-                    // SAFETY: a valid times array; an open descriptor.
+                    // SAFETY: [ffi] a valid times array; an open descriptor.
                     unsafe { libc::futimens(made.as_raw_fd(), times.as_ptr()) };
                 }
                 // Layers on two file systems: the bytes copied.
@@ -1427,7 +1429,7 @@ fn copy_host(
         libc::S_IFLNK => {
             let target = readlink_at(src_dir, name)?;
             let t = cstr(&target)?;
-            // SAFETY: NUL-terminated strings; a live directory.
+            // SAFETY: [ffi] NUL-terminated strings; a live directory.
             if unsafe { libc::symlinkat(t.as_ptr(), w, tmp.as_ptr()) } != 0 {
                 return Err(e());
             }
@@ -1435,11 +1437,11 @@ fn copy_host(
                 libc::timespec { tv_sec: st.st_atime, tv_nsec: st.st_atime_nsec },
                 libc::timespec { tv_sec: st.st_mtime, tv_nsec: st.st_mtime_nsec },
             ];
-            // SAFETY: as above, with a valid times array.
+            // SAFETY: [ffi] as above, with a valid times array.
             unsafe { libc::utimensat(w, tmp.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
         }
         libc::S_IFIFO => {
-            // SAFETY: a NUL-terminated name in a live directory.
+            // SAFETY: [ffi] a NUL-terminated name in a live directory.
             if unsafe { libc::mkfifoat(w, tmp.as_ptr(), 0o600) } != 0 {
                 return Err(e());
             }
@@ -1469,7 +1471,7 @@ fn remove_host_tree(dir: i32, name: &CStr, is_dir: bool) {
         }
     }
     let flags = if is_dir { libc::AT_REMOVEDIR } else { 0 };
-    // SAFETY: a NUL-terminated name in a live directory.
+    // SAFETY: [ffi] a NUL-terminated name in a live directory.
     unsafe { libc::unlinkat(dir, name.as_ptr(), flags) };
 }
 
@@ -1478,7 +1480,7 @@ fn remove_host_tree(dir: i32, name: &CStr, is_dir: bool) {
 /// both open host files.
 fn copy_meta(l: &Layers, src: i32, dst: i32, st: &libc::stat) -> Result<(), i32> {
     copy_xattrs(l, src, dst)?;
-    // SAFETY: plain host calls on open descriptors.
+    // SAFETY: [ffi] plain host calls on open descriptors.
     unsafe {
         if libc::fchmod(dst, st.st_mode & 0o7777) != 0 {
             return Err(e());
@@ -1512,7 +1514,7 @@ fn copy_host_data(src: i32, dst: i32) -> Result<(), i32> {
     let mut buf = vec![0u8; 1 << 16];
     let mut off: libc::off_t = 0;
     loop {
-        // SAFETY: a valid buffer of its length.
+        // SAFETY: [ffi] a valid buffer of its length.
         let n = unsafe { libc::pread(src, buf.as_mut_ptr().cast(), buf.len(), off) };
         if n < 0 {
             return Err(e());
@@ -1522,7 +1524,7 @@ fn copy_host_data(src: i32, dst: i32) -> Result<(), i32> {
         }
         let mut done = 0;
         while done < n as usize {
-            // SAFETY: the bytes just read.
+            // SAFETY: [ffi] the bytes just read.
             let w = unsafe {
                 libc::pwrite(
                     dst,
@@ -2144,7 +2146,7 @@ mod tests {
         // Made under a hidden name beside the whiteout, not in it.
         assert_ne!(c.target(), b"m");
         let name = cstr(c.target()).unwrap();
-        // SAFETY: a NUL-terminated name in a live directory.
+        // SAFETY: [ffi] a NUL-terminated name in a live directory.
         assert_eq!(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) }, 0);
         c.finish(true).unwrap();
         assert!(names(&l, b"/m").is_empty());

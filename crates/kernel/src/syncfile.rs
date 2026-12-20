@@ -27,7 +27,7 @@ pub struct Signal(OwnedFd);
 impl Signal {
     /// The work is done: the sync file polls readable from now on.
     pub fn signal(self) {
-        // SAFETY: one byte from a local, to the pipe fwe holds.
+        // SAFETY: [ffi] one byte from a local, to the pipe fwe holds.
         unsafe { libc::write(self.0.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
     }
 }
@@ -49,7 +49,7 @@ pub fn create() -> Result<(i32, Signal), i32> {
             return Err(e);
         }
     };
-    // SAFETY: the reserved descriptor just made, owned here from now on.
+    // SAFETY: [ffi] the reserved descriptor just made, owned here from now on.
     let signal = Signal(unsafe { OwnedFd::from_raw_fd(write) });
     if !crate::fdtable::guest_visible(read) || crate::fdtable::over_limit(&[read]) {
         crate::host::sys::close(read);

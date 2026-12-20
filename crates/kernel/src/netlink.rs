@@ -267,7 +267,7 @@ pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
     };
     let fd = pair[0];
     room(fd, peer);
-    // SAFETY: plain host calls on the new descriptor.
+    // SAFETY: [ffi] plain host calls on the new descriptor.
     unsafe {
         if type_ & SOCK_CLOEXEC != 0 {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -303,7 +303,7 @@ pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
 fn room(fd: i32, peer: i32) {
     for (end, opt) in [(fd, libc::SO_RCVBUF), (peer, libc::SO_SNDBUF)] {
         let v = BUFFER as libc::c_int;
-        // SAFETY: a valid option value.
+        // SAFETY: [ffi] a valid option value.
         unsafe {
             libc::setsockopt(end, libc::SOL_SOCKET, opt, (&v as *const libc::c_int).cast(), 4)
         };
@@ -335,7 +335,7 @@ pub fn bind_for_notify(fd: i32, path: &[u8]) -> Result<Vec<u8>, i32> {
     if let Ok(c) = std::ffi::CString::new(path) {
         crate::host::sys::unlink(&c);
     }
-    // SAFETY: a valid address of the length given.
+    // SAFETY: [ffi] a valid address of the length given.
     let bound = crate::net::at_unix_path(path, |a, l| unsafe { libc::bind(own, a, l) });
     if bound != Ok(0) {
         close(own);
@@ -348,7 +348,7 @@ pub fn bind_for_notify(fd: i32, path: &[u8]) -> Result<Vec<u8>, i32> {
             return Err(e);
         }
     };
-    // SAFETY: as above.
+    // SAFETY: [ffi] as above.
     let joined = crate::net::at_unix_path(path, |a, l| unsafe { libc::connect(peer, a, l) });
     let peer = match (joined, crate::fdtable::reserve(peer)) {
         (Ok(0), Ok(p)) => p,
@@ -361,7 +361,7 @@ pub fn bind_for_notify(fd: i32, path: &[u8]) -> Result<Vec<u8>, i32> {
         }
     };
     room(own, peer);
-    // SAFETY: plain host calls on the guest's descriptor and the new one,
+    // SAFETY: [ffi] plain host calls on the guest's descriptor and the new one,
     // which takes its number.
     let moved = unsafe {
         let fd_flags = libc::fcntl(fd, libc::F_GETFD);
@@ -397,7 +397,7 @@ pub fn notify(path: &[u8], cookie: &[u8]) -> bool {
     if s < 0 {
         return false;
     }
-    // SAFETY: a valid buffer and address of the lengths given.
+    // SAFETY: [ffi] a valid buffer and address of the lengths given.
     let r = crate::net::at_unix_path(path, |a, l| unsafe {
         libc::sendto(s, cookie.as_ptr().cast(), cookie.len(), 0, a, l) as i32
     });
@@ -614,7 +614,7 @@ pub fn next_len(fd: i32) -> Option<usize> {
     {
         let mut n: libc::c_int = 0;
         let mut l = 4 as libc::socklen_t;
-        // SAFETY: valid out-parameters.
+        // SAFETY: [ffi] valid out-parameters.
         let r = unsafe {
             libc::getsockopt(
                 fd,
@@ -1234,8 +1234,8 @@ fn reply(fd: i32, peer: i32, r: &[u8]) {
         None => r.len(),
     };
     if keep > 0 {
-        // SAFETY: a valid buffer of at least `keep` bytes; the host end is
-        // fwe's.
+        // SAFETY: [ffi] a valid buffer of at least `keep` bytes; the host end
+        // is fwe's.
         unsafe { libc::send(peer, r.as_ptr().cast(), keep, 0) };
     }
 }

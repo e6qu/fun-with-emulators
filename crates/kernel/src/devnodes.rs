@@ -71,7 +71,7 @@ pub fn node_at(dir: i32, name: &std::ffi::CStr) -> Option<Node> {
         let mut buf = [0u8; 12];
         // By its path, not a descriptor ([`crate::reclocks`]).
         let n = crate::host::at_path(dir, name, |path| {
-            // SAFETY: a NUL-terminated path and a valid buffer; the node
+            // SAFETY: [ffi] a NUL-terminated path and a valid buffer; the node
             // itself, not followed.
             unsafe {
                 libc::getxattr(
@@ -99,7 +99,7 @@ pub fn node_of(fd: i32) -> Option<Node> {
     #[cfg(target_os = "macos")]
     {
         let mut buf = [0u8; 12];
-        // SAFETY: a valid buffer.
+        // SAFETY: [ffi] a valid buffer.
         let n =
             unsafe { libc::fgetxattr(fd, ATTR.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
         decode(&buf, n)
@@ -146,7 +146,7 @@ fn make_node(
         // Hidden while it is made ([`crate::tmpfile::making_name`]).
         let tmp =
             std::ffi::CString::new(crate::tmpfile::making_name()).map_err(|_| errno::EINVAL)?;
-        // SAFETY: a NUL-terminated name; the file is fwe's to make.
+        // SAFETY: [ffi] a NUL-terminated name; the file is fwe's to make.
         let fd = unsafe {
             libc::openat(
                 dir,
@@ -162,7 +162,7 @@ fn make_node(
         buf[0..4].copy_from_slice(&node.kind.to_le_bytes());
         buf[4..8].copy_from_slice(&node.major.to_le_bytes());
         buf[8..12].copy_from_slice(&node.minor.to_le_bytes());
-        // SAFETY: valid buffers; plain host calls on the new file, then
+        // SAFETY: [ffi] valid buffers; plain host calls on the new file, then
         // linking it to its name (which fails if the name is taken).
         let ok = unsafe {
             libc::fsetxattr(fd, ATTR.as_ptr(), buf.as_ptr().cast(), buf.len(), 0, 0) == 0
@@ -171,7 +171,7 @@ fn make_node(
                 && libc::linkat(dir, tmp.as_ptr(), dir, name.as_ptr(), 0) == 0
         };
         let e = crate::host::errno_to_linux(crate::host::last_errno());
-        // SAFETY: closing the descriptor just made, and removing the
+        // SAFETY: [ffi] closing the descriptor just made, and removing the
         // temporary name (the node keeps its own).
         unsafe {
             libc::close(fd);
@@ -233,7 +233,7 @@ pub fn linux_numbers_of_host(st: &libc::stat) -> Option<Node> {
             (c"/dev/tty", 5, 0),
         ] {
             let mut s: libc::stat = crate::host::sys::zeroed();
-            // SAFETY: a NUL-terminated path and a valid out-parameter.
+            // SAFETY: [ffi] a NUL-terminated path and a valid out-parameter.
             if unsafe { libc::stat(path.as_ptr(), &mut s) } == 0 {
                 t.push((s.st_rdev as u64, Node { kind: S_IFCHR, major, minor }));
             }

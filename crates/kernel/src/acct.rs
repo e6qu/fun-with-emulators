@@ -152,7 +152,7 @@ fn record_end(status: i32) {
     let Some(file) = target() else { return };
     let Ok(target) = std::ffi::CString::new(file) else { return };
     let rec = record(status);
-    // SAFETY: a NUL-terminated path; a 64-byte buffer; closed below.
+    // SAFETY: [ffi] a NUL-terminated path; a 64-byte buffer; closed below.
     unsafe {
         let fd = libc::open(target.as_ptr(), libc::O_WRONLY | libc::O_APPEND | libc::O_CLOEXEC);
         if fd >= 0 {
@@ -173,7 +173,7 @@ fn record(status: i32) -> [u8; 64] {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64);
     let mut ru: libc::rusage = crate::host::sys::zeroed();
-    // SAFETY: an all-zero rusage is a valid out-parameter.
+    // SAFETY: [ffi] an all-zero rusage is a valid out-parameter.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let mut flag = 0u8;
     if FORKED.load(Ordering::Relaxed) {

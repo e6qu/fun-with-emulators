@@ -150,7 +150,7 @@ pub fn init_main_left(pid: i32, cleared: bool) {
     let own = HOT.with(|h| h.own.replace(std::ptr::null()));
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
     if !own.is_null() {
-        // SAFETY: the registry still holds the set.
+        // SAFETY: [ptr] the registry still holds the set.
         let own = unsafe { &*own };
         for s in 1..=signal::NSIG {
             while let Some(i) = own.take(s) {
@@ -248,7 +248,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
         return (r >= 0).then(|| (r, tq.load(Ordering::SeqCst)));
     }
     let mut p = [-1i32; 2];
-    // SAFETY: a valid out-array; the ends are made non-blocking and moved
+    // SAFETY: [ffi] a valid out-array; the ends are made non-blocking and moved
     // to fwe's reserved range.
     unsafe {
         if libc::pipe(p.as_mut_ptr()) != 0 {
@@ -280,7 +280,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
             return Some((r, timer));
         }
     }
-    // SAFETY: the pipe and kqueue made above, not kept.
+    // SAFETY: [ffi] the pipe and kqueue made above, not kept.
     unsafe {
         libc::close(r);
         libc::close(w);
@@ -341,7 +341,7 @@ fn drop_wait_pipe() {
     let me = self_id();
     if let Some((t, r, w, tq)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me)
     {
-        // SAFETY: the thread's own pipe and kqueue, no longer used.
+        // SAFETY: [ffi] the thread's own pipe and kqueue, no longer used.
         unsafe {
             libc::close(r.swap(-1, Ordering::SeqCst));
             libc::close(w.swap(-1, Ordering::SeqCst));
@@ -671,7 +671,7 @@ pub fn nap_ns(ns: i64) {
     } else {
         (1, after.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32)
     };
-    // SAFETY: a valid array of at least `n` entries.
+    // SAFETY: [ffi] a valid array of at least `n` entries.
     unsafe { libc::poll(all.as_mut_ptr(), n, ms) };
     spend_wakes(wake);
     // As [`wait_ready_ns`]: one this thread blocks goes to another.
@@ -683,8 +683,8 @@ pub fn nap_ns(ns: i64) {
 /// it watches for, `watched`, whose events stay).
 #[cfg(target_os = "macos")]
 fn arm_timer(kq: i32, after: std::time::Duration, watched: bool) {
-    // SAFETY: zeroed kevents are valid out-parameters; plain host calls on
-    // the thread's own kqueue.
+    // SAFETY: [ffi] zeroed kevents are valid out-parameters; plain host calls
+    // on the thread's own kqueue.
     unsafe {
         if !watched {
             spend(kq);
@@ -709,8 +709,8 @@ fn arm_timer(_: i32, _: std::time::Duration, _: bool) {}
 #[cfg(target_os = "macos")]
 fn spend(kq: i32) {
     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: zeroed kevents are valid out-parameters; a plain host call on
-    // the thread's own kqueue.
+    // SAFETY: [ffi] zeroed kevents are valid out-parameters; a plain host call
+    // on the thread's own kqueue.
     unsafe {
         let mut spent: [libc::kevent; 16] = std::mem::zeroed();
         while libc::kevent(kq, std::ptr::null(), 0, spent.as_mut_ptr(), 16, &zero) == 16 {}
@@ -742,7 +742,7 @@ fn watch(kq: i32, urgent: &[i32], hangup: &[i32], on: bool) {
         .map(|&fd| event(fd, libc::EVFILT_EXCEPT, libc::NOTE_OOB))
         .chain(hangup.iter().map(|&fd| event(fd, libc::EVFILT_READ, 0)))
         .collect();
-    // SAFETY: zeroed kevents are valid out-parameters, one per change
+    // SAFETY: [ffi] zeroed kevents are valid out-parameters, one per change
     // (`EV_RECEIPT` reports each, a gone one's deletion too).
     unsafe {
         let mut out: Vec<libc::kevent> = vec![std::mem::zeroed(); changes.len()];
@@ -768,8 +768,8 @@ fn kqueue_fired(kq: i32) -> (Vec<i32>, Vec<i32>) {
     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     let mut fired = Vec::new();
     let mut read = Vec::new();
-    // SAFETY: zeroed kevents are valid out-parameters; a plain host call on
-    // the thread's own kqueue.
+    // SAFETY: [ffi] zeroed kevents are valid out-parameters; a plain host call
+    // on the thread's own kqueue.
     unsafe {
         let mut out: [libc::kevent; 16] = std::mem::zeroed();
         loop {
@@ -1061,7 +1061,7 @@ pub fn set_tid(new: NewThread) {
 /// one of these. Async-signal-safe.
 pub fn foreign() -> bool {
     #[cfg(target_os = "macos")]
-    // SAFETY: reads the calling thread's own state.
+    // SAFETY: [ffi] reads the calling thread's own state.
     let first = unsafe { libc::pthread_main_np() } != 0;
     // The native backend, whose handlers ask, is macOS's.
     #[cfg(not(target_os = "macos"))]
@@ -1813,7 +1813,8 @@ fn own_bits(own: *const Pending) -> u64 {
     if own.is_null() {
         PROCESS.bits()
     } else {
-        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        // SAFETY: [ptr] the pointer is cleared before the registry drops its
+        // Arc.
         unsafe { &*own }.bits()
     }
 }
@@ -2232,8 +2233,8 @@ pub fn signal_sets(mut each: impl FnMut(i32, u64, u64)) {
         d.readers.fetch_add(1, Ordering::AcqRel);
         let p = d.pending.load(Ordering::Acquire);
         if d.tid.load(Ordering::Acquire) == tid && !p.is_null() {
-            // SAFETY: the set lives while its entry names it, and the entry
-            // is not taken away while a reader is counted.
+            // SAFETY: [ptr] the set lives while its entry names it, and the
+            // entry is not taken away while a reader is counted.
             let p = unsafe { &*p };
             each(tid, p.bits(), p.blocked.load(Ordering::Relaxed));
         }
@@ -2255,12 +2256,12 @@ pub fn post_directed(t: Tid, sig: u64, info: SigInfo) -> bool {
         let p = d.pending.load(Ordering::Acquire);
         let ok = d.tid.load(Ordering::Acquire) == tid && !p.is_null();
         if ok {
-            // SAFETY: the set lives while its entry names it, and the entry
-            // is not taken away while a reader is counted.
+            // SAFETY: [ptr] the set lives while its entry names it, and the
+            // entry is not taken away while a reader is counted.
             unsafe { (*p).post(sig, info) };
             let host = d.host.load(Ordering::Acquire);
             if host != 0 && host != crate::host::sys::pthread_self() as usize {
-                // SAFETY: a registered thread, live while its entry is.
+                // SAFETY: [ffi] a registered thread, live while its entry is.
                 unsafe { libc::pthread_kill(host as libc::pthread_t, crate::host::WAKE_SIGNAL) };
             }
         }
@@ -2275,7 +2276,8 @@ fn with_own<R>(f: impl FnOnce(&Pending) -> R) -> R {
     if p.is_null() {
         f(&PROCESS)
     } else {
-        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        // SAFETY: [ptr] the pointer is cleared before the registry drops its
+        // Arc.
         f(unsafe { &*p })
     }
 }
@@ -2395,7 +2397,7 @@ pub fn wake_others(sig: libc::c_int) {
     let me = tid();
     let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     for r in threads.iter().filter(|r| r.tid != me && r.host != 0) {
-        // SAFETY: a registered thread is live until it unregisters, which
+        // SAFETY: [ffi] a registered thread is live until it unregisters, which
         // needs this lock.
         unsafe { libc::pthread_kill(r.host, sig) };
     }
@@ -2433,7 +2435,7 @@ pub fn host_state(tid: i32) -> Option<(u64, u64, u8)> {
         if r.host == 0 as libc::pthread_t {
             return None;
         }
-        // SAFETY: a registered thread's host thread is live.
+        // SAFETY: [ffi] a registered thread's host thread is live.
         (unsafe { crate::host::HeldThread::hold(r.host) }?, r.pending.clone())
     };
     let before = pending.calls.load(Ordering::SeqCst);
@@ -2453,7 +2455,8 @@ pub(crate) fn own_busy_enter() -> *const Pending {
     // (None once the thread's own state is gone, as it ends.)
     let own = HOT.try_with(|h| h.own.get()).unwrap_or(std::ptr::null());
     if !own.is_null() {
-        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        // SAFETY: [ptr] the pointer is cleared before the registry drops its
+        // Arc.
         let p = unsafe { &*own };
         p.busy.fetch_add(1, Ordering::SeqCst);
         p.calls.fetch_add(2, Ordering::SeqCst);
@@ -2466,7 +2469,7 @@ pub(crate) fn own_busy_enter() -> *const Pending {
 pub(crate) fn own_busy_leave(own: *const Pending) {
     let _ = HOT.try_with(|h| {
         if !own.is_null() && h.own.get() == own {
-            // SAFETY: still the thread's registered set: the pointer is
+            // SAFETY: [ptr] still the thread's registered set: the pointer is
             // cleared before the registry drops its Arc.
             let p = unsafe { &*own };
             p.busy.fetch_sub(1, Ordering::SeqCst);
@@ -2494,8 +2497,8 @@ impl InCall {
         let (own, outer) = HOT.with(|h| (h.own.get(), !h.calling.replace(true)));
         if outer {
             if !own.is_null() {
-                // SAFETY: the pointer is cleared before the registry drops
-                // its Arc.
+                // SAFETY: [ptr] the pointer is cleared before the registry
+                // drops its Arc.
                 unsafe { &*own }.calls.fetch_add(1, Ordering::SeqCst);
             }
             crate::procstore::call_enter();
@@ -2517,7 +2520,7 @@ impl Drop for InCall {
         HOT.with(|h| {
             h.calling.set(false);
             if !self.own.is_null() && h.own.get() == self.own {
-                // SAFETY: still the thread's registered set: the pointer
+                // SAFETY: [ptr] still the thread's registered set: the pointer
                 // is cleared before the registry drops its Arc.
                 unsafe { &*self.own }.calls.fetch_add(1, Ordering::SeqCst);
             }
@@ -2642,8 +2645,8 @@ pub fn set_mask(mask: u64) {
         h.mask.set(mask);
         let own = h.own.get();
         if !own.is_null() {
-            // SAFETY: the pointer is cleared before the registry drops its
-            // Arc.
+            // SAFETY: [ptr] the pointer is cleared before the registry drops
+            // its Arc.
             unsafe { &*own }.blocked.store(mask, Ordering::Relaxed);
         }
     });
@@ -2657,7 +2660,8 @@ pub fn signals_of(tid: i32) -> Option<(u64, u64)> {
         // A thread with no set of its own has no signals of its own: what
         // [`with_own`] gives it then is the process's.
         let own = HOT.with(|h| h.own.get());
-        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        // SAFETY: [ptr] the pointer is cleared before the registry drops its
+        // Arc.
         let bits = if own.is_null() { 0 } else { unsafe { &*own }.bits() };
         return Some((bits, mask()));
     }
@@ -2722,7 +2726,7 @@ pub fn take_own_pending() -> Vec<(u64, SigInfo)> {
     if own.is_null() {
         return Vec::new();
     }
-    // SAFETY: the pointer is cleared before the registry drops its Arc.
+    // SAFETY: [ptr] the pointer is cleared before the registry drops its Arc.
     drain(unsafe { &*own })
 }
 
@@ -2817,7 +2821,8 @@ mod tests {
             let (wake, _) = wait_pipe().expect("a wake pipe");
             let read_one = || {
                 let mut b = [0u8; 1];
-                // SAFETY: the thread's own non-blocking pipe, a buffer of one.
+                // SAFETY: [ffi] the thread's own non-blocking pipe, a buffer of
+                // one.
                 unsafe { libc::read(wake, b.as_mut_ptr().cast(), 1) }
             };
             poke_wait();

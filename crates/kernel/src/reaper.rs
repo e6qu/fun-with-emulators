@@ -507,7 +507,7 @@ fn own_children() -> Vec<HostPid> {
         let mut pids = vec![0i32; 256];
         loop {
             let size = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
-            // SAFETY: a valid buffer of `size` bytes.
+            // SAFETY: [ffi] a valid buffer of `size` bytes.
             let n = unsafe { libc::proc_listchildpids(me().get(), pids.as_mut_ptr().cast(), size) };
             if n < 0 {
                 return Vec::new();
@@ -735,7 +735,7 @@ pub fn init_child(child: i32, ns: Vec<u8>) {
             udata: std::ptr::null_mut(),
         };
         inits.children.insert(child, ns.clone());
-        // SAFETY: registering one change on our kqueue.
+        // SAFETY: [ffi] registering one change on our kqueue.
         let r = unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
         if r < 0 {
             // Gone already.
@@ -857,7 +857,7 @@ impl Waiter {
             std::process::exit(1)
         };
         let mut all = crate::host::host_sigset(u64::MAX);
-        // SAFETY: an initialized signal set.
+        // SAFETY: [ffi] an initialized signal set.
         unsafe { libc::sigaddset(&mut all, crate::host::WAKE_SIGNAL) };
         Waiter { blocked: Some(crate::host::MaskGuard::block(&all)), slot }
     }
@@ -866,7 +866,7 @@ impl Waiter {
     /// `SIGCHLD`, or one for the guest.
     pub fn sleep(&self) {
         let wait = crate::host::host_mask_for(crate::thread::mask());
-        // SAFETY: a valid signal set; returns after a host handler ran.
+        // SAFETY: [ffi] a valid signal set; returns after a host handler ran.
         unsafe { libc::sigsuspend(&wait) };
     }
 }
@@ -900,7 +900,7 @@ pub fn wake_waiters() {
     for w in &WAITERS {
         let t = w.load(SeqCst);
         if t != 0 {
-            // SAFETY: a thread in its slot lives until it has left it and
+            // SAFETY: [ffi] a thread in its slot lives until it has left it and
             // seen no wake under way.
             unsafe { libc::pthread_kill(t as libc::pthread_t, crate::host::WAKE_SIGNAL) };
         }
@@ -1032,7 +1032,7 @@ pub fn children(pid: HostPid) -> Vec<HostPid> {
     let mut buf = vec![0i32; 256];
     loop {
         let bytes = (buf.len() * std::mem::size_of::<i32>()) as libc::c_int;
-        // SAFETY: a valid out-buffer of `bytes` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `bytes` bytes.
         let n = unsafe { libc::proc_listchildpids(pid.get(), buf.as_mut_ptr().cast(), bytes) };
         if n < 0 {
             return Vec::new();
@@ -1085,8 +1085,8 @@ fn kick_watcher() {
                 data: 0,
                 udata: std::ptr::null_mut(),
             };
-            // SAFETY: triggering the user event registered on the watcher's
-            // kqueue.
+            // SAFETY: [ffi] triggering the user event registered on the
+            // watcher's kqueue.
             unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
         }
     }
@@ -1145,7 +1145,7 @@ mod watch {
                     libc::EV_ADD | libc::EV_CLEAR,
                     libc::NOTE_EXIT | libc::NOTE_FORK | libc::NOTE_SIGNAL,
                 );
-                // SAFETY: registering one change on our kqueue.
+                // SAFETY: [ffi] registering one change on our kqueue.
                 let r = unsafe {
                     libc::kevent(self.kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null())
                 };
@@ -1209,7 +1209,7 @@ mod watch {
     pub(super) fn inits(kq: i32) {
         let mut evs: [libc::kevent; 8] = crate::host::sys::zeroed();
         loop {
-            // SAFETY: valid out-buffer; blocks until an init ends.
+            // SAFETY: [ffi] valid out-buffer; blocks until an init ends.
             let n = unsafe {
                 libc::kevent(
                     kq,
@@ -1259,7 +1259,7 @@ mod watch {
             change(libc::SIGCHLD, libc::EVFILT_SIGNAL, libc::EV_ADD | libc::EV_CLEAR, 0),
             change(0, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0),
         ];
-        // SAFETY: registering changes on our kqueue.
+        // SAFETY: [ffi] registering changes on our kqueue.
         unsafe { libc::kevent(kq, own.as_ptr(), 3, std::ptr::null_mut(), 0, std::ptr::null()) };
         WATCH_KQ.store(kq, SeqCst);
         w.watched.insert(me);
@@ -1296,8 +1296,8 @@ mod watch {
             } else {
                 &later as *const _
             };
-            // SAFETY: valid out-buffer; blocks until something happens (or
-            // briefly, while an end is under way).
+            // SAFETY: [ffi] valid out-buffer; blocks until something happens
+            // (or briefly, while an end is under way).
             let n = unsafe {
                 libc::kevent(kq, std::ptr::null(), 0, evs.as_mut_ptr(), evs.len() as i32, timeout)
             };

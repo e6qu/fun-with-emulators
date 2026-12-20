@@ -57,14 +57,14 @@ struct Host {
 }
 
 fn task() -> Port {
-    // SAFETY: reading the task port the runtime initialized.
+    // SAFETY: [ffi] reading the task port the runtime initialized.
     unsafe { mach_task_self_ }
 }
 
 /// Fresh memory with protections `cur` and at most `max`.
 fn allocate(cur: i32, max: i32) -> Result<Host, String> {
     let mut addr = 0;
-    // SAFETY: allocating and protecting fresh memory of our own.
+    // SAFETY: [ffi] allocating and protecting fresh memory of our own.
     unsafe {
         if mach_vm_allocate(task(), &mut addr, SIZE, VM_FLAGS_ANYWHERE) != 0 {
             return Err("mach_vm_allocate failed".into());
@@ -79,7 +79,7 @@ fn allocate(cur: i32, max: i32) -> Result<Host, String> {
 fn shared_read_only() -> Result<Host, String> {
     let src =
         allocate(VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)?;
-    // SAFETY: Mach calls on memory and a port of our own.
+    // SAFETY: [ffi] Mach calls on memory and a port of our own.
     unsafe {
         mach_vm_protect(task(), src.addr, SIZE, 0, VM_PROT_READ);
         let mut size = SIZE;
@@ -132,7 +132,8 @@ fn probe_file() -> Result<std::fs::File, String> {
 fn read_only_file(flags: i32) -> Result<Host, String> {
     use std::os::fd::AsRawFd;
     let file = probe_file()?;
-    // SAFETY: a fresh mapping of our own file; it outlives the descriptor.
+    // SAFETY: [ffi] a fresh mapping of our own file; it outlives the
+    // descriptor.
     let addr = unsafe {
         libc::mmap(std::ptr::null_mut(), SIZE as usize, libc::PROT_READ, flags, file.as_raw_fd(), 0)
     };
@@ -145,7 +146,7 @@ fn read_only_file(flags: i32) -> Result<Host, String> {
 /// Memory that was mapped and is not any more.
 fn unmapped() -> Result<Host, String> {
     let h = allocate(VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)?;
-    // SAFETY: freeing our own allocation.
+    // SAFETY: [ffi] freeing our own allocation.
     unsafe { mach_vm_deallocate(task(), h.addr, SIZE) };
     Ok(Host { addr: h.addr, owned: false })
 }
@@ -179,7 +180,7 @@ pub fn map_rules() -> Result<String, String> {
     // NOT end with one alive (a CI job's cancel sends SIGTERM).
     let mut set = fwe_kernel::host::empty_sigset();
     for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        // SAFETY: an initialized signal set.
+        // SAFETY: [ffi] an initialized signal set.
         unsafe { libc::sigaddset(&mut set, sig) };
     }
     let _held = fwe_kernel::host::MaskGuard::block(&set);
@@ -189,7 +190,7 @@ pub fn map_rules() -> Result<String, String> {
 type Make = Box<dyn Fn() -> Result<Host, String>>;
 
 fn with_vm(cases: &[(&str, Make, u64)]) -> Result<String, String> {
-    // SAFETY: a VM for this process, with no vCPU, destroyed below.
+    // SAFETY: [ffi] a VM for this process, with no vCPU, destroyed below.
     unsafe {
         let cfg = hv_vm_config_create();
         check(hv_vm_config_set_ipa_size(cfg, 36), "hv_vm_config_set_ipa_size")?;
@@ -205,12 +206,12 @@ fn with_vm(cases: &[(&str, Make, u64)]) -> Result<String, String> {
             }
         };
         let ipa = 0x1000_0000 + i as u64 * 0x10_0000;
-        // SAFETY: mapping host memory of ours into the VM, and taking it
+        // SAFETY: [ffi] mapping host memory of ours into the VM, and taking it
         // out again before the memory goes.
         let rc = unsafe { hv_vm_map(host.addr as *mut _, ipa, SIZE as usize, *flags) };
         let mut still_mapped = false;
         if rc == 0 {
-            // SAFETY: as above.
+            // SAFETY: [ffi] as above.
             still_mapped = unsafe { hv_vm_unmap(ipa, SIZE as usize) } != 0;
             out.push_str(&format!("{name}: mapped\n"));
         } else {
@@ -220,11 +221,11 @@ fn with_vm(cases: &[(&str, Make, u64)]) -> Result<String, String> {
             // Memory the VM might still map is never freed.
             out.push_str(&format!("{name}: could not be unmapped (memory kept)\n"));
         } else if host.owned {
-            // SAFETY: freeing our own memory, no longer in the VM.
+            // SAFETY: [ffi] freeing our own memory, no longer in the VM.
             unsafe { mach_vm_deallocate(task(), host.addr, SIZE) };
         }
     }
-    // SAFETY: destroying the VM made above; it has no vCPU.
+    // SAFETY: [ffi] destroying the VM made above; it has no vCPU.
     let rc = unsafe { hv_vm_destroy() };
     check(rc, "hv_vm_destroy")?;
     Ok(out.trim_end().to_string())

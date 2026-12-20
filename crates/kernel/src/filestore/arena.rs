@@ -73,13 +73,13 @@ impl Arena {
         let name = name(id);
         let last = || crate::host::errno_to_linux(crate::host::last_errno());
         let flags = libc::O_RDWR | if make { libc::O_CREAT } else { 0 };
-        // SAFETY: a NUL-terminated name. (No `O_CLOEXEC`: macOS 26 refuses
-        // it; the descriptor is closed below.)
+        // SAFETY: [ffi] a NUL-terminated name. (No `O_CLOEXEC`: macOS 26
+        // refuses it; the descriptor is closed below.)
         let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
         if fd < 0 {
             return Err(last());
         }
-        // SAFETY: the descriptor just opened, owned from here on.
+        // SAFETY: [ffi] the descriptor just opened, owned from here on.
         let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
         let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
         // Its size is set once: refused if it was made already, or while
@@ -121,12 +121,12 @@ impl Arena {
     /// Arena `id` goes: its name at once, its memory once no process maps
     /// it.
     pub fn remove(id: u64) {
-        // SAFETY: a NUL-terminated name of fwe's own object.
+        // SAFETY: [ffi] a NUL-terminated name of fwe's own object.
         unsafe { libc::shm_unlink(name(id).as_ptr()) };
     }
 
     fn header(&self) -> &Header {
-        // SAFETY: the mapping starts with the header, all atomics.
+        // SAFETY: [shared] the mapping starts with the header, all atomics.
         unsafe { &*(self.base as *const Header) }
     }
 
@@ -134,7 +134,7 @@ impl Arena {
     /// it: the mapping lives while `self` does, which callers keep for the
     /// lock's life.
     fn static_word(&self, w: &AtomicU32) -> &'static AtomicU32 {
-        // SAFETY: the mapping outlives every lock taken through `self`
+        // SAFETY: [shared] the mapping outlives every lock taken through `self`
         // (held only within a `Mem` borrowing `self`).
         unsafe { &*(w as *const AtomicU32) }
     }
@@ -212,15 +212,15 @@ impl Mem<'_> {
     /// `len` bytes at `off`.
     pub fn bytes(&self, off: u64, len: usize) -> &[u8] {
         assert!(off >= START && off as usize + len <= SIZE, "arena bytes {off:#x}+{len}");
-        // SAFETY: inside the mapping, read under the arena's lock.
+        // SAFETY: [shared] inside the mapping, read under the arena's lock.
         unsafe { std::slice::from_raw_parts((self.arena.base + off as usize) as *const u8, len) }
     }
 
     /// `len` bytes at `off`, to write.
     pub fn bytes_mut(&mut self, off: u64, len: usize) -> &mut [u8] {
         assert!(off >= START && off as usize + len <= SIZE, "arena bytes {off:#x}+{len}");
-        // SAFETY: inside the mapping, written under the arena's lock by
-        // this process alone; `&mut self` keeps other borrows out.
+        // SAFETY: [shared] inside the mapping, written under the arena's lock
+        // by this process alone; `&mut self` keeps other borrows out.
         unsafe { std::slice::from_raw_parts_mut((self.arena.base + off as usize) as *mut u8, len) }
     }
 
@@ -268,7 +268,7 @@ impl Mem<'_> {
             list.store(off, SeqCst);
         } else {
             // Its memory goes back to the host until taken again.
-            // SAFETY: whole pages of the mapping no one uses now.
+            // SAFETY: [shared] whole pages of the mapping no one uses now.
             unsafe {
                 super::data::give_back(
                     (self.arena.base + off as usize) as *mut libc::c_void,

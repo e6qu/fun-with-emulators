@@ -559,7 +559,7 @@ impl<P: Platform> Kernel<P> {
         // The guest's umask is fwe's to apply: the host's would take more
         // bits off what the guest asked for.
         #[cfg(not(test))]
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         unsafe {
             libc::umask(0)
         };
@@ -975,8 +975,8 @@ impl<P: Platform> Kernel<P> {
         }
         let name = r.name_c()?;
         // Not waiting for a writer, in case it is a FIFO (refused below).
-        // SAFETY: a NUL-terminated name in a live directory; the result is
-        // checked and owned.
+        // SAFETY: [ffi] a NUL-terminated name in a live directory; the result
+        // is checked and owned.
         let fd = unsafe {
             libc::openat(
                 r.dir.as_raw_fd(),
@@ -987,7 +987,7 @@ impl<P: Platform> Kernel<P> {
         if fd < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
-        // SAFETY: a fresh descriptor this owns.
+        // SAFETY: [ffi] a fresh descriptor this owns.
         let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
         let st = fs::guest_stat(fd.as_raw_fd()).ok_or(errno::EACCES)?;
         self.exec_checks(
@@ -998,7 +998,7 @@ impl<P: Platform> Kernel<P> {
         )?;
         // Kept for the loader: out of the guest's descriptors.
         let fd = fdtable::reserve(std::os::fd::IntoRawFd::into_raw_fd(fd))?;
-        // SAFETY: the descriptor just moved, this one's.
+        // SAFETY: [ffi] the descriptor just moved, this one's.
         Ok(Some(fs::ProgramFile::Host(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })))
     }
 
@@ -1633,11 +1633,11 @@ fn file_caps(dir: i32, name: &std::ffi::CStr) -> Option<caps::FileCaps> {
     // By its path, not a descriptor ([`crate::reclocks`]).
     let n = host::at_path(dir, name, |path| {
         let attr = c"security.capability".as_ptr();
-        // SAFETY: a NUL-terminated path and attribute name, a buffer of its
-        // length.
+        // SAFETY: [ffi] a NUL-terminated path and attribute name, a buffer of
+        // its length.
         #[cfg(target_os = "macos")]
         let n = unsafe { libc::getxattr(path.as_ptr(), attr, buf.as_mut_ptr().cast(), 24, 0, 0) };
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         #[cfg(not(target_os = "macos"))]
         let n = unsafe { libc::getxattr(path.as_ptr(), attr, buf.as_mut_ptr().cast(), 24) };
         n
@@ -1782,12 +1782,12 @@ pub fn forbid_fork() {
 )]
 pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     if NO_FORK.load(std::sync::atomic::Ordering::SeqCst) {
-        // SAFETY: setting this thread's errno.
+        // SAFETY: [ffi] setting this thread's errno.
         #[cfg(target_os = "macos")]
         unsafe {
             *libc::__error() = libc::ENOSYS
         };
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         #[cfg(not(target_os = "macos"))]
         unsafe {
             *libc::__errno_location() = libc::ENOSYS
@@ -1899,7 +1899,7 @@ pub unsafe fn blocking_syscall(nr: u64, a: [u64; 6]) -> Option<i64> {
         Ok(a) => a,
         Err(e) => return Some(fwe_abi::err(e)),
     };
-    // SAFETY: the caller's, the pointers translated as the host takes
+    // SAFETY: [guest] the caller's, the pointers translated as the host takes
     // them.
     let r = unsafe { blocking_syscall_of(nr, a) };
     uaccess::args_done();
@@ -1922,7 +1922,7 @@ unsafe fn blocking_syscall_of(nr: u64, a: [u64; 6]) -> Option<i64> {
     // What other processes can look at, current before this one waits.
     maps::flush_before(nr);
     let noted = atime::before(nr, &a);
-    // SAFETY: the caller's guarantee, passed on.
+    // SAFETY: [guest] the caller's guarantee, passed on.
     let r = unsafe { blocking_call(nr, a) }?;
     atime::after(noted, r);
     after_write(nr, &a, r);
@@ -2162,7 +2162,7 @@ fn copy_between(
                 }
             }
         } else {
-            // SAFETY: `buf` holds at least `want` bytes.
+            // SAFETY: [ffi] `buf` holds at least `want` bytes.
             let n = unsafe {
                 match ipos {
                     Some(p) => libc::pread(input, buf.as_mut_ptr().cast(), want, p),
@@ -2211,7 +2211,7 @@ fn copy_between(
                     }
                 }
             }
-            // SAFETY: the first `n` bytes of `buf` are initialized.
+            // SAFETY: [ffi] the first `n` bytes of `buf` are initialized.
             let w = unsafe {
                 match opos {
                     Some(p) => libc::pwrite(
@@ -2329,7 +2329,7 @@ fn vectored_at(
     } else if write && opened_to_append && offset == -1 {
         // At the file's position, which the host's `O_APPEND` would pass
         // over: written there, and the position moved past it.
-        // SAFETY: plain host calls; the iovecs are checked host buffers.
+        // SAFETY: [ffi] plain host calls; the iovecs are checked host buffers.
         unsafe {
             let at = libc::lseek(fd, 0, libc::SEEK_CUR);
             let r = if at < 0 { -1 } else { libc::pwritev(fd, iov.as_ptr(), n, at) };
@@ -2339,12 +2339,12 @@ fn vectored_at(
             r
         }
     } else if offset == -1 {
-        // SAFETY: the iovecs are checked host buffers.
+        // SAFETY: [ffi] the iovecs are checked host buffers.
         unsafe {
             if write { libc::writev(fd, iov.as_ptr(), n) } else { libc::readv(fd, iov.as_ptr(), n) }
         }
     } else {
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         unsafe {
             if write {
                 libc::pwritev(fd, iov.as_ptr(), n, offset as libc::off_t)
@@ -2371,7 +2371,7 @@ pub(crate) unsafe fn host_iovecs<'a>(at: *const libc::iovec, n: usize) -> &'a [l
     if n == 0 || at.is_null() {
         return &[];
     }
-    // SAFETY: the caller's guarantee.
+    // SAFETY: [ptr] the caller's guarantee.
     unsafe { std::slice::from_raw_parts(at, n) }
 }
 
@@ -2380,7 +2380,7 @@ pub(crate) fn iovecs_bytes(iov: &[libc::iovec]) -> Vec<u8> {
     let mut out = Vec::new();
     // (An empty one's base can be anything, null among them.)
     for v in iov.iter().filter(|v| v.iov_len > 0) {
-        // SAFETY: the iovecs are checked host buffers of their lengths.
+        // SAFETY: [ptr] the iovecs are checked host buffers of their lengths.
         out.extend_from_slice(unsafe {
             std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len)
         });
@@ -2401,7 +2401,7 @@ pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iov
             continue;
         }
         let len = (v.iov_len - skip).min(left);
-        // SAFETY: `skip` is within the buffer.
+        // SAFETY: [ptr] `skip` is within the buffer.
         let base = unsafe { v.iov_base.cast::<u8>().add(skip) };
         out.push(libc::iovec { iov_base: base.cast(), iov_len: len });
         left -= len;
@@ -2436,7 +2436,7 @@ fn open_for(fl: i32, write: bool) -> bool {
 /// gives), whatever `offset` says. With an offset, the file's position is
 /// left as it was, as `pwrite` leaves it.
 fn append_vectored(fd: i32, iov: &[libc::iovec], offset: i64) -> isize {
-    // SAFETY: plain host calls on the guest's descriptor; the iovecs are
+    // SAFETY: [ffi] plain host calls on the guest's descriptor; the iovecs are
     // checked host buffers.
     unsafe {
         let fl = libc::fcntl(fd, libc::F_GETFL);
@@ -2573,29 +2573,33 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         return None;
     }
     Some(match nr {
-        // SAFETY: caller guarantees the futex word and timeout are valid.
+        // SAFETY: [guest] caller guarantees the futex word and timeout are
+        // valid.
         n::FUTEX => unsafe { futex::op_full(a[0], a[1], a[2] as u32, a[3], a[4], a[5] as u32) },
-        // SAFETY: the guest pointers are checked as they are read.
+        // SAFETY: [guest] the guest pointers are checked as they are read.
         n::FUTEX_WAITV => unsafe { futex::waitv(a[0], a[1], a[2], a[3], a[4]) },
-        // SAFETY: as for `futex`.
+        // SAFETY: [guest] as for `futex`.
         n::FUTEX_WAKE => unsafe { futex::wake2(a[0], a[1], a[2], a[3]) },
-        // SAFETY: as for `futex`.
+        // SAFETY: [guest] as for `futex`.
         n::FUTEX_WAIT => unsafe { futex::wait2(a[0], a[1], a[2], a[3], a[4], a[5]) },
-        // SAFETY: the guest pointers are checked as they are read.
+        // SAFETY: [guest] the guest pointers are checked as they are read.
         n::FUTEX_REQUEUE => unsafe { futex::requeue2(a[0], a[1], a[2], a[3]) },
         // On macOS `nanosleep` reads and writes its arguments in the C
         // library, unchecked, so it goes through `clock_nanosleep`'s copies.
-        // SAFETY: the arguments are checked guest pointers.
+        // SAFETY: [guest] the arguments are checked guest pointers.
         n::NANOSLEEP => unsafe {
             syscalls::clock_nanosleep(fwe_abi::clock::CLOCK_MONOTONIC, 0, a[0], a[1])
         },
-        // SAFETY: caller guarantees the request/remain pointers are valid.
+        // SAFETY: [guest] caller guarantees the request/remain pointers are
+        // valid.
         n::CLOCK_NANOSLEEP => unsafe { syscalls::clock_nanosleep(a[0], a[1], a[2], a[3]) },
-        // SAFETY: caller guarantees the events and sigmask pointers are valid.
+        // SAFETY: [guest] caller guarantees the events and sigmask pointers are
+        // valid.
         n::EPOLL_PWAIT => unsafe {
             signal::with_call_mask(a[4], || epoll::pwait(a[0], a[1], a[2], a[3], 0, 0))
         },
-        // SAFETY: as for `epoll_pwait`; the timeout is a checked pointer.
+        // SAFETY: [guest] as for `epoll_pwait`; the timeout is a checked
+        // pointer.
         n::EPOLL_PWAIT2 => unsafe {
             signal::with_call_mask(a[4], || epoll::pwait2(a[0], a[1], a[2], a[3]))
         },
@@ -2606,18 +2610,18 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             let (fd, buf, len) = (a[0] as i32, a[1], a[2]);
             // A pty's master.
             let host_read = || {
-                // SAFETY: the host validates the guest buffer.
+                // SAFETY: [guest] the host validates the guest buffer.
                 let r = unsafe { libc::read(fd, buf as *mut _, len as usize) };
                 host::ret(r as i64)
             };
             if let Some(r) = pty::read(fd, host_read) {
                 return Some(r);
             }
-            // SAFETY: caller guarantees the buffer spans the length.
+            // SAFETY: [guest] caller guarantees the buffer spans the length.
             if let Some(r) = unsafe { specialfd::try_read(fd, buf, len) } {
                 return Some(r);
             }
-            // SAFETY: caller guarantees the buffer spans the length.
+            // SAFETY: [guest] caller guarantees the buffer spans the length.
             if let Some(r) = unsafe { signalfd::try_read(fd, buf, len) } {
                 return Some(r);
             }
@@ -2646,12 +2650,12 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 Ok(c) => c.map_or(len, |c| len.min(c as u64)),
                 Err(e) => return Some(e),
             };
-            // SAFETY: the host validates the guest buffer.
+            // SAFETY: [guest] the host validates the guest buffer.
             host::ret(unsafe { libc::read(fd, buf as *mut _, len as usize) } as i64)
         }
         n::WRITE => {
             let (fd, buf, len) = (a[0] as i32, a[1], a[2]);
-            // SAFETY: caller guarantees the buffer spans the length.
+            // SAFETY: [guest] caller guarantees the buffer spans the length.
             if let Some(r) = unsafe { specialfd::try_write(fd, buf, len) } {
                 return Some(r);
             }
@@ -2662,8 +2666,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             // sound server, followed ([`x11`], [`pulse`]).
             let iov = [libc::iovec { iov_base: buf as *mut _, iov_len: len as usize }];
             let send = |p: &[libc::iovec]| {
-                // SAFETY: a part of the guest's buffer, or fwe's copy of it;
-                // the host checks it.
+                // SAFETY: [guest] a part of the guest's buffer, or fwe's copy
+                // of it; the host checks it.
                 host::ret(unsafe { libc::writev(fd, p.as_ptr(), p.len() as i32) } as i64)
             };
             if let Some(r) = pulse::write(fd, &iov, send).or_else(|| x11::write(fd, &iov, send)) {
@@ -2695,7 +2699,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             // A socket holding bytes back for `MSG_MORE`: they go first.
             if net::corked(fd) {
                 return Some(netns::as_socket(fd, || {
-                    // SAFETY: the guest buffer spans the length.
+                    // SAFETY: [guest] the guest buffer spans the length.
                     unsafe { net::sendto(fd as u64, buf, len, 0, 0, 0) }
                 }));
             }
@@ -2716,8 +2720,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             };
             // A pipe holding less than the host's: as much as it has room for.
             let write = |at: u64, n: u64| {
-                // SAFETY: the host validates the guest buffer; `at + n` is
-                // within its length.
+                // SAFETY: [guest] the host validates the guest buffer; `at + n`
+                // is within its length.
                 host::ret(unsafe { libc::write(fd, (buf + at) as *const _, n as usize) } as i64)
             };
             if let Some(r) = fdstate::capped_write(fd, len, write) {
@@ -2727,7 +2731,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             if let Some(r) = pipelock::whole_write(fd, len, write) {
                 return Some(r);
             }
-            // SAFETY: the host validates the guest buffer.
+            // SAFETY: [guest] the host validates the guest buffer.
             let r = host::ret(unsafe { libc::write(fd, buf as *const _, len as usize) } as i64);
             // A part the filter let in reports the whole as sent.
             if r == len as i64 && len < sent { sent as i64 } else { r }
@@ -2739,7 +2743,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             Ok(iov) => {
                 let fd = a[0] as i32;
                 let host_read = || {
-                    // SAFETY: the iovecs are translated host buffers; the
+                    // SAFETY: [ffi] the iovecs are translated host buffers; the
                     // host checks them.
                     let r = unsafe { libc::readv(fd, iov.as_ptr(), iov.len() as i32) };
                     host::ret(r as i64)
@@ -2754,8 +2758,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     Ok(None) => iov,
                     Err(e) => return Some(e),
                 };
-                // SAFETY: the iovecs are translated host buffers; the host
-                // checks them.
+                // SAFETY: [ffi] the iovecs are translated host buffers; the
+                // host checks them.
                 let r = unsafe { libc::readv(a[0] as i32, iov.as_ptr(), iov.len() as i32) };
                 host::ret(r as i64)
             }
@@ -2769,8 +2773,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 // An X connection's requests, and the first packet to the
                 // Mac's sound server, followed ([`x11`], [`pulse`]).
                 let send = |p: &[libc::iovec]| {
-                    // SAFETY: a part of the same buffers, or fwe's copy of
-                    // them; the host checks them.
+                    // SAFETY: [ffi] a part of the same buffers, or fwe's copy
+                    // of them; the host checks them.
                     host::ret(
                         unsafe { libc::writev(a[0] as i32, p.as_ptr(), p.len() as i32) } as i64
                     )
@@ -2795,7 +2799,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 let special = specialwrite::Source::Host(&iov);
                 let capped = |at: u64, n: u64| {
                     let part = iovecs_part(&iov, at, n);
-                    // SAFETY: as for readv: a part of the same buffers.
+                    // SAFETY: [ffi] as for readv: a part of the same buffers.
                     host::ret(
                         unsafe { libc::writev(a[0] as i32, part.as_ptr(), part.len() as i32) }
                             as i64,
@@ -2805,7 +2809,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     .or_else(|| fdstate::capped_write(a[0] as i32, total, capped))
                 {
                     Some(r) => r,
-                    // SAFETY: as for readv.
+                    // SAFETY: [ffi] as for readv.
                     None => host::ret(unsafe {
                         libc::writev(a[0] as i32, iov.as_ptr(), iov.len() as i32)
                     } as i64),
@@ -2815,7 +2819,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             }
             Err(e) => fwe_abi::err(e),
         },
-        // SAFETY: the host validates the guest buffer.
+        // SAFETY: [guest] the host validates the guest buffer.
         n::PREAD64 => host::ret(unsafe {
             libc::pread(a[0] as i32, a[1] as *mut _, a[2] as usize, a[3] as libc::off_t)
         } as i64),
@@ -2830,8 +2834,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     if append && is_regular(fd) {
                         // Linux appends whatever the offset, leaving the
                         // file's own offset where it was.
-                        // SAFETY: plain host calls; the host validates the
-                        // guest buffer.
+                        // SAFETY: [guest] plain host calls; the host validates
+                        // the guest buffer.
                         unsafe {
                             let at = libc::lseek(fd, 0, libc::SEEK_CUR);
                             let r = libc::write(fd, a[1] as *const _, a[2] as usize);
@@ -2841,7 +2845,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                             host::ret(r as i64)
                         }
                     } else {
-                        // SAFETY: the host validates the guest buffer.
+                        // SAFETY: [guest] the host validates the guest buffer.
                         host::ret(unsafe {
                             libc::pwrite(fd, a[1] as *const _, a[2] as usize, a[3] as libc::off_t)
                         } as i64)
@@ -2869,7 +2873,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         n::IO_GETEVENTS => aio::getevents(a[0], a[1] as i64, a[2] as i64, a[3], a[4]),
         n::IO_PGETEVENTS => aio::pgetevents(a),
         n::IO_CANCEL => aio::cancel(a[0], a[1], a[2]),
-        // SAFETY: caller guarantees the pollfd array and timeout pointers.
+        // SAFETY: [guest] caller guarantees the pollfd array and timeout
+        // pointers.
         n::PPOLL => unsafe { signal::with_call_mask(a[3], || syscalls::ppoll(a[0], a[1], a[2])) },
         // The sixth argument points to `{ const sigset_t *ss; size_t len }`.
         n::PSELECT6 => {
@@ -2881,12 +2886,13 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     Err(e) => return Some(fwe_abi::err(e)),
                 }
             };
-            // SAFETY: caller guarantees the set, timeout and mask pointers.
+            // SAFETY: [guest] caller guarantees the set, timeout and mask
+            // pointers.
             unsafe {
                 signal::with_call_mask(mask, || syscalls::pselect6(a[0], [a[1], a[2], a[3]], a[4]))
             }
         }
-        // SAFETY: caller guarantees the signal set pointer.
+        // SAFETY: [guest] caller guarantees the signal set pointer.
         n::RT_SIGSUSPEND => unsafe { signal::sigsuspend(a[0], a[1]) },
         n::FLOCK => syscalls::flock(a[0], a[1]),
         n::FCNTL if a[1] == fwe_abi::fcntl::F_SETLKW || a[1] == fwe_abi::fcntl::F_OFD_SETLKW => {
@@ -2899,13 +2905,14 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         n::CONNECT => netns::as_socket(a[0] as i32, || {
             match landlock::active().then(|| landlockops::check_connect(a[0] as i32, a[1], a[2])) {
                 Some(Err(e)) => fwe_abi::err(e),
-                // SAFETY: the backend's guarantee for the guest pointers.
+                // SAFETY: [guest] the backend's guarantee for the guest
+                // pointers.
                 _ => unsafe { net::connect(a[0], a[1], a[2]) },
             }
         }),
         n::ACCEPT | n::ACCEPT4 => {
             let flags = if nr == n::ACCEPT4 { a[3] } else { 0 };
-            // SAFETY: caller guarantees the out pointers.
+            // SAFETY: [guest] caller guarantees the out pointers.
             let r =
                 netns::as_socket(a[0] as i32, || unsafe { net::accept4(a[0], a[1], a[2], flags) });
             let made = fdtable::made(nr, &a, r);
@@ -2931,27 +2938,27 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 && k < a[2] =>
         {
             // The messages before the first refused one are sent.
-            // SAFETY: caller guarantees the message vector.
+            // SAFETY: [guest] caller guarantees the message vector.
             unsafe { net::sendmmsg(a[0], a[1], k, a[3]) }
         }
-        // SAFETY: caller guarantees the buffer and sockaddr.
+        // SAFETY: [guest] caller guarantees the buffer and sockaddr.
         n::SENDTO => netns::as_socket(a[0] as i32, || unsafe {
             net::sendto(a[0], a[1], a[2], a[3], a[4], a[5])
         }),
-        // SAFETY: caller guarantees the buffer and out pointers.
+        // SAFETY: [guest] caller guarantees the buffer and out pointers.
         n::RECVFROM => netns::as_socket(a[0] as i32, || unsafe {
             net::recvfrom(a[0], a[1], a[2], a[3], a[4], a[5])
         }),
-        // SAFETY: caller guarantees the msghdr.
+        // SAFETY: [guest] caller guarantees the msghdr.
         n::SENDMSG => netns::as_socket(a[0] as i32, || unsafe { net::sendmsg(a[0], a[1], a[2]) }),
-        // SAFETY: caller guarantees the msghdr.
+        // SAFETY: [guest] caller guarantees the msghdr.
         n::RECVMSG => netns::as_socket(a[0] as i32, || unsafe { net::recvmsg(a[0], a[1], a[2]) }),
         n::SENDMMSG => netns::as_socket(a[0] as i32, || {
-            // SAFETY: caller guarantees the message vector.
+            // SAFETY: [guest] caller guarantees the message vector.
             unsafe { net::sendmmsg(a[0], a[1], a[2], a[3]) }
         }),
         n::RECVMMSG => netns::as_socket(a[0] as i32, || {
-            // SAFETY: caller guarantees the message vector and timeout.
+            // SAFETY: [guest] caller guarantees the message vector and timeout.
             unsafe { net::recvmmsg(a[0], a[1], a[2], a[3], a[4]) }
         }),
         _ => return None,
@@ -3057,17 +3064,17 @@ mod write_tests {
         let dir = std::env::temp_dir().join(format!("fwe-pwritev-{}", std::process::id()));
         std::fs::write(&dir, b"abc").unwrap();
         let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-        // SAFETY: plain host calls on a file of the test's own.
+        // SAFETY: [ffi] plain host calls on a file of the test's own.
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_APPEND) };
         assert!(fd >= 0);
         let data = *b"XY";
         let iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: 2 };
-        // SAFETY: the iovec and its buffer live across the call.
+        // SAFETY: [guest] the iovec and its buffer live across the call.
         let r = unsafe {
             super::blocking_call(n::PWRITEV, [fd as u64, &iov as *const _ as u64, 1, 0, 0, 0])
         };
         assert_eq!(r, Some(2));
-        // SAFETY: plain host calls.
+        // SAFETY: [ffi] plain host calls.
         unsafe {
             assert_eq!(libc::lseek(fd, 0, libc::SEEK_CUR), 0);
             libc::close(fd);
@@ -3094,7 +3101,7 @@ mod iovec_tests {
         ];
         assert_eq!(iovecs_bytes(&iov), b"abcdef");
         assert_eq!(iovecs_bytes(&iovecs_part(&iov, 2, 3)), b"cde");
-        // SAFETY: no iovecs are read for a count of 0.
+        // SAFETY: [guest] no iovecs are read for a count of 0.
         assert!(unsafe { host_iovecs(std::ptr::null(), 0) }.is_empty());
     }
 }

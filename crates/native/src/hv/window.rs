@@ -127,7 +127,7 @@ pub fn hold(size: u64) -> Result<(), String> {
         fn mach_vm_allocate(task: Port, addr: *mut u64, size: u64, flags: i32) -> i32;
     }
     let mut at = LO;
-    // SAFETY: a fixed allocation in our own task that fails rather than
+    // SAFETY: [ffi] a fixed allocation in our own task that fails rather than
     // replace anything (no VM_FLAGS_OVERWRITE); replaced by `take_held`.
     let kr = unsafe { mach_vm_allocate(crate::mach::task(), &mut at, size, 0) };
     if kr != crate::mach::KERN_SUCCESS {
@@ -151,7 +151,7 @@ pub fn take_held(size: u64, shared: Option<Port>) -> Result<(), String> {
 fn new_object(size: u64) -> Result<Port, String> {
     use crate::mach::{MAP_MEM_NAMED_CREATE, VM_PROT_DEFAULT, mach_make_memory_entry_64, task};
     let (mut len, mut entry) = (size, 0);
-    // SAFETY: a new memory object of `size` bytes, its send right ours.
+    // SAFETY: [ffi] a new memory object of `size` bytes, its send right ours.
     let kr = unsafe {
         mach_make_memory_entry_64(
             task(),
@@ -176,7 +176,7 @@ fn map_object(entry: Port, size: u64, over: bool) -> Result<(), String> {
         mach_vm_map, task,
     };
     let mut at = LO;
-    // SAFETY: a fixed mapping in our own task, replacing only the
+    // SAFETY: [ffi] a fixed mapping in our own task, replacing only the
     // placeholder `hold` made (`over`), never inherited (a VM process never
     // forks on the host).
     let kr = unsafe {
@@ -195,7 +195,7 @@ fn map_object(entry: Port, size: u64, over: bool) -> Result<(), String> {
         )
     };
     if kr != crate::mach::KERN_SUCCESS {
-        // SAFETY: the send right this call was given, used no more.
+        // SAFETY: [ffi] the send right this call was given, used no more.
         unsafe { mach_port_deallocate(task(), entry) };
         return Err(format!("reserving guest memory at {LO:#x}+{size:#x} failed ({kr:#x})"));
     }
@@ -249,9 +249,9 @@ fn take(map: &mut BTreeMap<u64, u64>, start: u64, end: u64) -> Vec<(u64, u64)> {
 fn claim(st: &mut State, start: u64, end: u64) {
     log(Op::Claim(start, end));
     for (a, b) in take(&mut st.dirty, start, end) {
-        // SAFETY: slab memory, now in use by the caller, which no one else
-        // reaches (it was free; any translation of it was flushed before it
-        // was given back).
+        // SAFETY: [guest] slab memory, now in use by the caller, which no one
+        // else reaches (it was free; any translation of it was flushed before
+        // it was given back).
         unsafe { zero(a, b) };
     }
     add(&mut st.used, start, end);
@@ -276,7 +276,7 @@ pub fn page_dispositions(addr: u64, out: &mut [i32]) {
         ) -> i32;
     }
     let mut n = out.len() as u64;
-    // SAFETY: the task port the runtime set up at startup; room for `n`
+    // SAFETY: [ffi] the task port the runtime set up at startup; room for `n`
     // dispositions, one per host page of the range.
     let ok = unsafe {
         mach_vm_page_range_query(
@@ -320,7 +320,8 @@ pub unsafe fn zero(start: u64, end: u64) {
                 continue;
             }
             let (a, b) = (page.max(start), (page + host).min(end));
-            // SAFETY: the caller's memory, as the function's contract says.
+            // SAFETY: [guest] the caller's memory, as the function's contract
+            // says.
             unsafe { std::ptr::write_bytes(a as *mut u8, 0, (b - a) as usize) };
             // It might have held code.
             super::mem::invalidate_icache(a, b - a);

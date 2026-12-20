@@ -34,8 +34,8 @@ fn not_in_a_handler() {
     #[cfg(debug_assertions)]
     if fwe_kernel::host::allocation_forbidden() {
         const WHY: &[u8] = b"fwe: an allocation in a signal handler that interrupted fwe\n";
-        // SAFETY: a write of a static message, then the end of the process
-        // by `SIGABRT` at its default action (fwe's handler for it is
+        // SAFETY: [ffi] a write of a static message, then the end of the
+        // process by `SIGABRT` at its default action (fwe's handler for it is
         // where the allocation might be).
         unsafe {
             libc::write(2, WHY.as_ptr().cast(), WHY.len());
@@ -52,8 +52,8 @@ fn mapped(l: Layout) -> bool {
     l.size() >= MAPPED_FROM && l.align() <= PAGE
 }
 
-// SAFETY: blocks are from `System` or from a mapping of their own, made and
-// let go by the same test of their layout; a mapping is page-aligned and
+// SAFETY: [ptr] blocks are from `System` or from a mapping of their own, made
+// and let go by the same test of their layout; a mapping is page-aligned and
 // zero-filled, as `alloc_zeroed` needs.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
@@ -62,7 +62,7 @@ unsafe impl GlobalAlloc for Allocator {
             return p;
         }
         if !mapped(l) {
-            // SAFETY: the caller's layout, as `GlobalAlloc` asks.
+            // SAFETY: [ffi] the caller's layout, as `GlobalAlloc` asks.
             return unsafe { System.alloc(l) };
         }
         // A mapping of its own, kept as the block until `dealloc` (which
@@ -74,42 +74,43 @@ unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         not_in_a_handler();
         if let Some(p) = forkheap::alloc(l.size(), l.align()) {
-            // SAFETY: a block of at least the layout's size, the caller's
+            // SAFETY: [ptr] a block of at least the layout's size, the caller's
             // now; one let go before holds what it held.
             unsafe { p.write_bytes(0, l.size()) };
             return p;
         }
         if !mapped(l) {
-            // SAFETY: the caller's layout.
+            // SAFETY: [ptr] the caller's layout.
             return unsafe { System.alloc_zeroed(l) };
         }
-        // SAFETY: as `alloc`; a new mapping reads as zero.
+        // SAFETY: [ffi] as `alloc`; a new mapping reads as zero.
         unsafe { self.alloc(l) }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         not_in_a_handler();
         if forkheap::owns(p) {
-            // SAFETY: a block the fork's heap gave for this layout.
+            // SAFETY: [ptr] a block the fork's heap gave for this layout.
             return unsafe { forkheap::dealloc(p, l.size(), l.align()) };
         }
         if !mapped(l) {
-            // SAFETY: a block `System` made for this layout.
+            // SAFETY: [ptr] a block `System` made for this layout.
             return unsafe { System.dealloc(p, l) };
         }
-        // SAFETY: the block's own mapping, of its size, which `alloc` kept.
+        // SAFETY: [ptr] the block's own mapping, of its size, which `alloc`
+        // kept.
         drop(unsafe { fwe_kernel::hostmap::HostMap::reclaim(p as usize, l.size()) });
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
         not_in_a_handler();
-        // SAFETY: the caller's layout and size, as `GlobalAlloc` asks.
+        // SAFETY: [ptr] the caller's layout and size, as `GlobalAlloc` asks.
         let new = unsafe { Layout::from_size_align_unchecked(size, l.align()) };
         if forkheap::owns(p) && forkheap::holds(l.size(), l.align(), size) {
             return p;
         }
         if !forkheap::owns(p) && !mapped(l) && !mapped(new) {
-            // SAFETY: a block `System` made for `l`.
+            // SAFETY: [ptr] a block `System` made for `l`.
             return unsafe { System.realloc(p, l, size) };
         }
         // A mapping of its own grown where it is, if the pages after it are
@@ -117,7 +118,7 @@ unsafe impl GlobalAlloc for Allocator {
         // would otherwise zero a new mapping's pages and copy every byte.
         #[cfg(target_os = "macos")]
         if !forkheap::owns(p) && mapped(l) && size > l.size() {
-            // SAFETY: the block's own mapping, of its size, which `alloc`
+            // SAFETY: [ptr] the block's own mapping, of its size, which `alloc`
             // kept; kept again, grown or not.
             let mut m = unsafe { fwe_kernel::hostmap::HostMap::reclaim(p as usize, l.size()) };
             let grown = m.grow_in_place(size);
@@ -126,8 +127,8 @@ unsafe impl GlobalAlloc for Allocator {
                 return p;
             }
         }
-        // SAFETY: a new block of the new layout, the old one's bytes copied
-        // into it, and the old one let go.
+        // SAFETY: [ffi] a new block of the new layout, the old one's bytes
+        // copied into it, and the old one let go.
         unsafe {
             let q = self.alloc(new);
             if !q.is_null() {

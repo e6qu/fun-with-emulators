@@ -254,7 +254,7 @@ pub(crate) enum Restoring {
 /// stand-in for a kqueue the host did not pass on.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn fresh_kqueue_at(fd: i32, cloexec: bool) -> bool {
-    // SAFETY: plain host calls on descriptors this process owns.
+    // SAFETY: [ffi] plain host calls on descriptors this process owns.
     unsafe {
         // The kqueue's number is free in a child; anything open there is
         // not ours to replace (a stale record), so leave it.

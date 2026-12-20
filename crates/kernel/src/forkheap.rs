@@ -94,7 +94,7 @@ fn take(c: usize) -> Option<*mut u8> {
     let list = &FREE[c];
     let mut head = list.load(Acquire);
     while !head.is_null() {
-        // SAFETY: a block on the list, let go, its first word the next.
+        // SAFETY: [ptr] a block on the list, let go, its first word the next.
         let next = unsafe { *(head as *const *mut u8) };
         match list.compare_exchange_weak(head, next, AcqRel, Acquire) {
             Ok(_) => return Some(head),
@@ -129,7 +129,7 @@ pub unsafe fn dealloc(p: *mut u8, size: usize, align: usize) {
     let list = &FREE[c];
     let mut head = list.load(Relaxed);
     loop {
-        // SAFETY: the caller's block, of at least a word, now the list's.
+        // SAFETY: [ptr] the caller's block, of at least a word, now the list's.
         unsafe { *(p as *mut *mut u8) = head };
         match list.compare_exchange_weak(head, p, Release, Relaxed) {
             Ok(_) => return,
@@ -162,7 +162,7 @@ mod tests {
         let big = alloc(MAX + 1, 8);
         assert!(big.is_none());
         std::thread::spawn(|| assert!(alloc(64, 8).is_none())).join().unwrap();
-        // SAFETY: blocks taken above for these sizes.
+        // SAFETY: [ptr] blocks taken above for these sizes.
         unsafe { dealloc(a, 40, 8) };
         assert_eq!(alloc(33, 8), Some(a));
         let page = alloc(100, 4096).unwrap();

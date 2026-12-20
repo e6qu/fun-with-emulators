@@ -291,7 +291,8 @@ fn restore_fds(d: &mut crate::snapshot::Dec, exec: bool, n: usize) {
         // watched as its process.
         let watched = Target { host, tid: if host == me { tid } else { 0 }, nonblock };
         let Ok(kq) = watch(watched) else { continue };
-        // SAFETY: the kqueue made above, moved to the descriptor's number.
+        // SAFETY: [ffi] the kqueue made above, moved to the descriptor's
+        // number.
         unsafe {
             if kq != fd {
                 libc::dup2(kq, fd);
@@ -700,7 +701,7 @@ mod imp {
     const ENDED: libc::uintptr_t = 1;
 
     fn change(kq: i32, ev: libc::kevent) -> i32 {
-        // SAFETY: one valid change, no events read.
+        // SAFETY: [ffi] one valid change, no events read.
         unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
     }
 
@@ -775,7 +776,7 @@ mod imp {
                 libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: g.pidfd, events: libc::POLLIN, revents: 0 },
             ];
-            // SAFETY: two valid pollfds.
+            // SAFETY: [ffi] two valid pollfds.
             let n = unsafe { libc::poll(p.as_mut_ptr(), 2, 100) };
             if n > 0 && p[0].revents != 0 {
                 break;

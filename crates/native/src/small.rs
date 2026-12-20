@@ -405,8 +405,8 @@ mod mach {
 fn mirror(at: u64, len: u64) -> Result<(), i32> {
     let mut target = at + MIRROR;
     let (mut cur, mut max) = (0, 0);
-    // SAFETY: the guest's pages, and their second view's place, which is
-    // fwe's (taken from the room as 4 KiB pages were turned on).
+    // SAFETY: [guest] the guest's pages, and their second view's place, which
+    // is fwe's (taken from the room as 4 KiB pages were turned on).
     let r = unsafe {
         let task = mach::mach_task_self_;
         let r = mach::mach_vm_remap(
@@ -442,7 +442,7 @@ fn mirror(at: u64, len: u64) -> Result<(), i32> {
 /// The second view of host pages `[at, at + len)` goes: its place stays
 /// fwe's, inaccessible.
 fn unmirror(at: u64, len: u64) {
-    // SAFETY: the second view's place, fwe's.
+    // SAFETY: [ffi] the second view's place, fwe's.
     unsafe {
         libc::mmap(
             (at + MIRROR) as *mut libc::c_void,
@@ -543,7 +543,8 @@ impl Mem {
         }
         for (at, len) in runs(&gone) {
             unmirror(at, len);
-            // SAFETY: the guest's pages, none of whose parts it has now.
+            // SAFETY: [guest] the guest's pages, none of whose parts it has
+            // now.
             unsafe { fwe_kernel::room::unmap(at, len) };
         }
         self.protect_but(lo, hi, &fresh);
@@ -564,7 +565,7 @@ impl Mem {
                 && made.binary_search(&page).is_err()
             {
                 let prot = self.page_prot(page);
-                // SAFETY: a guest page of fwe's making.
+                // SAFETY: [guest] a guest page of fwe's making.
                 unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, prot) };
             }
             page += HOST;
@@ -586,7 +587,7 @@ impl Mem {
 /// Fresh anonymous memory at host pages `[at, at + len)`, with host
 /// protection `prot`.
 fn map_own(at: u64, len: u64, prot: i32) -> Result<(), i32> {
-    // SAFETY: guest pages fwe took for them.
+    // SAFETY: [guest] guest pages fwe took for them.
     let p = unsafe {
         libc::mmap(
             at as *mut libc::c_void,
@@ -602,7 +603,7 @@ fn map_own(at: u64, len: u64, prot: i32) -> Result<(), i32> {
 
 /// Host page `page` mapped shared from `file` at `offset`.
 fn map_shared(page: u64, file: &OwnedFd, offset: u64) -> Result<(), i32> {
-    // SAFETY: a guest page fwe took for it.
+    // SAFETY: [guest] a guest page fwe took for it.
     let p = unsafe {
         libc::mmap(
             page as *mut libc::c_void,
@@ -623,7 +624,7 @@ fn map_shared(page: u64, file: &OwnedFd, offset: u64) -> Result<(), i32> {
 /// Bytes `[at, at + len)` of guest memory as fwe writes them: its second
 /// view.
 fn view(at: u64, len: u64) -> &'static mut [u8] {
-    // SAFETY: the second view of guest memory fwe made, readable and
+    // SAFETY: [guest] the second view of guest memory fwe made, readable and
     // writable while the guest has the memory (the caller holds `MEM`).
     unsafe { std::slice::from_raw_parts_mut((at + MIRROR) as *mut u8, len as usize) }
 }
@@ -635,7 +636,7 @@ fn fill(at: u64, len: u64, file: &OwnedFd, offset: u64) -> Result<(), i32> {
     let out = view(at, len);
     let mut done = 0usize;
     while done < out.len() {
-        // SAFETY: into the second view's bytes just taken.
+        // SAFETY: [ffi] into the second view's bytes just taken.
         let n = unsafe {
             libc::pread(
                 file.as_raw_fd(),
@@ -664,7 +665,7 @@ fn fill_by_mapping(out: &mut [u8], file: &OwnedFd, offset: u64) -> Result<(), i3
     let base = page_down(offset);
     let skip = (offset - base) as usize;
     let len = (skip + out.len()).next_multiple_of(HOST as usize);
-    // SAFETY: a fresh read-only mapping of the object, anywhere.
+    // SAFETY: [shared] a fresh read-only mapping of the object, anywhere.
     let p = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -684,10 +685,10 @@ fn fill_by_mapping(out: &mut [u8], file: &OwnedFd, offset: u64) -> Result<(), i3
         size = st.st_size as u64;
     }
     let have = (size.saturating_sub(offset) as usize).min(out.len());
-    // SAFETY: the mapping just made, `have` bytes from `skip` within it.
+    // SAFETY: [ptr] the mapping just made, `have` bytes from `skip` within it.
     unsafe { std::ptr::copy_nonoverlapping((p as *const u8).add(skip), out.as_mut_ptr(), have) };
     out[have..].fill(0);
-    // SAFETY: the mapping just made, fwe's own.
+    // SAFETY: [ffi] the mapping just made, fwe's own.
     #[expect(clippy::disallowed_methods, reason = "fwe's own mapping of the object")]
     unsafe {
         libc::munmap(p, len)
@@ -698,7 +699,7 @@ fn fill_by_mapping(out: &mut [u8], file: &OwnedFd, offset: u64) -> Result<(), i3
 /// fwe's own descriptor of guest descriptor `fd` (out of its range).
 fn held_fd(fd: i32) -> Result<Arc<OwnedFd>, i32> {
     let d = fwe_kernel::fdtable::dup_reserved(fd)?;
-    // SAFETY: the descriptor just made, owned here.
+    // SAFETY: [ffi] the descriptor just made, owned here.
     Ok(Arc::new(unsafe { OwnedFd::from_raw_fd(d) }))
 }
 
@@ -1076,7 +1077,8 @@ impl Mem {
         for p in self.vmas.pieces(addr, end) {
             if p.value.shared.is_some() {
                 let (lo, hi) = (page_down(p.start), page_up(p.end));
-                // SAFETY: a guest's shared mapping, whole host pages of it.
+                // SAFETY: [shared] a guest's shared mapping, whole host pages
+                // of it.
                 unsafe {
                     libc::msync((lo + MIRROR) as *mut libc::c_void, (hi - lo) as usize, hflags)
                 };
@@ -1368,8 +1370,8 @@ impl memop::Memory for Guest<'_> {
 
     fn read(&mut self, addr: u64, out: &mut [u8]) {
         let at = addr + MIRROR;
-        // SAFETY: the second view, checked mapped and readable; an aligned
-        // access of a register's size read as one, as the instruction's
+        // SAFETY: [guest] the second view, checked mapped and readable; an
+        // aligned access of a register's size read as one, as the instruction's
         // own is (single-copy atomic).
         unsafe {
             match out.len() {
@@ -1396,7 +1398,7 @@ impl memop::Memory for Guest<'_> {
 
     fn write(&mut self, addr: u64, data: &[u8]) {
         let at = addr + MIRROR;
-        // SAFETY: as for `read`, writable.
+        // SAFETY: [guest] as for `read`, writable.
         unsafe {
             match data.len() {
                 1 => (at as *mut u8).write_volatile(data[0]),
@@ -1428,8 +1430,8 @@ impl memop::Memory for Guest<'_> {
 
     fn cas(&mut self, addr: u64, size: usize, expected: u128, new: u128) -> u128 {
         let at = addr + MIRROR;
-        // SAFETY: the second view, checked mapped and writable, aligned as
-        // the instruction's own access is (it faulted only for its page).
+        // SAFETY: [guest] the second view, checked mapped and writable, aligned
+        // as the instruction's own access is (it faulted only for its page).
         unsafe {
             match size {
                 1 => cas_word::<std::sync::atomic::AtomicU8, u8>(at, expected as u8, new as u8)
@@ -1452,7 +1454,7 @@ fn atomic(addr: u64, size: usize, f: impl Fn(u64) -> u64) -> u64 {
     let at = addr + MIRROR;
     macro_rules! rmw {
         ($a:ty, $t:ty) => {{
-            // SAFETY: the second view, checked mapped and writable.
+            // SAFETY: [guest] the second view, checked mapped and writable.
             let a = unsafe { &*(at as *const $a) };
             let mut old = a.load(Ordering::SeqCst);
             loop {
@@ -1478,7 +1480,7 @@ fn atomic(addr: u64, size: usize, f: impl Fn(u64) -> u64) -> u64 {
 ///
 /// `at` MUST be mapped, writable and aligned for `A`.
 unsafe fn cas_word<A: AtomicWord<T>, T: Copy>(at: u64, expected: T, new: T) -> T {
-    // SAFETY: the caller's.
+    // SAFETY: [guest] the caller's.
     let a = unsafe { &*(at as *const A) };
     a.cas(expected, new)
 }
@@ -1510,7 +1512,7 @@ mod pair {
     #[cfg(target_arch = "aarch64")]
     pub fn compare_exchange(at: u64, expected: u128, new: u128) -> u128 {
         let (mut lo, mut hi) = (expected as u64, (expected >> 64) as u64);
-        // SAFETY: a 16-byte aligned pair of words the caller holds
+        // SAFETY: [asm] a 16-byte aligned pair of words the caller holds
         // writable.
         unsafe {
             std::arch::asm!(
@@ -1570,7 +1572,7 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     // fails ([`memop`]'s monitor holds no load for it).
     let exclusive = store_exclusive(insn);
     if exclusive && fwe_pageprot::exclusive(&m.parts(page)) && m.exclusive.insert(page) {
-        // SAFETY: a guest page of fwe's making.
+        // SAFETY: [guest] a guest page of fwe's making.
         unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, libc::PROT_NONE) };
     }
     if let Some(done) = cache_maintenance(m, insn, regs) {
@@ -1586,7 +1588,7 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     let status = ((insn >> 16) & 0x1f) as usize;
     if exclusive && (status == 31 || regs.x[status] == 0) && m.exclusive.remove(&page) {
         let prot = m.page_prot(page);
-        // SAFETY: a guest page of fwe's making.
+        // SAFETY: [guest] a guest page of fwe's making.
         unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, prot) };
     }
     Completed::Done
@@ -1616,7 +1618,7 @@ fn cache_maintenance(m: &Mem, insn: u32, regs: &mut fwe_kernel::Regs) -> Option<
         return Some(Completed::No);
     }
     let at = addr + MIRROR;
-    // SAFETY: cache maintenance of the second view's line, mapped; it
+    // SAFETY: [asm] cache maintenance of the second view's line, mapped; it
     // changes no memory's contents.
     unsafe {
         if op == 0xd50b_7520 {

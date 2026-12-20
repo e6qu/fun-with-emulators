@@ -54,11 +54,11 @@ impl Reg {
             let want = s.mask & pending != 0;
             if want && !s.ready {
                 let b = [0u8];
-                // SAFETY: the pipe holds at most one readiness byte.
+                // SAFETY: [ffi] the pipe holds at most one readiness byte.
                 unsafe { libc::write(s.wfd, b.as_ptr().cast(), 1) };
             } else if !want && s.ready {
                 let mut b = 0u8;
-                // SAFETY: the readiness byte is there to take.
+                // SAFETY: [ffi] the readiness byte is there to take.
                 unsafe { libc::read(s.rfd, (&mut b as *mut u8).cast(), 1) };
             }
             s.ready = want;
@@ -101,7 +101,7 @@ pub(crate) fn forked_child() {
     reg.queue.clear();
     for (&fd, s) in reg.fds.iter_mut() {
         let mut p = [-1i32; 2];
-        // SAFETY: plain host calls: a new pipe, its read end put in the
+        // SAFETY: [ffi] plain host calls: a new pipe, its read end put in the
         // place of the guest's descriptor with that one's flags, the
         // parent's write end's copy closed.
         unsafe {
@@ -415,14 +415,14 @@ mod tests {
 
     fn read_one(fd: i32) -> Option<[u8; SIGINFO_SIZE]> {
         let mut buf = [0u8; SIGINFO_SIZE];
-        // SAFETY: `buf` is SIGINFO_SIZE writable bytes.
+        // SAFETY: [guest] `buf` is SIGINFO_SIZE writable bytes.
         let r = unsafe { try_read(fd, buf.as_mut_ptr() as u64, SIGINFO_SIZE as u64) }?;
         if r == SIGINFO_SIZE as i64 { Some(buf) } else { None }
     }
 
     fn empty_read(fd: i32) -> Option<i64> {
         let mut buf = [0u8; SIGINFO_SIZE];
-        // SAFETY: `buf` is SIGINFO_SIZE writable bytes.
+        // SAFETY: [guest] `buf` is SIGINFO_SIZE writable bytes.
         unsafe { try_read(fd, buf.as_mut_ptr() as u64, SIGINFO_SIZE as u64) }
     }
 
@@ -481,7 +481,7 @@ mod tests {
         let _held = crate::thread::signals_held();
         let fd = signalfd4(-1, 1, fwe_abi::fcntl::O_NONBLOCK) as i32;
         let mut b = [0u8; 8];
-        // SAFETY: buffer too small for a siginfo.
+        // SAFETY: [guest] buffer too small for a siginfo.
         assert_eq!(unsafe { try_read(fd, b.as_mut_ptr() as u64, 8) }, Some(err(errno::EINVAL)));
         try_close(fd);
     }

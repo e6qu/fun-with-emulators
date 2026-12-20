@@ -559,7 +559,7 @@ fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::
         if crate::inject::failed(false) {
             return -1;
         }
-        // SAFETY: a message whose buffers live across the call.
+        // SAFETY: [ffi] a message whose buffers live across the call.
         unsafe { libc::sendmsg(s, &m, 0) as i32 }
     });
     match r {
@@ -584,7 +584,7 @@ fn receive(s: i32, data: &mut [u8], flags: libc::c_int) -> Option<(usize, Vec<u8
     if flags & libc::MSG_DONTWAIT != 0 && crate::inject::failed(false) {
         return None;
     }
-    // SAFETY: a message whose buffers live across the call.
+    // SAFETY: [ffi] a message whose buffers live across the call.
     let n = unsafe { libc::recvmsg(s, &mut m, flags) };
     if n < 0 {
         return None;
@@ -767,7 +767,7 @@ fn placeholder() -> i32 {
         let flags = libc::O_EVTONLY | libc::O_CLOEXEC;
         #[cfg(not(target_os = "macos"))]
         let flags = libc::O_PATH | libc::O_CLOEXEC;
-        // SAFETY: a NUL-terminated path.
+        // SAFETY: [ffi] a NUL-terminated path.
         crate::fdtable::made_aside(|| unsafe { libc::open(c"/dev/null".as_ptr(), flags) })
             .unwrap_or(-1)
     })

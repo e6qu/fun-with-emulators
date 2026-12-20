@@ -116,22 +116,22 @@ fn ifaces(net: Option<&Record<Net>>) -> Vec<Iface> {
 fn host_ifaces() -> Vec<Iface> {
     let mut out: Vec<Iface> = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: a valid out-pointer; freed below.
+    // SAFETY: [ffi] a valid out-pointer; freed below.
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
         return out;
     }
     let mut at = list;
     while !at.is_null() {
-        // SAFETY: a node of the list the host made, live until freed.
+        // SAFETY: [ptr] a node of the list the host made, live until freed.
         let ifa = unsafe { &*at };
         at = ifa.ifa_next;
-        // SAFETY: a NUL-terminated name.
+        // SAFETY: [ffi] a NUL-terminated name.
         let host = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_bytes();
         let name = if host == b"lo0" { b"lo".to_vec() } else { host.to_vec() };
         let i = match out.iter().position(|i| i.name == name) {
             Some(i) => i,
             None => {
-                // SAFETY: a NUL-terminated name.
+                // SAFETY: [ffi] a NUL-terminated name.
                 let index = unsafe { libc::if_nametoindex(ifa.ifa_name) };
                 out.push(Iface { name, index, ..Default::default() });
                 out.len() - 1
@@ -141,11 +141,11 @@ fn host_ifaces() -> Vec<Iface> {
         if ifa.ifa_addr.is_null() {
             continue;
         }
-        // SAFETY: a socket address of at least its header.
+        // SAFETY: [ptr] a socket address of at least its header.
         let family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
         match family {
             libc::AF_INET6 => {
-                // SAFETY: an `AF_INET6` address and mask.
+                // SAFETY: [ptr] an `AF_INET6` address and mask.
                 let (a, prefix) = unsafe {
                     let a = (*(ifa.ifa_addr as *const libc::sockaddr_in6)).sin6_addr.s6_addr;
                     let m = if ifa.ifa_netmask.is_null() {
@@ -165,7 +165,8 @@ fn host_ifaces() -> Vec<Iface> {
                 iface.v6.push((a, prefix));
             }
             libc::AF_LINK if !ifa.ifa_data.is_null() => {
-                // SAFETY: the link's counters, which `ifa_data` holds for it.
+                // SAFETY: [ptr] the link's counters, which `ifa_data` holds for
+                // it.
                 let d = unsafe { &*(ifa.ifa_data as *const libc::if_data) };
                 iface.counters = [
                     u64::from(d.ifi_ibytes),
@@ -181,7 +182,7 @@ fn host_ifaces() -> Vec<Iface> {
             _ => {}
         }
     }
-    // SAFETY: the list `getifaddrs` made.
+    // SAFETY: [ffi] the list `getifaddrs` made.
     unsafe { libc::freeifaddrs(list) };
     out.sort_by_key(|i| i.index);
     out

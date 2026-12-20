@@ -43,7 +43,7 @@ fn since_process_start_us() -> Option<u64> {
     {
         let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        // SAFETY: a valid out-parameter of `size` bytes.
+        // SAFETY: [ffi] a valid out-parameter of `size` bytes.
         let got = unsafe {
             libc::proc_pidinfo(
                 libc::getpid(),
@@ -107,7 +107,7 @@ fn write_mark(name: &str) {
         libc::iovec { iov_base: name.as_ptr().cast_mut().cast(), iov_len: name.len() },
         libc::iovec { iov_base: tail.as_mut_ptr().cast(), iov_len: tail_len },
     ];
-    // SAFETY: three buffers of at least the lengths given, read only.
+    // SAFETY: [ffi] three buffers of at least the lengths given, read only.
     unsafe { libc::writev(2, parts.as_ptr(), parts.len() as libc::c_int) };
 }
 
@@ -115,7 +115,7 @@ fn write_mark(name: &str) {
 /// without reading anything (a copy on write, a page zeroed) and the rest.
 fn faults() -> u64 {
     let mut u: libc::rusage = crate::host::sys::zeroed();
-    // SAFETY: a valid out-parameter.
+    // SAFETY: [ffi] a valid out-parameter.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
         return 0;
     }
@@ -232,8 +232,8 @@ fn usage_ns() -> (u64, u64) {
         }
         const RUSAGE_INFO_V4: libc::c_int = 4;
         let mut r = RusageV4 { uuid: [0; 16], fields: [0; 35] };
-        // SAFETY: this process's own usage, into a buffer of the version's
-        // size.
+        // SAFETY: [ffi] this process's own usage, into a buffer of the
+        // version's size.
         let ok = unsafe {
             libc::proc_pid_rusage(libc::getpid(), RUSAGE_INFO_V4, (&mut r as *mut RusageV4).cast())
         } == 0;
@@ -273,7 +273,7 @@ fn host_calls() -> (u64, u64, u64) {
         const TASK_EVENTS_INFO: libc::task_flavor_t = 2;
         let mut e = Events::default();
         let mut count = (std::mem::size_of::<Events>() / 4) as libc::mach_msg_type_number_t;
-        // SAFETY: the process's own task port, set before any Rust runs,
+        // SAFETY: [ffi] the process's own task port, set before any Rust runs,
         // and an out-parameter of `count` words.
         let r = unsafe {
             libc::task_info(

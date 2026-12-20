@@ -53,7 +53,7 @@ fn file_key(host: crate::ids::HostPid, fd: i32) -> Option<FileKey> {
 /// other. `O_NONBLOCK` is turned and turned back, which changes nothing
 /// for a regular file or directory; another kind is taken to be one.
 fn same_description(a: i32, b: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `stat`; plain host calls on the
+    // SAFETY: [ffi] zeroed bytes are a valid `stat`; plain host calls on the
     // caller's descriptors, each flag restored.
     unsafe {
         let mut st: libc::stat = std::mem::zeroed();
@@ -577,7 +577,7 @@ impl<P: Platform> Kernel<P> {
                 if let Ok(m) = crate::hostmap::HostMap::file(fd, first, len, libc::PROT_READ, true)
                 {
                     let mut vec = vec![0u8; len.div_ceil(page as usize)];
-                    // SAFETY: the mapping's `len` bytes; `mincore` fills
+                    // SAFETY: [ffi] the mapping's `len` bytes; `mincore` fills
                     // one byte a page.
                     if unsafe { libc::mincore(m.ptr(), len, vec.as_mut_ptr().cast()) } == 0 {
                         cached = vec.iter().filter(|&&b| b & 1 != 0).count() as u64;
@@ -778,7 +778,7 @@ fn process_barrier() {
         fn vm_deallocate(task: u32, addr: usize, size: usize) -> i32;
     }
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-    // SAFETY: Mach calls on this task's own threads; every right and the
+    // SAFETY: [ffi] Mach calls on this task's own threads; every right and the
     // list they return are given back.
     unsafe {
         let task = mach_task_self_;
@@ -808,7 +808,7 @@ fn process_barrier() {
 #[cfg(not(target_os = "macos"))]
 fn process_barrier() {
     const MEMBARRIER_CMD_GLOBAL: libc::c_long = 1;
-    // SAFETY: a system call taking no pointers.
+    // SAFETY: [ffi] a system call taking no pointers.
     unsafe { libc::syscall(libc::SYS_membarrier, MEMBARRIER_CMD_GLOBAL, 0) };
 }
 

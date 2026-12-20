@@ -297,7 +297,7 @@ impl Mount {
         };
         let st = dir.and_then(|p| std::ffi::CString::new(p).ok()).and_then(|c| {
             let mut st: libc::stat = crate::host::sys::zeroed();
-            // SAFETY: a NUL-terminated path and a valid out-parameter.
+            // SAFETY: [ffi] a NUL-terminated path and a valid out-parameter.
             (unsafe { libc::stat(c.as_ptr(), &mut st) } == 0).then_some(st)
         });
         #[allow(clippy::unnecessary_cast)] // `st_dev` is narrower on macOS

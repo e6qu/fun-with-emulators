@@ -260,7 +260,7 @@ fn made_dir(cell: &'static std::sync::OnceLock<Vec<u8>>, name: &str) -> Option<V
     }
     let mut d = crate::fs::shm::user_dir().ok()?;
     d.extend_from_slice(format!("/v{}-{name}", crate::shared::FORMAT).as_bytes());
-    // SAFETY: a NUL-terminated path in fwe's private directory.
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
     unsafe { libc::mkdir(std::ffi::CString::new(d.clone()).ok()?.as_ptr(), 0o700) };
     Some(cell.get_or_init(|| d).clone())
 }
@@ -381,7 +381,7 @@ fn kept_line() -> Option<(&'static [Proc], Option<Proc>, bool)> {
     let lineage: &'static [Proc] = if len == 0 {
         &[]
     } else {
-        // SAFETY: `keep_line` stored a vector's elements and length, and
+        // SAFETY: [ptr] `keep_line` stored a vector's elements and length, and
         // never lets that memory go.
         unsafe { std::slice::from_raw_parts(at, len) }
     };
@@ -1803,7 +1803,7 @@ fn host_stopped_by(pid: HostPid) -> Option<i32> {
     {
         let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -1823,7 +1823,7 @@ fn host_stopped_by(pid: HostPid) -> Option<i32> {
         let mut buf = [0u8; SIZE];
         let mut len = SIZE;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
-        // SAFETY: a valid name and out-buffer of `len` bytes.
+        // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
         let r = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -1880,7 +1880,7 @@ pub fn kinfo(pid: HostPid) -> Option<Kinfo> {
     let mut buf = [0u8; SIZE];
     let mut len = SIZE;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
-    // SAFETY: a valid name and out-buffer of `len` bytes.
+    // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
     let r = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -1931,7 +1931,7 @@ pub fn is_zombie(pid: HostPid) -> bool {
         let mut len = SIZE;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
         let saved = crate::host::last_errno();
-        // SAFETY: a valid name and out-buffer of `len` bytes.
+        // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
         let r = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -1977,7 +1977,7 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
     {
         let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),

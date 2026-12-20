@@ -22,9 +22,9 @@ pub(crate) struct Deferred<T: Copy> {
     value: UnsafeCell<T>,
 }
 
-// SAFETY: the value is accessed only by the thread that moved the state to
-// `BUSY` (see the type's comment); `T: Copy + Send` values are moved
-// between threads by copy.
+// SAFETY: [ptr] the value is accessed only by the thread that moved the state
+// to `BUSY` (see the type's comment); `T: Copy + Send` values are moved between
+// threads by copy.
 unsafe impl<T: Copy + Send> Sync for Deferred<T> {}
 
 impl<T: Copy> Deferred<T> {
@@ -39,7 +39,7 @@ impl<T: Copy> Deferred<T> {
         if self.state.compare_exchange(EMPTY, BUSY, Acquire, Relaxed).is_err() {
             return false;
         }
-        // SAFETY: this thread set `BUSY`, so the value is its own.
+        // SAFETY: [ptr] this thread set `BUSY`, so the value is its own.
         unsafe { *self.value.get() = v };
         self.state.store(FULL, Release);
         true
@@ -54,7 +54,7 @@ impl<T: Copy> Deferred<T> {
         {
             return false;
         }
-        // SAFETY: this thread set `BUSY`, so the value is its own.
+        // SAFETY: [ptr] this thread set `BUSY`, so the value is its own.
         let v = unsafe { *self.value.get() };
         let taken = wanted(&v);
         self.state.store(if taken { EMPTY } else { FULL }, Release);
@@ -70,7 +70,7 @@ impl<T: Copy> Deferred<T> {
         {
             return None;
         }
-        // SAFETY: this thread set `BUSY`, so the value is its own.
+        // SAFETY: [ptr] this thread set `BUSY`, so the value is its own.
         let v = unsafe { *self.value.get() };
         self.state.store(EMPTY, Release);
         Some(v)

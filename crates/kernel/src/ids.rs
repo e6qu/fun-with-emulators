@@ -36,7 +36,7 @@ impl HostPid {
     /// `pid` MUST be above 0.
     #[inline]
     pub const unsafe fn new_unchecked(pid: libc::pid_t) -> HostPid {
-        // SAFETY: above 0, so not 0, as the caller promises.
+        // SAFETY: [ptr] above 0, so not 0, as the caller promises.
         HostPid(unsafe { NonZeroI32::new_unchecked(pid) })
     }
 

@@ -124,7 +124,7 @@ pub fn open(path: &[u8], contents: Vec<u8>, flags: u64) -> i64 {
     };
     // Closed by an exec if the guest asked so, as any descriptor is.
     let cloexec = if flags & fcntl::O_CLOEXEC != 0 { libc::O_CLOEXEC } else { 0 };
-    // SAFETY: a constant NUL-terminated path and plain open flags.
+    // SAFETY: [ffi] a constant NUL-terminated path and plain open flags.
     let fd = unsafe { libc::open(c"/dev/null".as_ptr(), mode | cloexec) };
     if fd < 0 {
         return crate::host::last_error();

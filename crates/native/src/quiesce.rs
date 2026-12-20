@@ -84,7 +84,7 @@ fn mine() -> &'static Slot {
     if let Some(slot) = MINE.get() {
         return slot;
     }
-    // SAFETY: plain Mach call; the send right it returns is kept in the
+    // SAFETY: [ffi] plain Mach call; the send right it returns is kept in the
     // slot until the thread ends.
     let port = unsafe { mach_thread_self() };
     let slot = {
@@ -138,7 +138,8 @@ pub fn mine_addr() -> u64 {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn enter_at(slot: u64) {
-    // SAFETY: a slot is never freed (a thread that ends frees it for reuse).
+    // SAFETY: [ptr] a slot is never freed (a thread that ends frees it for
+    // reuse).
     let slot = unsafe { &*(slot as *const Slot) };
     loop {
         slot.in_guest.store(true, SeqCst);
@@ -153,7 +154,7 @@ pub fn enter_at(slot: u64) {
 
 /// [`leave`], for this thread's slot at `slot` ([`mine_addr`]).
 pub fn leave_at(slot: u64) {
-    // SAFETY: as in `enter_at`.
+    // SAFETY: [ptr] as in `enter_at`.
     unsafe { &*(slot as *const Slot) }.in_guest.store(false, SeqCst);
 }
 
@@ -216,7 +217,7 @@ pub fn forget_current() {
     let _slots = slots();
     slot.in_guest.store(false, SeqCst);
     let port = slot.port.swap(0, SeqCst);
-    // SAFETY: dropping the send right `mine` took for this thread.
+    // SAFETY: [ffi] dropping the send right `mine` took for this thread.
     unsafe { mach_port_deallocate(mach_task_self_, port) };
 }
 
@@ -225,7 +226,7 @@ pub fn forget_current() {
 fn wait_stopped(port: u32) -> [u64; 34] {
     let mut state = [0u64; 34];
     let mut count = ARM_THREAD_STATE64_COUNT;
-    // SAFETY: `state` has room for `count` 32-bit words.
+    // SAFETY: [ffi] `state` has room for `count` 32-bit words.
     unsafe { thread_get_state(port, ARM_THREAD_STATE64, state.as_mut_ptr().cast(), &mut count) };
     state
 }
@@ -242,7 +243,7 @@ impl Drop for Stopped {
     fn drop(&mut self) {
         HELD_OUT.fetch_and(!FORK, SeqCst);
         for &port in &self.ports {
-            // SAFETY: resuming a thread `stop_others` suspended.
+            // SAFETY: [ffi] resuming a thread `stop_others` suspended.
             unsafe { thread_resume(port) };
         }
     }
@@ -262,7 +263,7 @@ pub fn stop_others(visit: &mut dyn FnMut(&[u64; 34])) -> Stopped {
     HELD_OUT.fetch_or(FORK, SeqCst);
     for slot in slots.iter().filter(|s| !std::ptr::eq(**s, me)) {
         let port = slot.port.load(SeqCst);
-        // SAFETY: a thread of this task, registered in its slot (the slot
+        // SAFETY: [ffi] a thread of this task, registered in its slot (the slot
         // lock keeps it from being freed meanwhile).
         if port == 0 || unsafe { thread_suspend(port) } != 0 {
             continue;
@@ -271,7 +272,7 @@ pub fn stop_others(visit: &mut dyn FnMut(&[u64; 34])) -> Stopped {
         if slot.in_guest.load(SeqCst) {
             ports.push(port);
         } else {
-            // SAFETY: resuming the thread suspended above.
+            // SAFETY: [ffi] resuming the thread suspended above.
             unsafe { thread_resume(port) };
         }
     }
@@ -292,7 +293,7 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     let mut stopped = Vec::new();
     for slot in slots.iter().filter(|s| !std::ptr::eq(**s, me)) {
         let port = slot.port.load(SeqCst);
-        // SAFETY: a thread of this task, registered in its slot (the slot
+        // SAFETY: [ffi] a thread of this task, registered in its slot (the slot
         // lock keeps it from being freed meanwhile).
         if port == 0 || unsafe { thread_suspend(port) } != 0 {
             continue;
@@ -301,7 +302,7 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
         if slot.in_guest.load(SeqCst) {
             stopped.push(port);
         } else {
-            // SAFETY: resuming the thread suspended above.
+            // SAFETY: [ffi] resuming the thread suspended above.
             unsafe { thread_resume(port) };
         }
     }
@@ -317,11 +318,11 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
                 slot.port.store(0, SeqCst);
             }
         }
-        // SAFETY: plain Mach call; this thread's port in the new task.
+        // SAFETY: [ffi] plain Mach call; this thread's port in the new task.
         me.port.store(unsafe { mach_thread_self() }, SeqCst);
     } else {
         for port in stopped {
-            // SAFETY: resuming a thread suspended above.
+            // SAFETY: [ffi] resuming a thread suspended above.
             unsafe { thread_resume(port) };
         }
     }

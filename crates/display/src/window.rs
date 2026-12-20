@@ -125,7 +125,7 @@ impl FweWindow {
         popup: bool,
     ) -> Retained<FweWindow> {
         let this = Self::alloc(mtm).set_ivars(WindowIvars { popup });
-        // SAFETY: NSWindow's designated initializer, on a fresh instance.
+        // SAFETY: [ffi] NSWindow's designated initializer, on a fresh instance.
         unsafe {
             msg_send![super(this), initWithContentRect: frame, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
         }
@@ -270,7 +270,7 @@ impl FweView {
             pointer_in: Cell::new(false),
             modifiers: Cell::new((0, 0)),
         });
-        // SAFETY: NSView's designated initializer, on a fresh instance.
+        // SAFETY: [ffi] NSView's designated initializer, on a fresh instance.
         let view: Retained<FweView> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         if let Some(layer) = view.layer() {
@@ -281,7 +281,7 @@ impl FweView {
             | NSTrackingAreaOptions::MouseMoved
             | NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect;
-        // SAFETY: a tracking area owned by the view it is added to.
+        // SAFETY: [ffi] a tracking area owned by the view it is added to.
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
@@ -372,8 +372,12 @@ define_class!(
     #[ivars = DelegateIvars]
     pub struct FweDelegate;
 
+    // SAFETY: [ffi] an `NSObject` subclass, which conforms to the protocol
+    // through its superclass.
     unsafe impl NSObjectProtocol for FweDelegate {}
 
+    // SAFETY: [ffi] each method below has the signature the protocol
+    // declares for its selector.
     unsafe impl NSWindowDelegate for FweDelegate {
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _sender: &NSWindow) -> bool {
@@ -440,7 +444,7 @@ define_class!(
 impl FweDelegate {
     fn new(mtm: MainThreadMarker, window: WindowId) -> Retained<FweDelegate> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars { window });
-        // SAFETY: NSObject's initializer, on a fresh instance.
+        // SAFETY: [ffi] NSObject's initializer, on a fresh instance.
         unsafe { msg_send![super(this), init] }
     }
 
@@ -479,7 +483,8 @@ fn io_surface(width: u32, height: u32) -> Option<Retained<AnyObject>> {
     let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
     let value_refs: Vec<&AnyObject> = values.iter().map(|v| &*****v).collect();
     let properties = NSDictionary::from_slices(&key_refs, &value_refs);
-    // SAFETY: IOSurface's initializer, with a dictionary of its properties.
+    // SAFETY: [ffi] IOSurface's initializer, with a dictionary of its
+    // properties.
     unsafe {
         let s: Allocated<AnyObject> = msg_send![class, alloc];
         msg_send![s, initWithProperties: &*properties]
@@ -490,8 +495,8 @@ fn io_surface(width: u32, height: u32) -> Option<Retained<AnyObject>> {
 fn fill(surface: &AnyObject, contents: &Contents) {
     let (width, height, stride) = (contents.width, contents.height, contents.stride);
     let pixels = &contents.pixels;
-    // SAFETY: the surface is locked while its memory is written, and every
-    // row written is within both the surface's rows and the pixels given.
+    // SAFETY: [ffi] the surface is locked while its memory is written, and
+    // every row written is within both the surface's rows and the pixels given.
     unsafe {
         let _: i32 = msg_send![surface, lockWithOptions: 0u32, seed: std::ptr::null_mut::<u32>()];
         let base: *mut std::ffi::c_void = msg_send![surface, baseAddress];
@@ -587,7 +592,7 @@ const TEXT_FORMS: [&str; 5] =
 
 /// The Mac's pasteboard types, and the forms programs name them by.
 fn pasteboard_types() -> [(&'static NSString, &'static [&'static str]); 3] {
-    // SAFETY: AppKit's constant strings, valid for the process's life.
+    // SAFETY: [ffi] AppKit's constant strings, valid for the process's life.
     unsafe {
         [
             (NSPasteboardTypeString, &TEXT_FORMS[..]),
@@ -716,8 +721,8 @@ fn image_cursor(
     hotspot: (f64, f64),
 ) -> Option<Retained<NSCursor>> {
     let (w, h) = (contents.width as isize, contents.height as isize);
-    // SAFETY: a bitmap that allocates its own pixels (no planes given), of
-    // `w`×`h` premultiplied BGRA pixels (32-bit little-endian, alpha first).
+    // SAFETY: [ffi] a bitmap that allocates its own pixels (no planes given),
+    // of `w`×`h` premultiplied BGRA pixels (32-bit little-endian, alpha first).
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
@@ -742,7 +747,7 @@ fn image_cursor(
     for y in 0..contents.height as usize {
         let from = y * contents.stride as usize;
         let line = contents.pixels.get(from..from + row)?;
-        // SAFETY: row `y` of the bitmap's own `w * 4`-byte rows.
+        // SAFETY: [ptr] row `y` of the bitmap's own `w * 4`-byte rows.
         unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), data.add(y * row), row) };
     }
     let scale = f64::from(scale.max(1));
@@ -792,7 +797,8 @@ fn open(
     } else {
         FweWindow::new(mtm, frame, style(decorated), false)
     };
-    // SAFETY: the window is kept in `WINDOWS` until the compositor closes it.
+    // SAFETY: [ffi] the window is kept in `WINDOWS` until the compositor closes
+    // it.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str(title));
     // What the program does not draw (its rounded corners) shows through.
@@ -823,8 +829,8 @@ fn open(
             place_popup(id, parent, x, y);
             let parent_window = WINDOWS.with_borrow(|w| w.get(&parent).map(|s| s.window.clone()));
             if let Some(p) = parent_window {
-                // SAFETY: both windows are kept in `WINDOWS`; the child is
-                // taken off its parent before either closes (`close`).
+                // SAFETY: [ffi] both windows are kept in `WINDOWS`; the child
+                // is taken off its parent before either closes (`close`).
                 unsafe { p.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
             }
             window.orderFront(None);
@@ -892,7 +898,7 @@ fn show_contents(surface: SurfaceId, contents: &Contents) {
     WINDOWS.with_borrow(|w| {
         for shown in w.values() {
             if let Some(layer) = shown.layers.get(&surface) {
-                // SAFETY: a layer's contents can be an IOSurface.
+                // SAFETY: [ffi] a layer's contents can be an IOSurface.
                 unsafe { layer.setContents(Some(&s)) };
                 layer.setOpaque(opaque);
             }
@@ -920,7 +926,7 @@ fn lay_out(window: WindowId, width: f64, height: f64, layers: &[Layer]) {
                 if let Some(image) = images.get(&layer.surface)
                     && let Some(s) = &image.shown
                 {
-                    // SAFETY: a layer's contents can be an IOSurface.
+                    // SAFETY: [ffi] a layer's contents can be an IOSurface.
                     unsafe { l.setContents(Some(s)) };
                     l.setOpaque(image.opaque);
                     let (cw, ch) = (f64::from(image.size.0.max(1)), f64::from(image.size.1.max(1)));
@@ -983,8 +989,8 @@ extern "C" fn on_main(_: *mut libc::c_void) {
 
 /// Have the main thread read the compositor's messages.
 pub fn wake() {
-    // SAFETY: the main queue is libdispatch's own; the work function takes
-    // no context.
+    // SAFETY: [ffi] the main queue is libdispatch's own; the work function
+    // takes no context.
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), on_main) };
 }
 

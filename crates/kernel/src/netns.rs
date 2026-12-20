@@ -169,7 +169,7 @@ const UDP: u8 = 17;
 fn proto(fd: i32) -> u8 {
     let mut ty: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     unsafe {
         libc::getsockopt(
             fd,
@@ -439,7 +439,7 @@ fn set_addr(hb: &mut [u8], a: &[u8]) {
 fn host_port_of(fd: i32, peer: bool) -> Option<u16> {
     let mut hb = [0u8; 128];
     let mut hl = hb.len() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe {
         if peer {
             libc::getpeername(fd, hb.as_mut_ptr().cast(), &mut hl)
@@ -469,7 +469,7 @@ fn in_use(proto: u8, host: u16, reuse: bool) -> bool {
     let (mut hb, len) = host_address(false, true);
     set_port(&mut hb, host);
     let ty = if proto == UDP { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
-    // SAFETY: plain host calls on a socket of our own, closed after.
+    // SAFETY: [ffi] plain host calls on a socket of our own, closed after.
     unsafe {
         let s = libc::socket(libc::AF_INET, ty, 0);
         if s < 0 {
@@ -506,7 +506,7 @@ fn in_use_at(proto: u8, hb: &[u8], port: u16, reuse: bool) -> bool {
     let mut a = [0u8; 28];
     a[..len].copy_from_slice(&hb[..len]);
     set_port(&mut a, port);
-    // SAFETY: plain host calls on a socket of our own, closed after.
+    // SAFETY: [ffi] plain host calls on a socket of our own, closed after.
     unsafe {
         let s = libc::socket(fam, ty, 0);
         if s < 0 {
@@ -524,7 +524,7 @@ fn in_use_at(proto: u8, hb: &[u8], port: u16, reuse: bool) -> bool {
 fn reuse_addr(s: i32, reuse: bool) {
     if reuse {
         let one: libc::c_int = 1;
-        // SAFETY: a valid option value on a socket of our own.
+        // SAFETY: [ffi] a valid option value on a socket of our own.
         unsafe {
             libc::setsockopt(
                 s,
@@ -541,7 +541,7 @@ fn reuse_addr(s: i32, reuse: bool) {
 fn reuses_addr(fd: i32) -> bool {
     let mut v: libc::c_int = 0;
     let mut n = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of the size given.
+    // SAFETY: [ffi] a valid out-parameter of the size given.
     let r = unsafe {
         libc::getsockopt(
             fd,
@@ -1169,7 +1169,7 @@ pub(crate) fn host_address(v6: bool, loopback: bool) -> ([u8; 28], usize) {
 
 /// Bind guest socket `fd` to host address `hb` of `len` bytes: its port.
 fn bind_host(fd: i32, hb: &[u8], len: usize) -> Result<u16, i32> {
-    // SAFETY: a valid address of the length given, on the guest's socket.
+    // SAFETY: [ffi] a valid address of the length given, on the guest's socket.
     if unsafe { libc::bind(fd, hb.as_ptr().cast(), len as libc::socklen_t) } != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
@@ -1278,7 +1278,7 @@ fn make_sink(v6: bool) -> Result<u16, i32> {
     }
     set_loopback(&mut hb, v6);
     let mut hl = len as libc::socklen_t;
-    // SAFETY: plain host calls on the socket made above, with a valid
+    // SAFETY: [ffi] plain host calls on the socket made above, with a valid
     // address and out-parameters of the lengths given.
     let ok = unsafe {
         libc::bind(s, hb.as_ptr().cast(), len as libc::socklen_t) == 0
@@ -1307,7 +1307,7 @@ pub fn used(fd: i32) {
     }
     let mut hb = [0u8; 128];
     let mut hl = hb.len() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     if unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) } != 0 {
         return;
     }
@@ -1480,7 +1480,7 @@ mod tests {
         }
         let (mut hb, len) = host_address(true, false);
         set_mapped_loopback(&mut hb);
-        // SAFETY: plain host calls on sockets of the test's own, closed
+        // SAFETY: [ffi] plain host calls on sockets of the test's own, closed
         // after.
         unsafe {
             let s = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);

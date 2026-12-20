@@ -220,9 +220,9 @@ fn all_fds() -> Vec<i32> {
         let size = std::mem::size_of::<libc::proc_fdinfo>();
         let mut n = 256usize;
         loop {
-            // SAFETY: zeroed bytes are valid `proc_fdinfo`s.
+            // SAFETY: [ptr] zeroed bytes are valid `proc_fdinfo`s.
             let mut buf: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; n];
-            // SAFETY: a valid out-buffer of `n` entries.
+            // SAFETY: [ffi] a valid out-buffer of `n` entries.
             let got = unsafe {
                 libc::proc_pidinfo(
                     libc::getpid(),

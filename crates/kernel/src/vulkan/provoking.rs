@@ -336,7 +336,7 @@ pub(super) fn any() -> bool {
 /// A call of command `index` of the object in `args[0]`.
 pub(super) fn call(driver: &Driver, index: usize, args: &[u64]) -> Result<u64, i32> {
     let f = objects::function(driver, index, args[0]).ok_or(errno::EINVAL)?;
-    // SAFETY: the driver's function for the object, with arguments built
+    // SAFETY: [ffi] the driver's function for the object, with arguments built
     // for the command.
     Ok(unsafe { generated::call(index, f, &words(args)) })
 }
@@ -365,7 +365,7 @@ pub(super) fn host_features(driver: &Driver, pd: u64) -> HostFeatures {
     let mut f2 = [0u64; 30];
     f2[0] = u64::from(FEATURES2);
     f2[1] = address.as_mut_ptr() as u64;
-    // SAFETY: the driver's function for `pd`, given a chain of fwe's
+    // SAFETY: [ffi] the driver's function for `pd`, given a chain of fwe's
     // structures, each as long as its type's.
     unsafe { generated::call(index, f, &words(&[pd, f2.as_mut_ptr() as u64])) };
     let bytes = |w: &[u64], at: usize| (w[at / 8] >> ((at % 8) * 8)) as u32 != 0;
@@ -441,7 +441,7 @@ pub(super) fn find_copy(first: u64, stype: u32) -> Option<*mut u8> {
             return None;
         }
         let p = at as *mut u8;
-        // SAFETY: `p` is a structure of fwe's copy of a chain, each at
+        // SAFETY: [ptr] `p` is a structure of fwe's copy of a chain, each at
         // least a header.
         unsafe {
             if p.cast::<u32>().read() == stype {
@@ -457,7 +457,7 @@ pub(super) fn find_copy(first: u64, stype: u32) -> Option<*mut u8> {
 /// turns the last-vertex mode on where the driver of `pd` lacks it: if
 /// so, the mode is taken out of the copy.
 pub(super) fn device_wants(driver: &Driver, pd: u64, info: *mut u8) -> bool {
-    // SAFETY: `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
     // fwe's copies.
     unsafe {
         let chain = info.add(8).cast::<u64>().read();
@@ -486,7 +486,7 @@ pub(super) fn enable(
     if xfb {
         on.extend([super::xfb::VERTEX_STORES, super::xfb::MULTI_DRAW_INDIRECT]);
     }
-    // SAFETY: `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
     // fwe's copies.
     unsafe {
         let chain = info.add(8).cast::<u64>().read();
@@ -894,7 +894,7 @@ fn create_buffer(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     }
     let mut copies = Copies::default();
     let info = copies.structure(w[1], std::mem::size_of::<BufferInfo>())?;
-    // SAFETY: `info` is fwe's copy of the guest's `VkBufferCreateInfo`.
+    // SAFETY: [ptr] `info` is fwe's copy of the guest's `VkBufferCreateInfo`.
     let size = unsafe {
         let next = info.add(8).cast::<u64>().read();
         let chain = copies.chain(next, |_| true)?;
@@ -939,7 +939,7 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     }
     let mut copies = Copies::default();
     let info = copies.structure(w[1], std::mem::size_of::<AllocateInfo>())?;
-    // SAFETY: `info` is fwe's copy of the guest's `VkMemoryAllocateInfo`.
+    // SAFETY: [ptr] `info` is fwe's copy of the guest's `VkMemoryAllocateInfo`.
     unsafe {
         let next = info.add(8).cast::<u64>().read();
         let chain = copies.chain(next, |_| true)?;
@@ -988,13 +988,14 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
     let infos = copies.structure(w[3], INFO * count)?;
     let mut asked = Vec::with_capacity(count);
     for i in 0..count {
-        // SAFETY: `infos` holds `count` copies of the guest's create infos.
+        // SAFETY: [ptr] `infos` holds `count` copies of the guest's create
+        // infos.
         let info = unsafe { infos.add(i * INFO) };
         asked.push(ask(info, last, xfb, &mut copies)?);
     }
     let mut capturing = Vec::with_capacity(count);
     for i in (0..count).filter(|_| xfb) {
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         let info = unsafe { infos.add(i * INFO) };
         match super::xfb::prepare(info, &mut copies) {
             Ok(a) => capturing.push(a),
@@ -1009,7 +1010,7 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
     // The driver's infos: the stages' inline modules rewritten where fwe
     // rewrites them (in copies: the capture pipelines are made from
     // `infos`).
-    // SAFETY: `infos` holds `count` copies of create infos.
+    // SAFETY: [ptr] `infos` holds `count` copies of create infos.
     let given = unsafe { std::slice::from_raw_parts(infos, INFO * count) }.to_vec();
     let theirs = copies.bytes(&given);
     super::fixes::inline_modules(theirs, count, true, &mut copies)?;
@@ -1024,7 +1025,7 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
     for (i, a) in capturing.into_iter().enumerate() {
         let Some(a) = a else { continue };
         let pipeline = uaccess::read::<u64>(w[5] + i as u64 * 8).unwrap_or(0);
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         let info = unsafe { infos.add(i * INFO) };
         if let Err(r) = super::xfb::made(driver, device, w[1], info, a, pipeline, &mut copies) {
             for k in 0..count as u64 {
@@ -1053,7 +1054,7 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
         };
         if (!a.dynamic_topology && a.topology != t.list()) || (!a.dynamic_restart && a.restart) {
             let topology = if a.dynamic_topology { a.topology } else { t.list() };
-            // SAFETY: as above.
+            // SAFETY: [ptr] as above.
             let info = unsafe { infos.add(i * INFO) };
             match variant(driver, device, w[1], info, topology, &mut copies) {
                 Ok(v) => p.variant = v,
@@ -1098,7 +1099,7 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
 /// (`last`), the stream state taken out where fwe captures (`xfb`); `None`
 /// for a library's or one not in the mode.
 fn ask(info: *mut u8, last: bool, xfb: bool, copies: &mut Copies) -> Result<Option<Asked>, i32> {
-    // SAFETY: `info` is fwe's copy of a `VkGraphicsPipelineCreateInfo`.
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkGraphicsPipelineCreateInfo`.
     unsafe {
         let flags = info.add(16).cast::<u32>().read();
         let raster = info.add(64).cast::<u64>().read();
@@ -1181,10 +1182,10 @@ fn variant(
 ) -> Result<u64, u64> {
     let fail = |e: i32| e as u32 as u64;
     let one = copies.bytes(
-        // SAFETY: `info` is fwe's copy of a create info of 144 bytes.
+        // SAFETY: [ptr] `info` is fwe's copy of a create info of 144 bytes.
         unsafe { std::slice::from_raw_parts(info, 144) },
     );
-    // SAFETY: `one` is a copy of it.
+    // SAFETY: [ptr] `one` is a copy of it.
     unsafe {
         let flags = one.add(16).cast::<u32>();
         flags.write(flags.read() & !DERIVATIVE);
@@ -1506,7 +1507,7 @@ fn take_chunk(driver: &Driver, device: u64, pd: u64) -> Result<Slab, i32> {
         None => slab(driver, device, pd, CHUNK_BYTES)?,
     };
     let header: [u32; 8] = [0, 1, 1, 0, 0, 0, 0, 0];
-    // SAFETY: the chunk's memory is mapped, `CHUNK_BYTES` long.
+    // SAFETY: [shared] the chunk's memory is mapped, `CHUNK_BYTES` long.
     unsafe {
         std::ptr::copy_nonoverlapping(
             header.as_ptr().cast::<u8>(),
@@ -1544,13 +1545,14 @@ pub(super) fn push(driver: &Driver, cb: u64, chain: Chain, record: &[u8]) -> Res
     if let Some(chunk) = fresh {
         c.chunks.push(chunk);
         let at = c.chunks[last].mapped + 16;
-        // SAFETY: the last chunk's header is mapped; its next at 16.
+        // SAFETY: [shared] the last chunk's header is mapped; its next at 16.
         unsafe { (at as *mut u64).write(chunk.address) };
         last = c.chunks.len() - 1;
     }
     let slot = n % chain.per_chunk();
     let at = c.chunks[last].mapped + (CHUNK_HEADER + slot * chain.record()) as u64;
-    // SAFETY: the chunk is mapped and `CHUNK_BYTES` long; slot is within.
+    // SAFETY: [shared] the chunk is mapped and `CHUNK_BYTES` long; slot is
+    // within.
     unsafe {
         std::ptr::copy_nonoverlapping(record.as_ptr(), at as *mut u8, record.len());
         (c.chunks[first].mapped as *mut u32).write((n + 1) as u32);
@@ -1633,7 +1635,7 @@ fn table(driver: &Driver, device: u64, t: Topology, primitives: u32) -> Result<T
     for i in 0..want {
         let v = t.rotated(i);
         for k in 0..verts {
-            // SAFETY: the slab holds `want * verts` indices.
+            // SAFETY: [ptr] the slab holds `want * verts` indices.
             unsafe { out.add((i * verts + k) as usize).write(v[k as usize]) };
         }
     }
@@ -1664,7 +1666,7 @@ fn device_address(driver: &Driver, device: u64, buffer: u64) -> Result<u64, i32>
     let info = [u64::from(ADDRESS_INFO), 0, buffer];
     let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
     let (index, f) = objects::function_of(driver, &names, device).ok_or(errno::EINVAL)?;
-    // SAFETY: the driver's function for the device, given an address info
+    // SAFETY: [ffi] the driver's function for the device, given an address info
     // of fwe's naming the buffer.
     Ok(unsafe { generated::call(index, f, &words(&[device, info.as_ptr() as u64])) })
 }

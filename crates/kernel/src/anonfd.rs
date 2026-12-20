@@ -17,7 +17,7 @@ pub fn new(cloexec: bool) -> Result<i32, i32> {
     if crate::host::sys::pipe(&mut fds) != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    // SAFETY: closing the write end just made, and setting the read end's
+    // SAFETY: [ffi] closing the write end just made, and setting the read end's
     // flag.
     unsafe {
         libc::close(fds[1]);

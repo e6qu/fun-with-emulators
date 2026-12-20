@@ -119,14 +119,15 @@ fn next(state: u32, st: u32) -> u32 {
 fn table() -> Option<&'static [Slot]> {
     static TABLE: OnceLock<Option<usize>> = OnceLock::new();
     let base = (*TABLE.get_or_init(map_table))?;
-    // SAFETY: a live shared mapping of `SLOTS + 1` slots (the first the
-    // header), never unmapped; slots are only touched atomically.
+    // SAFETY: [shared] a live shared mapping of `SLOTS + 1` slots (the first
+    // the header), never unmapped; slots are only touched atomically.
     Some(unsafe { std::slice::from_raw_parts((base as *const Slot).add(1), SLOTS) })
 }
 
 fn header() -> Option<&'static Header> {
     let t = table()?;
-    // SAFETY: the header is the slot before the first, in the same mapping.
+    // SAFETY: [shared] the header is the slot before the first, in the same
+    // mapping.
     Some(unsafe { &*(t.as_ptr().sub(1) as *const Header) })
 }
 
@@ -359,8 +360,8 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
             crate::futex::precise_sleep(step);
             continue;
         }
-        // SAFETY: the slot's word, in fwe's shared table; the host sleeps
-        // while it still reads `cur`.
+        // SAFETY: [shared] the slot's word, in fwe's shared table; the host
+        // sleeps while it still reads `cur`.
         unsafe {
             __ulock_wait2(
                 UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO,
@@ -398,7 +399,7 @@ pub fn nap(i: usize, most: std::time::Duration) {
     if st(cur) != WAITING {
         return;
     }
-    // SAFETY: the slot's word, in fwe's shared table; the host sleeps
+    // SAFETY: [shared] the slot's word, in fwe's shared table; the host sleeps
     // while it still reads `cur`.
     unsafe {
         __ulock_wait2(
@@ -476,7 +477,7 @@ pub fn pi_hand(uaddr: u64, give: impl FnOnce(u32) -> bool) -> Option<Result<bool
     if !handed {
         return Some(Err(()));
     }
-    // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+    // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads nothing.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
     Some(Ok(true))
 }
@@ -520,7 +521,8 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
         if s.state.compare_exchange(state, with_state(state, WOKEN), SeqCst, SeqCst).is_err() {
             return false;
         }
-        // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+        // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads
+        // nothing.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -547,7 +549,7 @@ fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
     if !moved {
         return false;
     }
-    // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
+    // SAFETY: [shared] as in [`wake`]: the waiter goes back to sleep on the new
     // state.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
     true
@@ -617,7 +619,8 @@ fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u6
     for &(i, state) in &held[..woken] {
         let s = &t[i];
         s.state.store(with_state(state, WOKEN), SeqCst);
-        // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+        // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads
+        // nothing.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -628,8 +631,8 @@ fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u6
         s.key[1].store(to[1], SeqCst);
         s.key[2].store(to[2], SeqCst);
         s.state.store(next(state, WAITING), SeqCst);
-        // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
-        // state.
+        // SAFETY: [shared] as in [`wake`]: the waiter goes back to sleep on the
+        // new state.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -738,7 +741,8 @@ mod tests {
         ) {
             return;
         }
-        // SAFETY: new shared anonymous memory, as a process-shared lock's.
+        // SAFETY: [shared] new shared anonymous memory, as a process-shared
+        // lock's.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -752,7 +756,7 @@ mod tests {
         assert_ne!(p, libc::MAP_FAILED);
         let at = p as u64;
         // Touched, so the page has its memory object, its identity.
-        // SAFETY: the mapping above, aligned.
+        // SAFETY: [shared] the mapping above, aligned.
         unsafe { (*(p as *const AtomicU32)).store(0, SeqCst) };
         assert!(key_of(at).is_some_and(|k| k[0] >> 63 == 1), "the word's memory object is its key");
         let other = std::thread::spawn(move || turn(at, 1));
@@ -765,7 +769,8 @@ mod tests {
     /// deadline.
     fn turn(at: u64, me: u32) -> u32 {
         const ROUNDS: u32 = 20_000;
-        // SAFETY: the test's shared mapping, aligned, alive while it runs.
+        // SAFETY: [shared] the test's shared mapping, aligned, alive while it
+        // runs.
         let word = unsafe { &*(at as *const AtomicU32) };
         let mut lost = 0;
         for round in 0..ROUNDS {

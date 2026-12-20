@@ -387,7 +387,7 @@ fn transient(fd: i32) -> Result<OwnedFd, i32> {
     }
     let high = crate::fdtable::dup_transient(fd);
     crate::host::sys::close(fd);
-    // SAFETY: a fresh descriptor fwe owns.
+    // SAFETY: [ffi] a fresh descriptor fwe owns.
     high.map(|h| unsafe { OwnedFd::from_raw_fd(h) })
 }
 
@@ -396,7 +396,7 @@ fn transient(fd: i32) -> Result<OwnedFd, i32> {
 fn open_file(host: &[u8], dev: u64, ino: u64, write: bool) -> Result<OwnedFd, i32> {
     let c = std::ffi::CString::new(host).map_err(|_| errno::EIO)?;
     let mode = if write { libc::O_RDWR } else { libc::O_RDONLY };
-    // SAFETY: a NUL-terminated path; the result is checked.
+    // SAFETY: [ffi] a NUL-terminated path; the result is checked.
     let fd = transient(unsafe { libc::open(c.as_ptr(), mode | libc::O_CLOEXEC) })
         .map_err(|e| if e == errno::ENOENT { errno::EIO } else { e })?;
     let mut st: libc::stat = crate::host::sys::zeroed();
@@ -448,12 +448,12 @@ fn read_only(d: &Device) -> bool {
 /// Fill `len` bytes at host address `buf` (checked guest memory) with
 /// zeros.
 fn zeros_into(buf: *mut u8, len: usize) -> Result<(), i32> {
-    // SAFETY: a constant NUL-terminated path.
+    // SAFETY: [ffi] a constant NUL-terminated path.
     let zero =
         transient(unsafe { libc::open(c"/dev/zero".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) })?;
     let mut done = 0;
     while done < len {
-        // SAFETY: the host checks the buffer and reports a fault.
+        // SAFETY: [ffi] the host checks the buffer and reports a fault.
         let r = unsafe { libc::read(zero.as_raw_fd(), buf.add(done).cast(), len - done) };
         if r <= 0 {
             return Err(if r < 0 { last() } else { errno::EIO });
@@ -479,7 +479,7 @@ fn read_at(loops: &Loops, n: u32, pos: u64, buf: *mut u8, len: usize) -> Result<
             let f = open_file(host, *dev, *ino, false)?;
             let mut got = 0;
             while got < len {
-                // SAFETY: the host checks the buffer and reports a fault.
+                // SAFETY: [ffi] the host checks the buffer and reports a fault.
                 let r = unsafe {
                     libc::pread(
                         f.as_raw_fd(),
@@ -504,7 +504,7 @@ fn read_at(loops: &Loops, n: u32, pos: u64, buf: *mut u8, len: usize) -> Result<
     };
     // Past the end of a file that has shrunk: zeros, as Linux reads them.
     if got < len {
-        // SAFETY: within the buffer the caller gave.
+        // SAFETY: [ptr] within the buffer the caller gave.
         zeros_into(unsafe { buf.add(got) }, len - got)?;
     }
     Ok(len)
@@ -533,7 +533,7 @@ fn write_at(loops: &Loops, n: u32, pos: u64, buf: *const u8, len: usize) -> Resu
             let f = open_file(host, *dev, *ino, true)?;
             let mut done = 0;
             while done < len {
-                // SAFETY: the host checks the buffer and reports a fault.
+                // SAFETY: [ffi] the host checks the buffer and reports a fault.
                 let r = unsafe {
                     libc::pwrite(
                         f.as_raw_fd(),

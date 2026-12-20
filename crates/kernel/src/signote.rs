@@ -608,7 +608,7 @@ pub const SIGNALS_THREAD: usize = 24;
 fn answer_signals(caller: i32, token: u64) {
     let name = mem_name(caller, token);
     let saved = crate::host::last_errno();
-    // SAFETY: a NUL-terminated name; the object mapped whole for the
+    // SAFETY: [ffi] a NUL-terminated name; the object mapped whole for the
     // duration, every access within its size.
     unsafe {
         let fd = libc::shm_open(name.as_ptr().cast(), libc::O_RDWR, 0 as libc::c_uint);
@@ -698,7 +698,7 @@ unsafe extern "C" {
 fn answer_mem(caller: i32, token: u64) {
     let name = mem_name(caller, token);
     let saved = crate::host::last_errno();
-    // SAFETY: a NUL-terminated name; the object mapped whole for the
+    // SAFETY: [guest] a NUL-terminated name; the object mapped whole for the
     // duration, every access within its size; the host copies check the
     // addresses they are given.
     unsafe {
@@ -1087,7 +1087,7 @@ pub struct Reply {
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        // SAFETY: the socket made for this reply, and its path.
+        // SAFETY: [ffi] the socket made for this reply, and its path.
         unsafe {
             libc::close(self.sock);
             if let Ok(c) = std::ffi::CString::new(self.path.clone()) {
@@ -1206,7 +1206,7 @@ fn bound_socket(token: u64) -> Option<Reply> {
         // anything else.
         let slash = path.iter().rposition(|&b| b == b'/')?;
         let d = std::ffi::CString::new(&path[..slash]).ok()?;
-        // SAFETY: a NUL-terminated path; zeroed bytes are a valid `stat`.
+        // SAFETY: [ffi] a NUL-terminated path; zeroed bytes are a valid `stat`.
         unsafe {
             libc::mkdir(d.as_ptr(), 0o700);
             let mut st: libc::stat = std::mem::zeroed();
@@ -1222,7 +1222,7 @@ fn bound_socket(token: u64) -> Option<Reply> {
     let sock = crate::host::sys::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
     let sock = crate::fdtable::reserve(sock).ok()?;
     let reply = Reply { sock, token, path };
-    // SAFETY: a valid address of the length given.
+    // SAFETY: [ffi] a valid address of the length given.
     let bound = crate::net::at_unix_path(&reply.path, |a, l| unsafe { libc::bind(sock, a, l) });
     (bound == Ok(0)).then_some(reply)
 }
@@ -1235,8 +1235,8 @@ fn answer_fd(caller: i32, fd: i32, token: u64) {
     let mut path = [0u8; SUN_PATH];
     let Some(len) = reply_path(caller, token, &mut path) else { return };
     let saved = crate::host::last_errno();
-    // SAFETY: zeroed bytes are a valid `sockaddr_un`, `msghdr` and control
-    // buffer; plain host calls on a socket made and closed here, and on
+    // SAFETY: [ffi] zeroed bytes are a valid `sockaddr_un`, `msghdr` and
+    // control buffer; plain host calls on a socket made and closed here, and on
     // the guest's descriptor `fd`, only sent.
     unsafe {
         let s = libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
@@ -1295,7 +1295,7 @@ fn answer_fd(caller: i32, fd: i32, token: u64) {
 pub fn receive_fd(sock: i32) -> (Option<crate::host::HostErrno>, i32) {
     let mut answer: i32 = 0;
     let mut ctl = [0u64; 4];
-    // SAFETY: zeroed bytes are a valid `msghdr`; buffers of their stated
+    // SAFETY: [ffi] zeroed bytes are a valid `msghdr`; buffers of their stated
     // lengths; the control data read as the host wrote it.
     unsafe {
         let mut iov = libc::iovec { iov_base: (&mut answer as *mut i32).cast(), iov_len: 4 };

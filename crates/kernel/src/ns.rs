@@ -200,7 +200,7 @@ pub const HOST_NAME_MAX: usize = 64;
 /// `/proc/sys/kernel/hostname` agree.
 pub fn host_name() -> Vec<u8> {
     let mut host = [0u8; 256];
-    // SAFETY: `host` is a valid buffer of its length.
+    // SAFETY: [ffi] `host` is a valid buffer of its length.
     if unsafe { libc::gethostname(host.as_mut_ptr().cast(), host.len()) } != 0 {
         return b"localhost".to_vec();
     }

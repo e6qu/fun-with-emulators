@@ -133,7 +133,7 @@ fn notify() -> std::sync::MutexGuard<'static, Vec<Option<Notify>>> {
 fn wake() {
     let w = WAKE_W.load(Ordering::Acquire);
     if w >= 0 {
-        // SAFETY: a byte from a valid buffer to fwe's pipe; a full pipe
+        // SAFETY: [ffi] a byte from a valid buffer to fwe's pipe; a full pipe
         // already wakes the thread.
         unsafe { libc::write(w, [1u8].as_ptr().cast(), 1) };
     }
@@ -173,7 +173,7 @@ fn run(r: i32) {
             // Soon: sleep it out (the pipe's wait counts milliseconds).
             Some(ns) if ns < 2_000_000 => {
                 let ts = libc::timespec { tv_sec: 0, tv_nsec: ns as libc::c_long };
-                // SAFETY: a valid request; no remainder wanted.
+                // SAFETY: [ffi] a valid request; no remainder wanted.
                 unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
             }
             _ => {
@@ -236,7 +236,7 @@ fn raise(id: usize, n: &Notify) {
         if let Some(host) = crate::thread::post_thread(n.tid, n.signo, info)
             && host != 0 as libc::pthread_t
         {
-            // SAFETY: a registered thread of this process.
+            // SAFETY: [ffi] a registered thread of this process.
             unsafe { libc::pthread_kill(host, crate::host::WAKE_SIGNAL) };
         }
     } else {

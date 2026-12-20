@@ -26,7 +26,7 @@ pub fn dir() -> Result<Vec<u8>, i32> {
     }
     let d = crate::mounts::join(&crate::fs::shm::user_dir()?, b"nodes");
     let c = CString::new(d.clone()).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated path in fwe's private directory.
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
     unsafe { libc::mkdir(c.as_ptr(), 0o700) };
     Ok(DIR.get_or_init(|| d).clone())
 }
@@ -179,7 +179,7 @@ pub fn make(d: &StoreDir, ino: Ino, kind: u32) -> Result<(), i32> {
     }
     let c = CString::new(path(d.fs.id, ino)?).map_err(|_| errno::EINVAL)?;
     crate::host::sys::unlink(&c);
-    // SAFETY: a NUL-terminated path in fwe's private directory.
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
     if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }

@@ -133,7 +133,7 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
 
 fn apply_open_flags(fd: i32, linux_flags: u64) {
     use fwe_abi::fcntl;
-    // SAFETY: plain host calls on a fresh descriptor.
+    // SAFETY: [ffi] plain host calls on a fresh descriptor.
     unsafe {
         if linux_flags & fcntl::O_CLOEXEC != 0 {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -148,7 +148,7 @@ fn apply_open_flags(fd: i32, linux_flags: u64) {
 /// Open `/dev/ptmx`: allocate a pty master. Of the guest's open flags
 /// `linux_flags`, only `O_CLOEXEC` and `O_NONBLOCK` act on the master.
 pub fn open_master(linux_flags: u64) -> i64 {
-    // SAFETY: plain host calls to allocate and unlock a pty.
+    // SAFETY: [ffi] plain host calls to allocate and unlock a pty.
     unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         if m < 0 {
@@ -200,7 +200,7 @@ fn hold_slave(path: &[u8]) -> Result<i32, i32> {
         return Ok(-1);
     }
     let c = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let fd = unsafe {
         libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC)
     };
@@ -348,7 +348,7 @@ pub fn open_slave(n: u32, host_flags: i32) -> i64 {
     };
     let mut c = path;
     c.push(0);
-    // SAFETY: `c` is a NUL-terminated host path.
+    // SAFETY: [ffi] `c` is a NUL-terminated host path.
     let fd = unsafe { libc::open(c.as_ptr() as *const libc::c_char, host_flags) };
     if fd < 0 {
         return last_error();
@@ -385,7 +385,7 @@ pub fn ptsnum(master_fd: i32) -> Option<u32> {
 /// slave's last holder).
 pub fn try_close(fd: i32) -> Option<i64> {
     let m = PTYS.if_used()?.as_mut()?.masters.remove(&fd)?;
-    // SAFETY: `fd` is a master we allocated, `m.keep` fwe's hold of its
+    // SAFETY: [ffi] `fd` is a master we allocated, `m.keep` fwe's hold of its
     // slave.
     unsafe {
         if m.keep >= 0 {
@@ -413,7 +413,7 @@ mod tests {
 
         // Data written to the master appears on the slave. A trailing newline
         // flushes the default canonical line discipline.
-        // SAFETY: valid fds and buffers.
+        // SAFETY: [ffi] valid fds and buffers.
         unsafe {
             assert_eq!(libc::write(m as i32, b"hi\n".as_ptr() as *const _, 3), 3);
             let mut buf = [0u8; 8];
@@ -452,7 +452,7 @@ mod tests {
     fn read_master(m: i32, buf: &mut [u8]) -> i64 {
         let (p, n) = (buf.as_mut_ptr(), buf.len());
         let host = || {
-            // SAFETY: a valid descriptor and buffer.
+            // SAFETY: [ffi] a valid descriptor and buffer.
             let r = unsafe { libc::read(m, p.cast(), n) };
             crate::host::ret(r as i64)
         };
@@ -472,8 +472,8 @@ mod tests {
         let n = ptsnum(m).unwrap();
         let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY) as i32;
         assert!(s >= 0);
-        // SAFETY: zeroed bytes are a valid termios, filled and set raw (the
-        // byte reaches the master as it is); one byte from a valid buffer;
+        // SAFETY: [ffi] zeroed bytes are a valid termios, filled and set raw
+        // (the byte reaches the master as it is); one byte from a valid buffer;
         // then the slave closed.
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
@@ -514,7 +514,7 @@ mod tests {
         let n = ptsnum(m).unwrap();
         let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY) as i32;
         assert!(s >= 0, "open_slave: {s}");
-        // SAFETY: valid descriptors and buffers.
+        // SAFETY: [ffi] valid descriptors and buffers.
         unsafe {
             assert_eq!(libc::write(s, b"hi\n".as_ptr().cast(), 3), 3);
             libc::close(s);

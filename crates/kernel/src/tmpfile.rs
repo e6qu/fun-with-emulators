@@ -53,7 +53,7 @@ pub fn exiting() {
 #[inline(never)]
 fn unlink_all() {
     for (_, path, _) in names().drain(..) {
-        // SAFETY: a NUL-terminated host path of a file fwe made.
+        // SAFETY: [ffi] a NUL-terminated host path of a file fwe made.
         unsafe { libc::unlink(path.as_ptr()) };
     }
 }
@@ -122,24 +122,24 @@ pub fn closed(fd: i32) {
 /// Directory `name` in directory `parent` holds hidden names only (and
 /// some): remove them. Whether it did.
 pub fn clear_hidden(parent: i32, name: &std::ffi::CStr) -> bool {
-    // SAFETY: a valid directory descriptor and a NUL-terminated name.
+    // SAFETY: [ffi] a valid directory descriptor and a NUL-terminated name.
     let dir = unsafe {
         libc::openat(parent, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
     };
     if dir < 0 {
         return false;
     }
-    // SAFETY: a fresh duplicate for the listing, which closes it.
+    // SAFETY: [ffi] a fresh duplicate for the listing, which closes it.
     let list = unsafe { libc::fdopendir(libc::dup(dir)) };
     let mut names = Vec::new();
     let mut only_hidden = !list.is_null();
     while !list.is_null() {
-        // SAFETY: an open directory stream.
+        // SAFETY: [ffi] an open directory stream.
         let e = unsafe { libc::readdir(list) };
         if e.is_null() {
             break;
         }
-        // SAFETY: a NUL-terminated name in the entry just read.
+        // SAFETY: [ffi] a NUL-terminated name in the entry just read.
         let n = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_owned();
         match n.as_bytes() {
             b"." | b".." => {}
@@ -148,16 +148,16 @@ pub fn clear_hidden(parent: i32, name: &std::ffi::CStr) -> bool {
         }
     }
     if !list.is_null() {
-        // SAFETY: the stream opened above.
+        // SAFETY: [ffi] the stream opened above.
         unsafe { libc::closedir(list) };
     }
     let cleared = only_hidden && !names.is_empty();
     if cleared {
         for n in &names {
-            // SAFETY: a NUL-terminated name in the directory open as `dir`;
-            // one being made might be a directory.
+            // SAFETY: [ffi] a NUL-terminated name in the directory open as
+            // `dir`; one being made might be a directory.
             if unsafe { libc::unlinkat(dir, n.as_ptr(), 0) } != 0 {
-                // SAFETY: as above.
+                // SAFETY: [ffi] as above.
                 unsafe { libc::unlinkat(dir, n.as_ptr(), libc::AT_REMOVEDIR) };
             }
         }

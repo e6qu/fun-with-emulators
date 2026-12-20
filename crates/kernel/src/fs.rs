@@ -110,7 +110,7 @@ fn dup_cloexec(fd: i32) -> Result<OwnedFd, i32> {
     if new < 0 {
         return Err(e());
     }
-    // SAFETY: `new` is a fresh owned descriptor.
+    // SAFETY: [ffi] `new` is a fresh owned descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(new) })
 }
 
@@ -394,8 +394,8 @@ impl Resolved {
         }
         let name = self.name_c()?;
         let mut target = vec![0u8; crate::uaccess::PATH_MAX];
-        // SAFETY: a NUL-terminated name in an open directory, and a buffer
-        // of its length.
+        // SAFETY: [ffi] a NUL-terminated name in an open directory, and a
+        // buffer of its length.
         let n = unsafe {
             libc::readlinkat(
                 self.dir.as_raw_fd(),
@@ -440,7 +440,7 @@ impl Resolved {
         }
         let name = self.name_c().ok()?;
         let mut st: libc::stat = crate::host::sys::zeroed();
-        // SAFETY: a live directory, a NUL-terminated name, a valid
+        // SAFETY: [ffi] a live directory, a NUL-terminated name, a valid
         // out-parameter.
         let r = unsafe {
             libc::fstatat(self.dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
@@ -541,7 +541,7 @@ impl Resolved {
         match made {
             Some(made) if matches!(made.dir, overlay::LDir::Store(_)) => self.created = Some(made),
             Some(made) if made.target() != made.name => {
-                // SAFETY: a NUL-terminated name in a live directory.
+                // SAFETY: [ffi] a NUL-terminated name in a live directory.
                 if unsafe { libc::unlinkat(self.dir.as_raw_fd(), cstr(&made.name)?.as_ptr(), 0) }
                     != 0
                 {
@@ -785,8 +785,8 @@ impl Fs {
     pub(crate) fn restore(d: &mut crate::snapshot::Dec) -> Fs {
         use std::os::fd::FromRawFd;
         let fd = d.i32();
-        // SAFETY: the parent's root descriptor, inherited at the same number
-        // and owned by nothing else in this process.
+        // SAFETY: [ffi] the parent's root descriptor, inherited at the same
+        // number and owned by nothing else in this process.
         let root = unsafe { OwnedFd::from_raw_fd(fd) };
         crate::fdtable::root_is(fd);
         let cwd = d.bytes();
@@ -879,7 +879,7 @@ impl Fs {
     /// Open `path` as the rootfs, or the host `/` when `path` is `None`.
     pub fn new(path: Option<&[u8]>) -> Result<Fs, i32> {
         let path = cstr(path.unwrap_or(b"/"))?;
-        // SAFETY: opening a directory by path.
+        // SAFETY: [ffi] opening a directory by path.
         let fd = unsafe {
             libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
         };
@@ -890,7 +890,7 @@ impl Fs {
         // reach ([`crate::fdtable::reserve_root`]).
         let root = crate::fdtable::reserve_root(fd);
         crate::host::sys::close(fd);
-        // SAFETY: `root` is a fresh owned directory descriptor.
+        // SAFETY: [ffi] `root` is a fresh owned directory descriptor.
         let root = unsafe { OwnedFd::from_raw_fd(root?) };
         let root_host = fd_path(root.as_raw_fd()).unwrap_or_else(|| b"/".to_vec());
         let shm = shm::store(&root_host).inspect_err(|&e| {
@@ -1131,7 +1131,7 @@ impl Fs {
         // In fwe's own range, out of the guest's reach (a program that
         // closes or replaces its descriptors cannot take the root).
         let root = crate::fdtable::dup_reserved(self.root.as_raw_fd())?;
-        // SAFETY: a fresh descriptor of fwe's, owned by nothing else.
+        // SAFETY: [ffi] a fresh descriptor of fwe's, owned by nothing else.
         let root = unsafe { OwnedFd::from_raw_fd(root) };
         Ok(Fs {
             root,
@@ -1978,7 +1978,8 @@ impl Fs {
             // An O_PATH stand-in: the file it names.
             Some(host) => {
                 flags = flags & fcntl::O_CLOEXEC | fcntl::O_PATH;
-                // SAFETY: a NUL-terminated path and a valid out-parameter.
+                // SAFETY: [ffi] a NUL-terminated path and a valid
+                // out-parameter.
                 unsafe { libc::lstat(host.as_ptr(), &mut st) };
             }
             None => {
@@ -2400,7 +2401,7 @@ impl Fs {
             return high;
         }
         let name = r.name_c().ok()?;
-        // SAFETY: `name` is NUL-terminated; `dir` is a live directory fd.
+        // SAFETY: [ffi] `name` is NUL-terminated; `dir` is a live directory fd.
         let fd = unsafe {
             libc::openat(r.dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC)
         };
@@ -2454,14 +2455,14 @@ impl Fs {
             return Ok(ProgramFile::Store(file, resolved.mount_flags));
         }
         let name = resolved.name_c()?;
-        // SAFETY: `name` is NUL-terminated; `dir` is a live directory fd.
+        // SAFETY: [ffi] `name` is NUL-terminated; `dir` is a live directory fd.
         let fd = unsafe {
             libc::openat(resolved.dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC)
         };
         if fd < 0 {
             return Err(e());
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
+        // SAFETY: [ffi] `fd` is a fresh owned descriptor.
         Ok(ProgramFile::Host(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
@@ -2490,7 +2491,7 @@ impl Fs {
         }
         let name = resolved.name_c().ok()?;
         let mut st: libc::stat = crate::host::sys::zeroed();
-        // SAFETY: a NUL-terminated name, a live directory fd and a valid
+        // SAFETY: [ffi] a NUL-terminated name, a live directory fd and a valid
         // out-parameter.
         let ok = unsafe { libc::fstatat(resolved.dir.as_raw_fd(), name.as_ptr(), &mut st, 0) } == 0;
         #[allow(clippy::unnecessary_cast)] // the field types differ by host
@@ -2929,14 +2930,14 @@ fn open_in_mount(v: &View, m: &Mount, rest: &[u8]) -> Result<OwnedFd, i32> {
         d
     } else {
         let top = cstr(&mounts::join(base, &m.root))?;
-        // SAFETY: opening a host directory by path.
+        // SAFETY: [ffi] opening a host directory by path.
         let fd = unsafe {
             libc::open(top.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
         };
         if fd < 0 {
             return Err(e());
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
+        // SAFETY: [ffi] `fd` is a fresh owned descriptor.
         unsafe { OwnedFd::from_raw_fd(fd) }
     };
     for comp in components(rest) {
@@ -3054,7 +3055,7 @@ pub(crate) fn empty_dir() -> Result<OwnedFd, i32> {
         None => {
             let p = mounts::join(&shm::user_dir()?, b"empty");
             let c = cstr(&p)?;
-            // SAFETY: a NUL-terminated path in fwe's private directory.
+            // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
             unsafe {
                 libc::mkdir(c.as_ptr(), 0o500);
                 libc::chmod(c.as_ptr(), 0o500);
@@ -3200,7 +3201,7 @@ fn plain_run_from(
             return None;
         }
         let rel = cstr(&names.join(&b'/')).ok()?;
-        // SAFETY: opening a directory relative to a live one; the result
+        // SAFETY: [ffi] opening a directory relative to a live one; the result
         // is checked and owned.
         let fd = unsafe {
             libc::openat(dir, rel.as_ptr(), DIR_OPEN | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC)
@@ -3208,7 +3209,7 @@ fn plain_run_from(
         if fd < 0 {
             return None;
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
+        // SAFETY: [ffi] `fd` is a fresh owned descriptor.
         let dir = unsafe { OwnedFd::from_raw_fd(fd) };
         Some((dir, (*id, end), names.len()))
     }
@@ -4090,7 +4091,7 @@ fn through_magic_link(rel: &[u8]) -> Option<(MagicLink, Vec<u8>)> {
 fn fwe_device(name: &[u8], node: crate::devnodes::Node) -> Result<Vec<u8>, i32> {
     let dir = fwe_device_dir()?;
     let d = cstr(&dir)?;
-    // SAFETY: a NUL-terminated path in fwe's private directory.
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
     unsafe { libc::mkdir(d.as_ptr(), 0o755) };
     let fd = open_host_dir(&dir)?;
     // Linux's modes: anyone can use /dev/full, only root and the disk
@@ -4118,13 +4119,13 @@ fn fixed_place(
     mount_id: u32,
 ) -> Result<Resolved, i32> {
     let dir = cstr(dir)?;
-    // SAFETY: plain host call; the result is checked and owned.
+    // SAFETY: [ffi] plain host call; the result is checked and owned.
     let fd =
         unsafe { libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(e());
     }
-    // SAFETY: `fd` is a fresh owned descriptor.
+    // SAFETY: [ffi] `fd` is a fresh owned descriptor.
     let mut r = Resolved::plain(unsafe { OwnedFd::from_raw_fd(fd) }, name);
     // Where it is in the namespace, which an open of it records.
     (r.ns_path, r.mount_flags, r.fstype, r.mount_id) = (Some(ns), mount_flags, fstype, mount_id);
@@ -4140,7 +4141,7 @@ fn dri_place(rel: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
     let dri = mounts::join(&devices, b"dri");
     for d in [&devices, &dri] {
         let c = cstr(d)?;
-        // SAFETY: a NUL-terminated path in fwe's private directory.
+        // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
         unsafe { libc::mkdir(c.as_ptr(), 0o755) };
     }
     let fd = open_host_dir(&dri)?;
@@ -4200,13 +4201,13 @@ fn split_host(host: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 fn open_host_dir(path: &[u8]) -> Result<OwnedFd, i32> {
     let p = cstr(path)?;
-    // SAFETY: opening a host directory by path.
+    // SAFETY: [ffi] opening a host directory by path.
     let fd =
         unsafe { libc::open(p.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(e());
     }
-    // SAFETY: `fd` is a fresh owned descriptor.
+    // SAFETY: [ffi] `fd` is a fresh owned descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -4583,7 +4584,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
                 | libc::O_NOFOLLOW_ANY
                 | libc::O_NONBLOCK
                 | libc::O_NOCTTY;
-            // SAFETY: the root's descriptor and a NUL-terminated name.
+            // SAFETY: [ffi] the root's descriptor and a NUL-terminated name.
             let fd = unsafe { libc::openat(d.dir, d.name.as_ptr(), host) };
             if fd < 0 {
                 if matches!(e(), errno::ENOENT | errno::ENOTDIR) {
@@ -4592,7 +4593,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
             } else {
                 // Where a plug put it, in the guest's range once it is gone.
                 let fd = crate::fdtable::into_range(fd);
-                // SAFETY: a descriptor just opened, ours alone.
+                // SAFETY: [ffi] a descriptor just opened, ours alone.
                 let fd = unsafe { OwnedFd::from_raw_fd(fd) };
                 let mut st: libc::stat = crate::host::sys::zeroed();
                 let plain =
@@ -4613,7 +4614,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
             && let Some(d) = direct_in(&v, fcntl::AT_FDCWD as i32, &path)
         {
             let mut st: libc::stat = crate::host::sys::zeroed();
-            // SAFETY: the root's descriptor and a NUL-terminated name.
+            // SAFETY: [ffi] the root's descriptor and a NUL-terminated name.
             let r =
                 unsafe { libc::fstatat(d.dir, d.name.as_ptr(), &mut st, AT_SYMLINK_NOFOLLOW_ANY) };
             if r == 0 && !matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFLNK) {
@@ -4664,7 +4665,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
     let early = if writes {
         -1
     } else {
-        // SAFETY: as above; does not wait.
+        // SAFETY: [ffi] as above; does not wait.
         unsafe { libc::openat(at, name.as_ptr(), access | libc::O_NONBLOCK | flags_host) }
     };
     // A writer already let through by the ends opened here, the one
@@ -4685,7 +4686,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
     let mut fd = if already {
         -1
     } else {
-        // SAFETY: as above; waits for the other end.
+        // SAFETY: [ffi] as above; waits for the other end.
         unsafe { libc::openat(at, name.as_ptr(), access | flags_host) }
     };
     let err = if already { errno::EINTR } else { e() };
@@ -4693,7 +4694,8 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
         let came = fd < 0 && err == errno::EINTR && (already || came_before(early));
         if came {
             // A writer came (and maybe went): the open succeeded, as Linux's.
-            // SAFETY: fwe's own descriptor, made blocking as the guest asked.
+            // SAFETY: [ffi] fwe's own descriptor, made blocking as the guest
+            // asked.
             unsafe {
                 let fl = libc::fcntl(early, libc::F_GETFL);
                 libc::fcntl(early, libc::F_SETFL, fl & !libc::O_NONBLOCK);
@@ -5051,12 +5053,12 @@ pub fn device_of_fd(fd: i32) -> Option<Vec<u8>> {
 /// The whole contents of host file `path` ([`read_all`]).
 pub fn read_all_path(path: &[u8]) -> Result<Vec<u8>, i32> {
     let path = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(e());
     }
-    // SAFETY: a fresh descriptor this owns.
+    // SAFETY: [ffi] a fresh descriptor this owns.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     read_all(fd.as_raw_fd())
 }
@@ -5178,7 +5180,7 @@ fn pread_upto(fd: i32, off: u64, len: u64, expect: usize) -> Result<Vec<u8>, i32
         }
         let room = data.spare_capacity_mut();
         let n = room.len().min(left as usize);
-        // SAFETY: `n` bytes of the vector's allocation past its length.
+        // SAFETY: [ffi] `n` bytes of the vector's allocation past its length.
         let r = unsafe {
             libc::pread(fd, room.as_mut_ptr().cast(), n, (off + data.len() as u64) as libc::off_t)
         };
@@ -5188,7 +5190,7 @@ fn pread_upto(fd: i32, off: u64, len: u64, expect: usize) -> Result<Vec<u8>, i32
         if r == 0 {
             return Ok(data);
         }
-        // SAFETY: `pread` wrote the `r` bytes past the length.
+        // SAFETY: [ptr] `pread` wrote the `r` bytes past the length.
         unsafe { data.set_len(data.len() + r as usize) };
     }
 }
@@ -5246,8 +5248,8 @@ impl std::ops::Deref for ProgramBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match self {
-            // SAFETY: a private, read-only copy of the file's pages, which
-            // nothing here writes, mapped as long as `self` lives.
+            // SAFETY: [ptr] a private, read-only copy of the file's pages,
+            // which nothing here writes, mapped as long as `self` lives.
             ProgramBytes::Mapped(m) => unsafe { m.bytes() },
             ProgramBytes::Read(v) => v,
         }
@@ -5296,7 +5298,8 @@ pub(crate) mod shm {
                 return dir;
             }
             let mut buf = vec![0u8; 1024];
-            // SAFETY: `buf` is valid for its length; confstr NUL-terminates.
+            // SAFETY: [ffi] `buf` is valid for its length; confstr
+            // NUL-terminates.
             let n = unsafe {
                 libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len())
             };
@@ -5328,7 +5331,7 @@ pub(crate) mod shm {
         }
         let p = c(&dir).ok()?;
         let mut st: libc::stat = crate::host::sys::zeroed();
-        // SAFETY: `p` is NUL-terminated; `st` is a valid out-parameter.
+        // SAFETY: [ffi] `p` is NUL-terminated; `st` is a valid out-parameter.
         if unsafe { libc::lstat(p.as_ptr(), &mut st) } != 0 {
             return None;
         }
@@ -5345,14 +5348,14 @@ pub(crate) mod shm {
     /// it is a real directory of this user's (not a link someone planted).
     fn ensure_dir(path: &[u8], mode: libc::mode_t, private: bool) -> Result<(), i32> {
         let p = c(path)?;
-        // SAFETY: `p` is NUL-terminated.
+        // SAFETY: [ffi] `p` is NUL-terminated.
         if unsafe { libc::mkdir(p.as_ptr(), mode) } == 0 {
             // The mode as given, whatever the umask.
-            // SAFETY: as above.
+            // SAFETY: [ffi] as above.
             unsafe { libc::chmod(p.as_ptr(), mode) };
         }
         let mut st: libc::stat = crate::host::sys::zeroed();
-        // SAFETY: `p` is NUL-terminated; `st` is a valid out-parameter.
+        // SAFETY: [ffi] `p` is NUL-terminated; `st` is a valid out-parameter.
         if unsafe { libc::lstat(p.as_ptr(), &mut st) } != 0 {
             return Err(e());
         }
@@ -5406,7 +5409,8 @@ pub(crate) mod shm {
 fn readlink_at(dir: i32, name: &CString) -> Result<Vec<u8>, i32> {
     let mut buf = vec![0u8; 4096];
     loop {
-        // SAFETY: `buf` is a valid buffer of its length; `name` is NUL-terminated.
+        // SAFETY: [ffi] `buf` is a valid buffer of its length; `name` is
+        // NUL-terminated.
         let n = unsafe { libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 {
             return Err(e());
@@ -5444,8 +5448,8 @@ fn out_of_reach(dir: Arc<OwnedFd>) -> Arc<OwnedFd> {
         return dir;
     }
     match crate::fdtable::dup_transient(fd) {
-        // SAFETY: a fresh descriptor this takes ownership of; `dir` closes
-        // the old one once no one else holds it.
+        // SAFETY: [ffi] a fresh descriptor this takes ownership of; `dir`
+        // closes the old one once no one else holds it.
         Ok(high) => Arc::new(unsafe { OwnedFd::from_raw_fd(high) }),
         Err(_) => dir,
     }
@@ -5460,13 +5464,13 @@ const DIR_OPEN: i32 = libc::O_RDONLY | libc::O_DIRECTORY;
 
 /// Open `name` in `dir` as a directory, not following a final symlink.
 fn open_dir(dir: i32, name: &std::ffi::CStr) -> Result<OwnedFd, i32> {
-    // SAFETY: opening a directory relative to `dir`.
+    // SAFETY: [ffi] opening a directory relative to `dir`.
     let fd =
         unsafe { libc::openat(dir, name.as_ptr(), DIR_OPEN | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(e());
     }
-    // SAFETY: `fd` is a fresh owned descriptor.
+    // SAFETY: [ffi] `fd` is a fresh owned descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -5479,7 +5483,7 @@ pub(crate) fn fd_path(fd: i32) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
         let mut buf = [0u8; 1024]; // PATH_MAX on macOS.
-        // SAFETY: F_GETPATH fills `buf` with a NUL-terminated path.
+        // SAFETY: [ffi] F_GETPATH fills `buf` with a NUL-terminated path.
         let r = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
         if r != 0 {
             return None;
@@ -5649,9 +5653,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let fs = Fs::new(Some(root.to_str().unwrap().as_bytes())).unwrap();
-        // SAFETY: opening a host directory for comparison.
+        // SAFETY: [ffi] opening a host directory for comparison.
         let dev = unsafe { libc::open(c"/dev".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
-        // SAFETY: `dev` is a fresh descriptor.
+        // SAFETY: [ffi] `dev` is a fresh descriptor.
         let dev = unsafe { OwnedFd::from_raw_fd(dev) };
         for path in [&b"/dev/null"[..], b"/dev/./zero", b"/tmp/../dev/urandom"] {
             let r = fs.resolve(fcntl::AT_FDCWD as i32, path, true).unwrap();

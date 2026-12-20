@@ -304,8 +304,8 @@ const fn area_at(i: usize) -> usize {
 /// Area `a`'s words, zeroes until written, for the process's life.
 pub fn area(a: Area) -> &'static [AtomicU64] {
     let s = store();
-    // SAFETY: the area's bytes, inside the mapping, kept for the process's
-    // life; atomics only (every bit pattern valid).
+    // SAFETY: [shared] the area's bytes, inside the mapping, kept for the
+    // process's life; atomics only (every bit pattern valid).
     unsafe {
         std::slice::from_raw_parts(
             (s.base + area_at(a as usize)) as *const AtomicU64,
@@ -340,8 +340,8 @@ fn map() -> Result<Store, String> {
     let name = name();
     let c = std::ffi::CString::new(name.clone()).map_err(|e| e.to_string())?;
     let err = |what: &str| format!("{what} {name}: {}", std::io::Error::last_os_error());
-    // SAFETY: plain host calls; the object is the user's own (checked), and
-    // the mapping is kept for the process's life.
+    // SAFETY: [ffi] plain host calls; the object is the user's own (checked),
+    // and the mapping is kept for the process's life.
     unsafe {
         let fd = libc::shm_open(c.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600 as libc::c_uint);
         if fd < 0 {
@@ -801,8 +801,9 @@ pub fn set_hwcap(hwcap: u64, hwcap2: u64) {
 
 impl Store {
     fn at<T>(&self, offset: usize) -> &T {
-        // SAFETY: an offset inside the mapping, of a value of atomics only
-        // (every bit pattern valid), the mapping kept for the process's life.
+        // SAFETY: [shared] an offset inside the mapping, of a value of atomics
+        // only (every bit pattern valid), the mapping kept for the process's
+        // life.
         unsafe { &*((self.base + offset) as *const T) }
     }
 
@@ -932,7 +933,7 @@ impl chain::Blocks for Store {
     fn put(&self, b: u32, at: usize, bytes: &[u8]) {
         assert!(at + bytes.len() <= ROOM);
         let (_, room) = self.block(b);
-        // SAFETY: within block `b`'s room, as checked above.
+        // SAFETY: [shared] within block `b`'s room, as checked above.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room.add(at), bytes.len()) };
     }
 
@@ -941,8 +942,8 @@ impl chain::Blocks for Store {
         let (_, room) = self.block(b);
         out.reserve(n);
         let len = out.len();
-        // SAFETY: `n` bytes of block `b`'s room, as checked above, into
-        // spare capacity of `out` reserved above, then counted.
+        // SAFETY: [shared] `n` bytes of block `b`'s room, as checked above,
+        // into spare capacity of `out` reserved above, then counted.
         unsafe {
             std::ptr::copy_nonoverlapping(room.add(at), out.as_mut_ptr().add(len), n);
             out.set_len(len + n);
@@ -1014,8 +1015,8 @@ fn mailbox_in(s: &'static Store, pid: HostPid, make: bool) -> Option<&'static [A
     let e = s.entry(pid)?;
     let words = |i: u32| -> &'static [AtomicU64] {
         let at = MAILBOXES_AT + (i as usize - 1) * MAILBOX_WORDS * 8;
-        // SAFETY: mailbox `i`'s words, inside the mapping, kept for the
-        // process's life; atomics only.
+        // SAFETY: [shared] mailbox `i`'s words, inside the mapping, kept for
+        // the process's life; atomics only.
         unsafe { std::slice::from_raw_parts((s.base + at) as *const AtomicU64, MAILBOX_WORDS) }
     };
     let i = e.mailbox.load(SeqCst);
@@ -1267,7 +1268,7 @@ pub fn forget_mailbox(pid: HostPid) {
     let i = e.mailbox.swap(0, SeqCst);
     if i != 0 {
         let at = MAILBOXES_AT + (i as usize - 1) * MAILBOX_WORDS * 8;
-        // SAFETY: as in [`mailbox`].
+        // SAFETY: [shared] as in [`mailbox`].
         let w =
             unsafe { std::slice::from_raw_parts((s.base + at) as *const AtomicU64, MAILBOX_WORDS) };
         s.give_back_mailbox(i, w);
@@ -1393,7 +1394,7 @@ pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
         whole.then(|| {
             let mut out = [0u8; N];
             let (_, room) = s.block(head);
-            // SAFETY: `N` bytes of a block's room, at most `ROOM`.
+            // SAFETY: [shared] `N` bytes of a block's room, at most `ROOM`.
             unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), N) };
             out
         })
@@ -1411,8 +1412,8 @@ pub fn record_start(pid: HostPid, out: &mut [u8]) -> Option<usize> {
         let there = head != 0 && head as usize <= BLOCKS;
         if there {
             let (_, room) = s.block(head);
-            // SAFETY: `n` bytes of a block's room, at most `ROOM`, into
-            // `out`, which holds at least `n`.
+            // SAFETY: [shared] `n` bytes of a block's room, at most `ROOM`,
+            // into `out`, which holds at least `n`.
             unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), n) };
         }
         there.then_some(n)
@@ -1990,7 +1991,8 @@ fn wait(word: &AtomicU32, value: u32, timeout_ns: u64) {
             fn __ulock_wait2(op: u32, a: *mut libc::c_void, v: u64, t: u64, v2: u64) -> i32;
         }
         // `UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO`.
-        // SAFETY: waits on a word of the shared mapping while it holds `value`.
+        // SAFETY: [shared] waits on a word of the shared mapping while it holds
+        // `value`.
         unsafe {
             __ulock_wait2(3 | 0x0100_0000, word.as_ptr().cast(), value.into(), timeout_ns, 0)
         };
@@ -2001,7 +2003,7 @@ fn wait(word: &AtomicU32, value: u32, timeout_ns: u64) {
             tv_sec: (timeout_ns / 1_000_000_000) as libc::time_t,
             tv_nsec: (timeout_ns % 1_000_000_000) as libc::c_long,
         };
-        // SAFETY: a futex wait on a word of the shared mapping.
+        // SAFETY: [shared] a futex wait on a word of the shared mapping.
         unsafe {
             libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT, value, &t);
         }
@@ -2011,7 +2013,7 @@ fn wait(word: &AtomicU32, value: u32, timeout_ns: u64) {
 /// [`wait`] on a 64-bit word: while its low half reads `value`'s (every
 /// change of the words this waits on changes it).
 fn wait64(word: &AtomicU64, value: u64, timeout_ns: u64) {
-    // SAFETY: the word's low half, at its address (little-endian), an
+    // SAFETY: [shared] the word's low half, at its address (little-endian), an
     // atomic of its own size inside it.
     let low = unsafe { &*(word.as_ptr() as *const AtomicU32) };
     wait(low, value as u32, timeout_ns);
@@ -2019,7 +2021,7 @@ fn wait64(word: &AtomicU64, value: u64, timeout_ns: u64) {
 
 /// Wake whoever [`wait64`]s on `word`.
 fn wake_all64(word: &AtomicU64) {
-    // SAFETY: as in [`wait64`].
+    // SAFETY: [shared] as in [`wait64`].
     let low = unsafe { &*(word.as_ptr() as *const AtomicU32) };
     wake(low);
 }
@@ -2032,12 +2034,12 @@ fn wake(word: &AtomicU32) {
             fn __ulock_wake(op: u32, a: *mut libc::c_void, v: u64) -> i32;
         }
         // `UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL | ULF_NO_ERRNO`.
-        // SAFETY: wakes waiters on a word of the shared mapping.
+        // SAFETY: [shared] wakes waiters on a word of the shared mapping.
         unsafe { __ulock_wake(3 | 0x0000_0100 | 0x0100_0000, word.as_ptr().cast(), 0) };
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // SAFETY: a futex wake on a word of the shared mapping.
+        // SAFETY: [shared] a futex wake on a word of the shared mapping.
         unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE, i32::MAX) };
     }
 }
@@ -2099,7 +2101,7 @@ mod tests {
     #[test]
     fn a_store_being_sized_elsewhere_is_waited_for() {
         let name = std::ffi::CString::new(format!("/fwe-t{}", std::process::id())).unwrap();
-        // SAFETY: plain host calls on an object of the test's own.
+        // SAFETY: [ffi] plain host calls on an object of the test's own.
         unsafe {
             let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600);
             assert!(fd >= 0);
@@ -2120,7 +2122,7 @@ mod tests {
     #[test]
     fn a_store_its_maker_never_sized_is_sized_by_its_opener() {
         let name = std::ffi::CString::new(format!("/fwe-u{}", std::process::id())).unwrap();
-        // SAFETY: plain host calls on an object of the test's own.
+        // SAFETY: [ffi] plain host calls on an object of the test's own.
         unsafe {
             let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600);
             assert!(fd >= 0);

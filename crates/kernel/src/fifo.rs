@@ -52,7 +52,7 @@ pub fn probe(fd: i32) -> Probe {
         return Probe::Nothing;
     }
     let mut waiting: libc::c_int = 0;
-    // SAFETY: a valid out-parameter.
+    // SAFETY: [ffi] a valid out-parameter.
     if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut waiting) } == 0 && waiting > 0 {
         return Probe::Data;
     }
@@ -67,7 +67,7 @@ fn readable(fd: i32) -> bool {
     let mut set = vec![0u32; fd as usize / 32 + 1];
     set[fd as usize / 32] |= 1 << (fd % 32);
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
-    // SAFETY: `set` spans `fd + 1` bits; `tv` is a zero timeout.
+    // SAFETY: [ffi] `set` spans `fd + 1` bits; `tv` is a zero timeout.
     let n = unsafe {
         select_any(
             fd + 1,
@@ -129,7 +129,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = CString::new(dir.join("f").to_str().unwrap()).unwrap();
-        // SAFETY: plain host calls on a FIFO of this test's own.
+        // SAFETY: [ffi] plain host calls on a FIFO of this test's own.
         unsafe {
             assert_eq!(libc::mkfifo(path.as_ptr(), 0o600), 0);
             let r = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK);

@@ -134,7 +134,7 @@ fn copy_out(object: u64, off: u64, to: u64, n: u64) -> Result<(), i32> {
 /// `object`.
 fn copy_in(m: &data::Mapped, off: u64, from: u64, n: u64) -> Result<(), i32> {
     m.each(off, n, |done, p, k| {
-        // SAFETY: `k` bytes of the data's views, which `m` keeps.
+        // SAFETY: [shared] `k` bytes of the data's views, which `m` keeps.
         uaccess::read_host(from + done, unsafe { std::slice::from_raw_parts_mut(p, k as usize) })
     })
 }

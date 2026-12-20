@@ -34,7 +34,7 @@ pub(crate) fn flock(fd: u64, op: u64) -> i64 {
         };
     }
     match host::flock_op_to_host(op) {
-        // SAFETY: plain host call on a guest descriptor.
+        // SAFETY: [ffi] plain host call on a guest descriptor.
         Some(op) => ret(unsafe { libc::flock(fd as i32, op) }),
         None => err(errno::EINVAL),
     }
@@ -57,7 +57,7 @@ pub(crate) fn set_record_lock(fd: i32, cmd: u64, arg: u64) -> i64 {
         Err(e) => return err(e),
     };
     let Some(hcmd) = host::lock_cmd(cmd) else { return err(errno::EINVAL) };
-    // SAFETY: `lock` is a valid host `struct flock`.
+    // SAFETY: [ffi] `lock` is a valid host `struct flock`.
     let r = ret(unsafe { libc::fcntl(fd, hcmd, &lock) });
     // A process's lock, which any close of the file drops
     // ([`crate::reclocks`]); an open file description's is not.
@@ -431,7 +431,8 @@ impl<P: Platform> Kernel<P> {
             | nr::SPLICE
             | nr::TEE
             | nr::VMSPLICE => {
-                // SAFETY: the backend's guarantee for the guest pointers.
+                // SAFETY: [guest] the backend's guarantee for the guest
+                // pointers.
                 let r = unsafe { crate::blocking_call(n, a) }.unwrap_or(err(errno::ENOSYS));
                 crate::after_write(n, &a, r);
                 r
@@ -451,16 +452,16 @@ impl<P: Platform> Kernel<P> {
             nr::IOCTL => self.sys_ioctl(a[0], a[1], a[2]),
             nr::PPOLL => self.sys_ppoll(a[0], a[1], a[2]),
             nr::SIGNALFD4 => self.sys_signalfd4(a[0], a[1], a[2], a[3]),
-            // SAFETY: epoll_create1 takes no pointers.
+            // SAFETY: [guest] epoll_create1 takes no pointers.
             nr::EPOLL_CREATE1 => unsafe { crate::epoll::create1(a[0]) },
-            // SAFETY: the host validates the epoll_event pointer.
+            // SAFETY: [guest] the host validates the epoll_event pointer.
             nr::EPOLL_CTL => unsafe { crate::epoll::ctl(a[0], a[1], a[2], a[3]) },
             nr::MEMFD_CREATE => match uaccess::read_cstr(a[0], fwe_abi::memfd::NAME_MAX) {
                 Ok(name) => crate::memfd::create(&name, a[1], &self.creds),
                 Err(errno::ENAMETOOLONG) => err(errno::EINVAL),
                 Err(e) => err(e),
             },
-            // SAFETY: eventfd2 takes no pointers.
+            // SAFETY: [guest] eventfd2 takes no pointers.
             nr::EVENTFD2 => unsafe { crate::specialfd::eventfd2(a[0], a[1]) },
             nr::TIMER_CREATE => self.sys_timer_create(a[0], a[1], a[2]),
             nr::TIMER_SETTIME => self.sys_timer_settime(a[0], a[1], a[2], a[3]),
@@ -478,13 +479,15 @@ impl<P: Platform> Kernel<P> {
             {
                 err(errno::EPERM)
             }
-            // SAFETY: timerfd_create takes no pointers.
+            // SAFETY: [guest] timerfd_create takes no pointers.
             nr::TIMERFD_CREATE => unsafe { crate::specialfd::timerfd_create(a[0], a[1]) },
-            // SAFETY: the itimerspec pointers are validated by the host/impl.
+            // SAFETY: [guest] the itimerspec pointers are validated by the
+            // host/impl.
             nr::TIMERFD_SETTIME => unsafe {
                 crate::specialfd::timerfd_settime(a[0], a[1], a[2], a[3])
             },
-            // SAFETY: the itimerspec pointer is validated by the host/impl.
+            // SAFETY: [guest] the itimerspec pointer is validated by the
+            // host/impl.
             nr::TIMERFD_GETTIME => unsafe { crate::specialfd::timerfd_gettime(a[0], a[1]) },
 
             // Sockets. The blocking calls (connect, accept, send*, recv*) are
@@ -499,9 +502,9 @@ impl<P: Platform> Kernel<P> {
                 },
             ),
             nr::SOCKET if let Err(e) = self.may_open_socket(a[0], a[1], a[2]) => err(e),
-            // SAFETY: socket takes no pointers.
+            // SAFETY: [guest] socket takes no pointers.
             nr::SOCKET => unsafe { crate::net::socket(a[0], a[1], a[2]) },
-            // SAFETY: the sv pointer is validated by the host/impl.
+            // SAFETY: [guest] the sv pointer is validated by the host/impl.
             nr::SOCKETPAIR => unsafe { crate::net::socketpair(a[0], a[1], a[2], a[3]) },
             nr::BIND if crate::netlink::is(a[0] as i32) => {
                 crate::netlink::bind(a[0] as i32, a[1], a[2])
@@ -512,11 +515,12 @@ impl<P: Platform> Kernel<P> {
                     self.fs().umask(),
                 );
                 crate::netns::as_socket(a[0] as i32, || {
-                    // SAFETY: the sockaddr pointer is validated by the host/impl.
+                    // SAFETY: [guest] the sockaddr pointer is validated by the
+                    // host/impl.
                     unsafe { crate::net::bind(a[0], a[1], a[2], may_low, umask) }
                 })
             }
-            // SAFETY: no pointers.
+            // SAFETY: [guest] no pointers.
             nr::LISTEN => unsafe { crate::net::listen(a[0], a[1]) },
             nr::GETSOCKNAME if crate::netlink::is(a[0] as i32) => {
                 crate::netlink::getname(a[0] as i32, a[1], a[2], false)
@@ -524,11 +528,11 @@ impl<P: Platform> Kernel<P> {
             nr::GETPEERNAME if crate::netlink::is(a[0] as i32) => {
                 crate::netlink::getname(a[0] as i32, a[1], a[2], true)
             }
-            // SAFETY: the out pointers are validated by the host/impl.
+            // SAFETY: [guest] the out pointers are validated by the host/impl.
             nr::GETSOCKNAME => crate::netns::as_socket(a[0] as i32, || unsafe {
                 crate::net::getname(a[0], a[1], a[2], false)
             }),
-            // SAFETY: the out pointers are validated by the host/impl.
+            // SAFETY: [guest] the out pointers are validated by the host/impl.
             nr::GETPEERNAME => crate::netns::as_socket(a[0] as i32, || unsafe {
                 crate::net::getname(a[0], a[1], a[2], true)
             }),
@@ -547,14 +551,14 @@ impl<P: Platform> Kernel<P> {
             {
                 crate::netlink::getsockopt(a[0] as i32, a[1], a[2], a[3], a[4])
             }
-            // SAFETY: the option buffer is validated by the host/impl.
+            // SAFETY: [guest] the option buffer is validated by the host/impl.
             nr::SETSOCKOPT => unsafe {
                 let admin = self.creds.has_in(&crate::netns::owner(), crate::caps::CAP_NET_ADMIN);
                 crate::net::setsockopt(a[0], a[1], a[2], a[3], a[4], admin)
             },
-            // SAFETY: the out buffers are validated by the host/impl.
+            // SAFETY: [guest] the out buffers are validated by the host/impl.
             nr::GETSOCKOPT => unsafe { crate::net::getsockopt(a[0], a[1], a[2], a[3], a[4]) },
-            // SAFETY: no pointers.
+            // SAFETY: [guest] no pointers.
             nr::SHUTDOWN => unsafe { crate::net::shutdown(a[0], a[1]) },
 
             // Files and directories.
@@ -609,7 +613,7 @@ impl<P: Platform> Kernel<P> {
             // Every file system's writes, the host's `sync`: a file
             // system of a descriptor is the host's too.
             nr::SYNC => {
-                // SAFETY: plain host call.
+                // SAFETY: [ffi] plain host call.
                 unsafe { libc::sync() };
                 0
             }
@@ -618,7 +622,7 @@ impl<P: Platform> Kernel<P> {
                     return err(errno::EBADF);
                 }
                 let _ = crate::loopdev::fsync(a[0] as i32);
-                // SAFETY: plain host call.
+                // SAFETY: [ffi] plain host call.
                 unsafe { libc::sync() };
                 0
             }
@@ -689,7 +693,7 @@ impl<P: Platform> Kernel<P> {
                 {
                     return err(errno::EACCES);
                 }
-                // SAFETY: plain host call.
+                // SAFETY: [ffi] plain host call.
                 let r = ret(unsafe { libc::setpgid(pid, pgid) });
                 if r == 0 {
                     crate::procreg::record_pgid(HostPid::new(pid).unwrap_or_else(crate::host::pid));
@@ -941,7 +945,7 @@ impl<P: Platform> Kernel<P> {
             nr::SETTIMEOFDAY => self.sys_settimeofday(a[0], a[1]),
             nr::ADJTIMEX => self.sys_adjtimex(a[0]),
             nr::NANOSLEEP => {
-                // SAFETY: the arguments are checked guest pointers.
+                // SAFETY: [guest] the arguments are checked guest pointers.
                 unsafe { clock_nanosleep(clock::CLOCK_MONOTONIC, 0, a[0], a[1]) }
             }
             nr::CLOCK_NANOSLEEP => self.sys_clock_nanosleep(a[0], a[1], a[2], a[3]),
@@ -1137,7 +1141,7 @@ impl<P: Platform> Kernel<P> {
                     _ => return err(errno::EINVAL),
                 };
                 let mut usage: libc::rusage = crate::host::sys::zeroed();
-                // SAFETY: `usage` is a valid out-parameter.
+                // SAFETY: [ffi] `usage` is a valid out-parameter.
                 if unsafe { libc::getrusage(who, &mut usage) } != 0 {
                     return last_error();
                 }
@@ -1155,7 +1159,7 @@ impl<P: Platform> Kernel<P> {
                         tv_usec: ((ns % 1_000_000_000) / 1000) as libc::suseconds_t,
                     };
                     let maxrss = usage.ru_maxrss;
-                    // SAFETY: an all-zero rusage is a valid value.
+                    // SAFETY: [ptr] an all-zero rusage is a valid value.
                     usage = unsafe { std::mem::zeroed() };
                     (usage.ru_utime, usage.ru_stime, usage.ru_maxrss) =
                         (tv(user), tv(system), maxrss);
@@ -1171,7 +1175,8 @@ impl<P: Platform> Kernel<P> {
                 };
                 let usage = |who| {
                     let mut u: libc::rusage = crate::host::sys::zeroed();
-                    // SAFETY: an all-zero rusage is a valid out-parameter.
+                    // SAFETY: [ffi] an all-zero rusage is a valid
+                    // out-parameter.
                     unsafe { libc::getrusage(who, &mut u) };
                     u
                 };
@@ -1192,7 +1197,7 @@ impl<P: Platform> Kernel<P> {
             nr::GETTIMEOFDAY => {
                 // The C library fills these in itself, unchecked: copy out.
                 let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
-                // SAFETY: `tv` is a valid out-parameter.
+                // SAFETY: [ffi] `tv` is a valid out-parameter.
                 unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
                 if a[0] != 0 {
                     guest!(uaccess::write(a[0], [tv.tv_sec, host::usec(tv)]));
@@ -1368,7 +1373,7 @@ impl<P: Platform> Kernel<P> {
         if crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
             return err(errno::EBADF);
         }
-        // SAFETY: every arm is a plain host call on a guest descriptor.
+        // SAFETY: [guest] every arm is a plain host call on a guest descriptor.
         unsafe {
             match cmd {
                 fcntl::F_DUPFD | fcntl::F_DUPFD_CLOEXEC
@@ -1704,8 +1709,8 @@ impl<P: Platform> Kernel<P> {
             guest!(uaccess::write(arg, 256i32));
             return 0;
         }
-        // SAFETY: in every arm the argument layouts match the host's; the host
-        // validates guest pointers.
+        // SAFETY: [guest] in every arm the argument layouts match the host's;
+        // the host validates guest pointers.
         unsafe {
             match req {
                 ioctl::TIOCGWINSZ => {
@@ -1798,12 +1803,12 @@ impl<P: Platform> Kernel<P> {
     }
 
     fn sys_ppoll(&mut self, fds: u64, nfds: u64, timeout: u64) -> i64 {
-        // SAFETY: the guest passed the array and timeout pointers.
+        // SAFETY: [guest] the guest passed the array and timeout pointers.
         unsafe { ppoll(fds, nfds, timeout) }
     }
 
     fn sys_uname(&self, buf: u64) -> i64 {
-        // SAFETY: zeroed bytes are a valid `Utsname`.
+        // SAFETY: [ptr] zeroed bytes are a valid `Utsname`.
         let mut u: Utsname = unsafe { std::mem::zeroed() };
         fill(&mut u.sysname, b"Linux");
         let (host, domain) = match self.fs_opt() {
@@ -2223,7 +2228,7 @@ impl<P: Platform> Kernel<P> {
         let Ok(cname) = std::ffi::CString::new(host_name) else { return err(errno::ENODEV) };
         match req {
             SIOCGIFINDEX => {
-                // SAFETY: a NUL-terminated name.
+                // SAFETY: [ffi] a NUL-terminated name.
                 let index = unsafe { libc::if_nametoindex(cname.as_ptr()) };
                 if index == 0 {
                     return err(errno::ENODEV);
@@ -2234,7 +2239,7 @@ impl<P: Platform> Kernel<P> {
             SIOCGIFNAME => {
                 let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
                 let mut buf = [0u8; libc::IF_NAMESIZE];
-                // SAFETY: `buf` holds IF_NAMESIZE bytes.
+                // SAFETY: [ffi] `buf` holds IF_NAMESIZE bytes.
                 if unsafe { libc::if_indextoname(index, buf.as_mut_ptr().cast()) }.is_null() {
                     return err(errno::ENODEV);
                 }
@@ -2251,7 +2256,7 @@ impl<P: Platform> Kernel<P> {
                 let mut h = [0u8; 32];
                 h[..cname.as_bytes().len()].copy_from_slice(cname.as_bytes());
                 let host_req = if req == SIOCGIFFLAGS { 0xc020_6911u64 } else { 0xc020_6933u64 };
-                // SAFETY: a 32-byte ifreq for the host call.
+                // SAFETY: [ffi] a 32-byte ifreq for the host call.
                 if unsafe { libc::ioctl(fd, host_req as libc::c_ulong, h.as_mut_ptr()) } < 0 {
                     return host::last_error();
                 }
@@ -2649,7 +2654,7 @@ impl<P: Platform> Kernel<P> {
                 rlim_cur: host::rlim_to_host(n.rlim_cur),
                 rlim_max: host::rlim_to_host(n.rlim_max),
             };
-            // SAFETY: `r` is a valid in-parameter.
+            // SAFETY: [ffi] `r` is a valid in-parameter.
             if unsafe { libc::setrlimit(hres as _, &r) } != 0 {
                 return last_error();
             }
@@ -2753,7 +2758,7 @@ impl<P: Platform> Kernel<P> {
                     rlim_cur: host::rlim_to_host(value.rlim_cur),
                     rlim_max: host::rlim_to_host(value.rlim_max),
                 };
-                // SAFETY: `r` is a valid in-parameter.
+                // SAFETY: [ffi] `r` is a valid in-parameter.
                 unsafe { libc::setrlimit(hres as _, &r) };
             }
         }
@@ -2787,7 +2792,7 @@ impl<P: Platform> Kernel<P> {
     }
 
     fn sys_clock_nanosleep(&mut self, id: u64, flags: u64, req: u64, rem: u64) -> i64 {
-        // SAFETY: the guest passed valid request/remain pointers.
+        // SAFETY: [guest] the guest passed valid request/remain pointers.
         unsafe { clock_nanosleep(id, flags, req, rem) }
     }
 
@@ -2915,7 +2920,7 @@ impl<P: Platform> Kernel<P> {
 /// # Safety
 /// The set and timeout pointers are null or reference guest memory.
 pub(crate) unsafe fn pselect6(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
-    // SAFETY: the caller's guarantee, passed on.
+    // SAFETY: [guest] the caller's guarantee, passed on.
     with_remaining(timeout, || unsafe { pselect6_wait(nfds, sets, timeout) })
 }
 
@@ -3335,7 +3340,7 @@ impl FlagFile<'_> {
     /// directory), else `ENOTTY`.
     fn stat(self) -> Result<libc::stat, i32> {
         let mut st: libc::stat = crate::host::sys::zeroed();
-        // SAFETY: an all-zero `stat` is a valid out-parameter; a
+        // SAFETY: [ffi] an all-zero `stat` is a valid out-parameter; a
         // NUL-terminated name in a live directory.
         let r = unsafe {
             match self {
@@ -3421,10 +3426,10 @@ impl FlagFile<'_> {
     /// Give it the host flags `flags`.
     fn chflags(self, flags: u32) -> Result<(), i32> {
         let r = match self {
-            // SAFETY: a plain host call on a descriptor.
+            // SAFETY: [ffi] a plain host call on a descriptor.
             FlagFile::Fd(fd) => unsafe { libc::fchflags(fd, flags) },
             FlagFile::At(dir, name) => host::at_path(dir, name, |p| {
-                // SAFETY: a NUL-terminated path, the name itself.
+                // SAFETY: [ffi] a NUL-terminated path, the name itself.
                 unsafe { libc::lchflags(p.as_ptr(), flags) }
             })?,
         };
@@ -3540,7 +3545,7 @@ fn linux_revents(p: &mut libc::pollfd) {
             p.revents &= !(libc::POLLPRI | libc::POLLRDBAND);
             let mut queued: libc::c_int = 0;
             if p.revents & libc::POLLHUP != 0
-                // SAFETY: a valid out-parameter for FIONREAD.
+                // SAFETY: [ffi] a valid out-parameter for FIONREAD.
                 && unsafe { libc::ioctl(p.fd, libc::FIONREAD, &mut queued) } == 0
                 && queued == 0
             {
@@ -3705,7 +3710,7 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
 /// `fds` MUST point to `nfds` guest `pollfd`s and `timeout`, when non-null, to
 /// a guest `Timespec`, where the time left is written back.
 pub(crate) unsafe fn ppoll(fds: u64, nfds: u64, timeout: u64) -> i64 {
-    // SAFETY: the caller's guarantee, passed on.
+    // SAFETY: [guest] the caller's guarantee, passed on.
     with_remaining(timeout, || unsafe { ppoll_wait(fds, nfds, timeout) })
 }
 
@@ -3739,7 +3744,7 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
     };
     // `struct pollfd` is laid out as the host's; its events are translated below.
     let mut set = vec![libc::pollfd { fd: 0, events: 0, revents: 0 }; nfds as usize];
-    // SAFETY: a `pollfd` is plain data, as many bytes as the guest's.
+    // SAFETY: [ptr] a `pollfd` is plain data, as many bytes as the guest's.
     let bytes = unsafe {
         std::slice::from_raw_parts_mut(
             set.as_mut_ptr().cast::<u8>(),
@@ -3851,7 +3856,7 @@ fn read_hangup(fd: i32, asked: i16, revents: i16) -> i16 {
     let mut ty: libc::c_int = 0;
     let mut tl = size_of::<libc::c_int>() as libc::socklen_t;
     let mut b = 0u8;
-    // SAFETY: valid out-parameters; a peek of at most a byte, not waited
+    // SAFETY: [ffi] valid out-parameters; a peek of at most a byte, not waited
     // for.
     let ended = unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&mut ty as *mut i32).cast(), &mut tl)
@@ -3879,7 +3884,7 @@ fn host_ipv4_addrs() -> Vec<(Vec<u8>, [u8; 4], [u8; 4])> {
 
 /// The host interface index of `name` (0: none).
 fn host_index(name: &std::ffi::CStr) -> u32 {
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     unsafe { libc::if_nametoindex(name.as_ptr()) }
 }
 
@@ -4068,7 +4073,7 @@ impl<P: Platform> Kernel<P> {
                 err(errno::EACCES)
             } else if h != me && crate::procreg::read(h).is_none() {
                 // A process fwe did not start: as far as the host lets.
-                // SAFETY: plain host call.
+                // SAFETY: [ffi] plain host call.
                 ret(unsafe { libc::setpriority(libc::PRIO_PROCESS, h.get() as libc::id_t, nice) })
             } else if crate::procreg::set_nice(h, nice).is_err() {
                 err(errno::ESRCH)
@@ -4221,7 +4226,7 @@ mod itimer {
             return Err(errno::EINVAL);
         }
         let mut h: libc::itimerval = crate::host::sys::zeroed();
-        // SAFETY: a valid out-parameter.
+        // SAFETY: [ffi] a valid out-parameter.
         if unsafe { libc::getitimer(which as i32, &mut h) } != 0 {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
@@ -4238,7 +4243,7 @@ mod itimer {
             Itimerval { it_interval: clamp(value.it_interval), it_value: clamp(value.it_value) };
         let mut old: libc::itimerval = crate::host::sys::zeroed();
         let mut clamped = CLAMPED.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: valid in- and out-parameters.
+        // SAFETY: [ffi] valid in- and out-parameters.
         if unsafe { libc::setitimer(which as i32, &to_host(&given), &mut old) } != 0 {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
@@ -4307,7 +4312,7 @@ pub(crate) fn own_limit(res: u64) -> Result<(u64, u64), i32> {
         return Err(errno::EINVAL);
     };
     let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: `r` is a valid out-parameter.
+    // SAFETY: [ffi] `r` is a valid out-parameter.
     if unsafe { libc::getrlimit(hres as _, &mut r) } != 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
@@ -4532,7 +4537,7 @@ mod tests {
     /// Let go of a test's own mapping, which the host placed.
     fn unmap(at: u64, len: u64) {
         #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
-        // SAFETY: the test's own mapping, which nothing uses after.
+        // SAFETY: [ffi] the test's own mapping, which nothing uses after.
         unsafe {
             libc::munmap(at as *mut libc::c_void, len as usize)
         };
@@ -4650,7 +4655,7 @@ mod tests {
         let own = own_map.addr() as u64;
         assert!(crate::mm::tests_guest_pieces(own, 4 * page).is_empty());
         let byte = own as *mut u8;
-        // SAFETY: the test's own memory, mapped writable above.
+        // SAFETY: [ptr] the test's own memory, mapped writable above.
         unsafe { byte.write(7) };
         let len = 4 * page;
         assert_eq!(k.syscall(nr::MUNMAP, [own, len, 0, 0, 0, 0]), 0);
@@ -4659,7 +4664,7 @@ mod tests {
             let r = k.syscall(nr::MMAP, [own, len, rw, anon | fixed, u64::MAX, 0]);
             assert_eq!(r, err(e), "{fixed:#x}");
         }
-        // SAFETY: the test's own memory, still mapped writable.
+        // SAFETY: [ptr] the test's own memory, still mapped writable.
         unsafe {
             assert_eq!(byte.read(), 7);
             byte.write(8);
@@ -4849,7 +4854,7 @@ mod tests {
 
     #[test]
     fn uname_reports_linux() {
-        // SAFETY: zeroed bytes are a valid `Utsname`.
+        // SAFETY: [ptr] zeroed bytes are a valid `Utsname`.
         let mut u: Utsname = unsafe { std::mem::zeroed() };
         assert_eq!(kernel().syscall(nr::UNAME, [&mut u as *mut _ as u64, 0, 0, 0, 0, 0]), 0);
         assert!(u.sysname.starts_with(b"Linux\0"));
@@ -4862,7 +4867,7 @@ mod tests {
     #[test]
     fn a_terminal_has_no_urgent_data() {
         let (mut master, mut slave) = (0i32, 0i32);
-        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
         let r = unsafe {
             libc::openpty(
                 &mut master,
@@ -4981,7 +4986,7 @@ mod tests {
         assert_eq!(k.syscall(nr::VMSPLICE, [w1 as u64, iov.as_ptr() as u64, 1, 0, 0, 0]), 5);
         assert_eq!(k.syscall(nr::TEE, [r1 as u64, w2 as u64, 3, 0, 0, 0]), 3);
         let mut buf = [0u8; 8];
-        // SAFETY: valid buffers of their lengths.
+        // SAFETY: [ffi] valid buffers of their lengths.
         let (a, b) = unsafe {
             (
                 libc::read(r1, buf.as_mut_ptr().cast(), 8),
@@ -5058,7 +5063,7 @@ mod tests {
         file.write_all_at(&vec![b'a'; len], 0).unwrap();
         file.write_all_at(b"kept", 100).unwrap();
         let resident = || {
-            // SAFETY: a fresh read-only shared mapping of the file.
+            // SAFETY: [shared] a fresh read-only shared mapping of the file.
             let m = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
@@ -5071,7 +5076,7 @@ mod tests {
             };
             assert_ne!(m, libc::MAP_FAILED);
             let mut v = vec![0 as libc::c_char; 8];
-            // SAFETY: one byte for each page of the mapping.
+            // SAFETY: [ffi] one byte for each page of the mapping.
             unsafe { libc::mincore(m, len, v.as_mut_ptr()) };
             unmap(m as u64, len as u64);
             v.iter().filter(|&&b| b & 1 != 0).count()
@@ -5111,7 +5116,7 @@ mod tests {
         let _mapping = mapping_lock();
         let mut k = kernel();
         let page = k.page_size;
-        // SAFETY: a fresh anonymous mapping for the test.
+        // SAFETY: [ffi] a fresh anonymous mapping for the test.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -5124,7 +5129,7 @@ mod tests {
         };
         assert_ne!(p, libc::MAP_FAILED);
         let p = p as u64;
-        // SAFETY: writing inside the mapping.
+        // SAFETY: [ptr] writing inside the mapping.
         unsafe { (p as *mut u8).write(1) };
         let mut vec = [0xffu8; 2];
         let v = vec.as_mut_ptr() as u64;
@@ -5180,12 +5185,12 @@ mod tests {
         let t = &zero as *const _ as u64;
         let (mut r, mut w) = (bit(rd), bit(wr));
         let sets = [r.as_mut_ptr() as u64, w.as_mut_ptr() as u64, 0];
-        // SAFETY: valid sets and timeout.
+        // SAFETY: [guest] valid sets and timeout.
         assert_eq!(unsafe { pselect6(nfds, sets, t) }, 1);
         assert_eq!((r, w), ([0; 16], bit(wr)));
         assert_eq!(crate::host::sys::write(wr as i32, b"x"), 1);
         r = bit(rd);
-        // SAFETY: valid set and timeout.
+        // SAFETY: [guest] valid set and timeout.
         assert_eq!(unsafe { pselect6(nfds, [r.as_mut_ptr() as u64, 0, 0], t) }, 1);
         assert_eq!(r, bit(rd));
         crate::host::sys::close(rd as i32);
@@ -5343,11 +5348,12 @@ mod tests {
         assert_eq!(k.syscall(nr::BRK, [0; 6]), probe as i64);
         let top = probe + 3 * k.page_size + 5;
         assert_eq!(k.syscall(nr::BRK, [top, 0, 0, 0, 0, 0]), top as i64);
-        // SAFETY: the break was just extended over this byte.
+        // SAFETY: [ptr] the break was just extended over this byte.
         unsafe { ((top - 1) as *mut u8).write(7) };
         assert_eq!(k.syscall(nr::BRK, [probe, 0, 0, 0, 0, 0]), probe as i64);
         assert_eq!(k.syscall(nr::BRK, [top, 0, 0, 0, 0, 0]), top as i64);
-        // SAFETY: the break covers this byte again; released pages are zeroed.
+        // SAFETY: [ptr] the break covers this byte again; released pages are
+        // zeroed.
         assert_eq!(unsafe { ((top - 1) as *const u8).read() }, 0);
         // Beyond the reservation the break stays put.
         assert_eq!(k.syscall(nr::BRK, [probe + size + 1, 0, 0, 0, 0, 0]), top as i64);
@@ -5631,7 +5637,7 @@ mod tests {
         let anon = MAP_PRIVATE | MAP_ANONYMOUS;
         let rw = PROT_READ | PROT_WRITE;
         let p = k.syscall(nr::MMAP, [0, 2 * page, rw, anon, u64::MAX, 0]) as u64;
-        // SAFETY: the two pages just mapped.
+        // SAFETY: [ptr] the two pages just mapped.
         unsafe { std::ptr::write_bytes(p as *mut u8, 0x5a, 2 * page as usize) };
         let mut remap = |a: [u64; 5]| k.syscall(nr::MREMAP, [a[0], a[1], a[2], a[3], a[4], 0]);
         assert_eq!(remap([p + 1, page, page, 0, 0]), err(errno::EINVAL));
@@ -5642,7 +5648,7 @@ mod tests {
         );
         let q = remap([p, 2 * page, 4 * page, MREMAP_MAYMOVE, 0]) as u64;
         assert!(q as i64 > 0, "mremap: {}", q as i64);
-        // SAFETY: the four pages it now has.
+        // SAFETY: [ptr] the four pages it now has.
         let bytes = unsafe { std::slice::from_raw_parts(q as *const u8, 4 * page as usize) };
         assert!(bytes[..2 * page as usize].iter().all(|&b| b == 0x5a));
         assert!(bytes[2 * page as usize..].iter().all(|&b| b == 0));
@@ -5650,7 +5656,7 @@ mod tests {
         let to = k.syscall(nr::MMAP, [0, 4 * page, rw, anon, u64::MAX, 0]) as u64;
         let mut remap = |a: [u64; 5]| k.syscall(nr::MREMAP, [a[0], a[1], a[2], a[3], a[4], 0]);
         assert_eq!(remap([q, 4 * page, 4 * page, MREMAP_MAYMOVE | MREMAP_FIXED, to]), to as i64);
-        // SAFETY: the first page at its new place.
+        // SAFETY: [ptr] the first page at its new place.
         assert_eq!(unsafe { *(to as *const u8) }, 0x5a);
         assert_eq!(remap([q, page, page, MREMAP_MAYMOVE, 0]), err(errno::EFAULT));
         let _ = k.syscall(nr::MUNMAP, [to, 4 * page, 0, 0, 0, 0]);

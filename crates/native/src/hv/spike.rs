@@ -76,7 +76,7 @@ mod imp {
         let ram =
             fwe_kernel::hostmap::HostMap::anonymous(RAM_SIZE, libc::PROT_READ | libc::PROT_WRITE)
                 .map_err(|_| "allocating guest RAM failed".to_string())?;
-        // SAFETY: `ram` is a writable RAM_SIZE mapping, unmapped as it is
+        // SAFETY: [ffi] `ram` is a writable RAM_SIZE mapping, unmapped as it is
         // dropped after the run, whatever happened.
         unsafe { run(ram.ptr()) }
     }
@@ -85,7 +85,7 @@ mod imp {
     /// `ram` MUST point to a writable mapping of `RAM_SIZE` bytes.
     unsafe fn run(ram: *mut c_void) -> Result<Spike, String> {
         // Lay out guest memory: code at offset 0, message at MSG_OFF.
-        // SAFETY: both regions lie within the RAM_SIZE mapping.
+        // SAFETY: [guest] both regions lie within the RAM_SIZE mapping.
         unsafe {
             let code = ram as *mut u32;
             for (i, w) in GUEST.iter().enumerate() {
@@ -97,31 +97,32 @@ mod imp {
         // Creating the VM is also the capability probe: without the
         // entitlement, or on a host without hypervisor support, it fails here
         // and the caller reports it rather than crashing.
-        // SAFETY: a VM for this process; config defaulted.
+        // SAFETY: [ffi] a VM for this process; config defaulted.
         check(unsafe { hv_vm_create(std::ptr::null_mut()) }, "hv_vm_create")?;
 
         let run = || -> Result<Spike, String> {
             let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
-            // SAFETY: mapping our RAM into the guest's physical space, RWX.
+            // SAFETY: [ffi] mapping our RAM into the guest's physical space,
+            // RWX.
             let rc = unsafe { hv_vm_map(ram, BASE, RAM_SIZE, flags) };
             check(rc, "hv_vm_map")?;
 
             let mut vcpu: hv_vcpu_t = 0;
             let mut exit: *mut hv_vcpu_exit_t = std::ptr::null_mut();
-            // SAFETY: out-params for the new vCPU and its exit record.
+            // SAFETY: [ffi] out-params for the new vCPU and its exit record.
             let rc = unsafe { hv_vcpu_create(&mut vcpu, &mut exit, std::ptr::null_mut()) };
             check(rc, "hv_vcpu_create")?;
 
-            // SAFETY: `vcpu`/`exit` are from the successful create above, and
-            // `ram` is the mapping handed to `hv_vm_map`.
+            // SAFETY: [ffi] `vcpu`/`exit` are from the successful create above,
+            // and `ram` is the mapping handed to `hv_vm_map`.
             let outcome = unsafe { drive(vcpu, exit, ram) };
-            // SAFETY: the vCPU was created above.
+            // SAFETY: [ffi] the vCPU was created above.
             unsafe { hv_vcpu_destroy(vcpu) };
             outcome
         };
 
         let outcome = run();
-        // SAFETY: destroying the VM created above, regardless of outcome.
+        // SAFETY: [ffi] destroying the VM created above, regardless of outcome.
         unsafe { hv_vm_destroy() };
         outcome
     }
@@ -136,12 +137,12 @@ mod imp {
     ) -> Result<Spike, String> {
         let get = |reg: hv_reg_t| -> Result<u64, String> {
             let mut v = 0u64;
-            // SAFETY: reading a register of our vCPU into a local.
+            // SAFETY: [ffi] reading a register of our vCPU into a local.
             check(unsafe { hv_vcpu_get_reg(vcpu, reg, &mut v) }, "hv_vcpu_get_reg")?;
             Ok(v)
         };
         let set = |reg: hv_reg_t, v: u64| -> Result<(), String> {
-            // SAFETY: writing a register of our vCPU.
+            // SAFETY: [ffi] writing a register of our vCPU.
             check(unsafe { hv_vcpu_set_reg(vcpu, reg, v) }, "hv_vcpu_set_reg")
         };
 
@@ -150,9 +151,10 @@ mod imp {
 
         let mut stdout = Vec::new();
         loop {
-            // SAFETY: running our vCPU; `exit` is refreshed in place by HVF.
+            // SAFETY: [ffi] running our vCPU; `exit` is refreshed in place by
+            // HVF.
             check(unsafe { hv_vcpu_run(vcpu) }, "hv_vcpu_run")?;
-            // SAFETY: `exit` points to HVF's per-vCPU exit record.
+            // SAFETY: [shared] `exit` points to HVF's per-vCPU exit record.
             let e = unsafe { &*exit };
             if e.reason != HV_EXIT_REASON_EXCEPTION {
                 return Err(format!("unexpected vCPU exit reason {}", e.reason));
@@ -174,7 +176,8 @@ mod imp {
                     // guest-physical address inside our RAM.
                     let ret = if a1 >= BASE && a1.saturating_add(a2) <= BASE + RAM_SIZE as u64 {
                         let off = (a1 - BASE) as usize;
-                        // SAFETY: the range lies within the RAM mapping.
+                        // SAFETY: [guest] the range lies within the RAM
+                        // mapping.
                         let bytes = unsafe {
                             std::slice::from_raw_parts((ram as *const u8).add(off), a2 as usize)
                         };
@@ -196,7 +199,8 @@ mod imp {
             // Step past the HVC if HVF left PC sitting on it.
             let pc = get(HV_REG_PC)?;
             if pc >= BASE && pc < BASE + RAM_SIZE as u64 {
-                // SAFETY: reading the instruction word at PC within our RAM.
+                // SAFETY: [guest] reading the instruction word at PC within our
+                // RAM.
                 let insn =
                     unsafe { ((ram as *const u8).add((pc - BASE) as usize) as *const u32).read() };
                 if insn == HVC_0 {

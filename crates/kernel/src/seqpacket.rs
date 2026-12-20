@@ -46,7 +46,7 @@ pub fn is(fd: i32) -> bool {
 fn sockopt(fd: i32, opt: i32) -> i32 {
     let mut v: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, opt, (&mut v as *mut libc::c_int).cast(), &mut len)
     };
@@ -54,7 +54,7 @@ fn sockopt(fd: i32, opt: i32) -> i32 {
 }
 
 fn set_sockopt(fd: i32, opt: i32, v: i32) {
-    // SAFETY: a valid in-parameter.
+    // SAFETY: [ffi] a valid in-parameter.
     unsafe {
         libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&v as *const i32).cast(), 4);
     }
@@ -228,7 +228,7 @@ pub fn send(
     msg.msg_iovlen = first.len() as _;
     msg.msg_control = control.0;
     msg.msg_controllen = control.1 as _;
-    // SAFETY: the message references the header and the caller's buffers.
+    // SAFETY: [ffi] the message references the header and the caller's buffers.
     let mut sent = unsafe { libc::sendmsg(fd, &msg, host_flags) };
     if sent < 0 {
         return last_error();
@@ -241,7 +241,7 @@ pub fn send(
         let r = if crate::inject::failed(true) {
             -1
         } else {
-            // SAFETY: the rest of the same buffers.
+            // SAFETY: [ffi] the rest of the same buffers.
             unsafe { libc::writev(fd, rest.as_ptr(), rest.len() as i32) }
         };
         if r < 0 {
@@ -272,7 +272,7 @@ fn part_of(frame: &[libc::iovec], mut skip: usize, mut len: usize) -> Vec<libc::
         }
         let n = (v.iov_len - skip).min(len);
         part.push(libc::iovec {
-            // SAFETY: within the buffer.
+            // SAFETY: [ptr] within the buffer.
             iov_base: unsafe { v.iov_base.cast::<u8>().add(skip) }.cast(),
             iov_len: n,
         });
@@ -302,7 +302,7 @@ fn read_exact(
         // (A read cut short, now and then injected, takes less.)
         let want = if peek { buf.len() } else { crate::inject::short(buf.len() - at) };
         let mut v = libc::iovec {
-            // SAFETY: within `buf`.
+            // SAFETY: [ptr] within `buf`.
             iov_base: unsafe { buf.as_mut_ptr().add(at) }.cast(),
             iov_len: want,
         };
@@ -320,7 +320,7 @@ fn read_exact(
         let r = if begun && crate::inject::failed(true) {
             -1
         } else {
-            // SAFETY: a valid message header and buffers.
+            // SAFETY: [ffi] a valid message header and buffers.
             unsafe { libc::recvmsg(fd, &mut msg, flags) }
         };
         if r < 0 {
@@ -394,7 +394,7 @@ pub fn recv(
             Ok(x) => x,
             Err(e) => return fail(err(e)),
         };
-        // SAFETY: a valid buffer.
+        // SAFETY: [ffi] a valid buffer.
         let n = unsafe {
             libc::recv(fd, header.as_mut_ptr().cast(), HEADER, libc::MSG_PEEK | libc::MSG_DONTWAIT)
         };
@@ -412,7 +412,7 @@ pub fn recv(
             // Only a whole frame is a message to take now. (A blocking
             // receive takes one begun: its sender is sending the rest.)
             let mut ready: libc::c_int = 0;
-            // SAFETY: a valid out-parameter.
+            // SAFETY: [ffi] a valid out-parameter.
             unsafe { libc::ioctl(fd, libc::FIONREAD, &mut ready) };
             let len = u32::from_le_bytes(header) as usize;
             if len <= MAX && ((n as usize) < HEADER || (ready as usize) < HEADER + len) {
@@ -492,7 +492,7 @@ mod tests {
         make(sv[0]);
         make(sv[1]);
         if nonblocking {
-            // SAFETY: plain host calls on a descriptor of this test's.
+            // SAFETY: [ffi] plain host calls on a descriptor of this test's.
             unsafe {
                 libc::fcntl(
                     sv[1],

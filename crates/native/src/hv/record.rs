@@ -55,7 +55,7 @@ pub fn start(spec: &str) -> Result<(), String> {
     for part in spec.split(',').filter(|p| !p.is_empty()) {
         let fd = if let Some(path) = part.strip_prefix("file:") {
             let c = std::ffi::CString::new(path).map_err(|e| e.to_string())?;
-            // SAFETY: opening a file by a NUL-terminated path.
+            // SAFETY: [ffi] opening a file by a NUL-terminated path.
             let fd = unsafe {
                 libc::open(
                     c.as_ptr(),
@@ -77,7 +77,7 @@ pub fn start(spec: &str) -> Result<(), String> {
                 .ok_or_else(|| format!("{addr}: no IPv4 address"))?;
             let std::net::SocketAddr::V4(v4) = to else { unreachable!() };
             resolved.push(format!("udp:{v4}"));
-            // SAFETY: a UDP socket connected to `v4`, from a filled-in
+            // SAFETY: [ffi] a UDP socket connected to `v4`, from a filled-in
             // address record.
             let fd = unsafe {
                 let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
@@ -167,7 +167,7 @@ impl Line {
     pub fn new() -> Line {
         let mut l = Line { buf: [0; 400], n: 0 };
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: plain host calls.
+        // SAFETY: [ffi] plain host calls.
         let (pid, tid) = unsafe {
             libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
             let mut tid = 0u64;
@@ -253,7 +253,7 @@ impl Line {
         self.buf[self.n] = b'\n';
         let len = self.n + 1;
         for &(fd, file) in &sinks.fds {
-            // SAFETY: writing our buffer to our descriptor; F_FULLFSYNC
+            // SAFETY: [ffi] writing our buffer to our descriptor; F_FULLFSYNC
             // puts it on the disk itself, past the drive's cache.
             unsafe {
                 libc::write(fd, self.buf.as_ptr().cast(), len);

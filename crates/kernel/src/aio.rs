@@ -205,7 +205,7 @@ fn transfer_vec(fd: i32, write: bool, iov: &[libc::iovec], offset: i64, flags: u
     if flags & RWF_NOWAIT != 0 && is_stream && ready(fd, want) == 0 {
         return err(errno::EAGAIN);
     }
-    // SAFETY: host buffers of the guest's, validated; a live descriptor.
+    // SAFETY: [ffi] host buffers of the guest's, validated; a live descriptor.
     let r = unsafe {
         match (write, is_stream) {
             (false, true) => libc::readv(fd, iov.as_ptr(), n),
@@ -464,7 +464,7 @@ pub fn pgetevents(a: [u64; 6]) -> i64 {
             if sig[1] != 8 {
                 return err(errno::EINVAL);
             }
-            // SAFETY: the mask pointer is the guest's, read as a guest
+            // SAFETY: [guest] the mask pointer is the guest's, read as a guest
             // address.
             return unsafe {
                 crate::signal::with_call_mask(sig[0], || {

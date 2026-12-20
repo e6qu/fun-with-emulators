@@ -1478,7 +1478,7 @@ impl<P: Platform> Kernel<P> {
         // process's (see [`thread::post_landed`]).
         let r = match host::signal_to_host(sig).filter(|_| !owned(sig) && caught() & bit(sig) == 0)
         {
-            // SAFETY: `host_thread` is a live registered guest thread.
+            // SAFETY: [ffi] `host_thread` is a live registered guest thread.
             Some(h) if host_thread != 0 => unsafe { libc::pthread_kill(host_thread, h) },
             // Not started yet: it takes the signal at its first system call.
             Some(_) => {
@@ -1490,8 +1490,8 @@ impl<P: Platform> Kernel<P> {
                 if tid as i32 == thread::tid() || host_thread == 0 {
                     0
                 } else {
-                    // SAFETY: as above; the wake signal interrupts a blocking
-                    // call so the thread takes the signal promptly.
+                    // SAFETY: [ffi] as above; the wake signal interrupts a
+                    // blocking call so the thread takes the signal promptly.
                     unsafe { libc::pthread_kill(host_thread, host::WAKE_SIGNAL) }
                 }
             }
@@ -1581,7 +1581,7 @@ pub(crate) unsafe fn sigsuspend(set: u64, size: u64) -> i64 {
             return err(errno::EINTR);
         }
         let wait = host::host_mask_for(thread::mask());
-        // SAFETY: a valid signal set; returns after a host handler ran.
+        // SAFETY: [ffi] a valid signal set; returns after a host handler ran.
         unsafe { libc::sigsuspend(&wait) };
     }
 }
@@ -1645,7 +1645,8 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
             tv_nsec: r.subsec_nanos() as libc::c_long,
         });
         let wait = host::host_mask_for(thread::mask() & !want);
-        // SAFETY: valid signal set and timeout; no descriptors are watched.
+        // SAFETY: [ffi] valid signal set and timeout; no descriptors are
+        // watched.
         unsafe {
             libc::pselect(
                 0,

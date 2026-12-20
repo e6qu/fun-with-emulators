@@ -56,7 +56,7 @@ pub struct Lock<T> {
 /// A backend's kernel, `None` until the program is loaded.
 pub type KernelLock<P> = Lock<Option<Kernel<P>>>;
 
-// SAFETY: the value is reached only through `Shared` (many threads, `&`)
+// SAFETY: [ptr] the value is reached only through `Shared` (many threads, `&`)
 // and `Exclusive` (one thread, no `Shared` alive), as a `RwLock` shares it.
 unsafe impl<T: Send + Sync> Sync for Lock<T> {}
 
@@ -76,14 +76,14 @@ impl<T> std::ops::Deref for Exclusive<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        // SAFETY: held for writing: no other reference to the value.
+        // SAFETY: [ptr] held for writing: no other reference to the value.
         unsafe { &*self.lock.value.get() }
     }
 }
 
 impl<T> std::ops::DerefMut for Exclusive<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         unsafe { &mut *self.lock.value.get() }
     }
 }
@@ -99,7 +99,7 @@ impl<T> std::ops::Deref for Shared<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        // SAFETY: held shared: only `&` references to the value.
+        // SAFETY: [ptr] held shared: only `&` references to the value.
         unsafe { &*self.lock.value.get() }
     }
 }
@@ -192,7 +192,8 @@ impl<T> Lock<T> {
         for shard in &self.readers {
             shard.0.store(0, SeqCst);
         }
-        // SAFETY: the child's only thread holds the mutex, through `held`.
+        // SAFETY: [ptr] the child's only thread holds the mutex, through
+        // `held`.
         unsafe { self.writers.forked_child(&held._writers) };
     }
 }
@@ -580,7 +581,7 @@ mod tests {
         let held = lock.lock();
         // As another thread left them when the host forked.
         lock.readers[3].0.store(1, SeqCst);
-        // SAFETY: standing in for the child: nothing else uses the lock.
+        // SAFETY: [ptr] standing in for the child: nothing else uses the lock.
         unsafe { lock.forked_child(&held) };
         drop(held);
         drop(lock.lock());

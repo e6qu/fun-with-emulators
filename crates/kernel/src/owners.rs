@@ -74,7 +74,7 @@ pub fn apply(st: &mut libc::stat, owner: (u32, u32)) {
 pub fn keep_fd(fd: i32, owner: (u32, u32)) -> Result<(), i32> {
     let mut st = fstat(fd)?;
     if root_group_by_host(owner, &st) {
-        // SAFETY: plain host call on the caller's descriptor.
+        // SAFETY: [ffi] plain host call on the caller's descriptor.
         if unsafe { libc::fchown(fd, u32::MAX, crate::host::egid()) } != 0 {
             return Err(last());
         }
@@ -106,7 +106,7 @@ fn root_group_by_host(owner: (u32, u32), st: &libc::stat) -> bool {
 pub fn keep_at(dir: i32, name: &CStr, owner: (u32, u32)) -> Result<(), i32> {
     let mut st = fstatat(dir, name)?;
     if root_group_by_host(owner, &st) {
-        // SAFETY: a NUL-terminated name in the caller's directory, a link
+        // SAFETY: [ffi] a NUL-terminated name in the caller's directory, a link
         // itself if it is one.
         let r = unsafe {
             libc::fchownat(
@@ -179,7 +179,7 @@ fn encode(owner: (u32, u32)) -> [u8; 8] {
 #[cfg(target_os = "macos")]
 fn read_fd(fd: i32) -> Option<(u32, u32)> {
     let mut buf = [0u8; 8];
-    // SAFETY: a valid buffer of 8 bytes.
+    // SAFETY: [ffi] a valid buffer of 8 bytes.
     let n = unsafe { libc::fgetxattr(fd, ATTR.as_ptr(), buf.as_mut_ptr().cast(), 8, 0, 0) };
     decode(&buf, n)
 }
@@ -187,7 +187,7 @@ fn read_fd(fd: i32) -> Option<(u32, u32)> {
 #[cfg(target_os = "macos")]
 fn read_path(path: &CStr) -> Option<(u32, u32)> {
     let mut buf = [0u8; 8];
-    // SAFETY: a valid buffer of 8 bytes; the link itself, not followed.
+    // SAFETY: [ffi] a valid buffer of 8 bytes; the link itself, not followed.
     let n = unsafe {
         libc::getxattr(
             path.as_ptr(),
@@ -220,7 +220,7 @@ fn socket_node(path: &CStr) -> Option<libc::stat> {
 /// needs it.
 #[cfg(target_os = "macos")]
 fn mark_fd(fd: i32, st: &libc::stat, owner: Option<(u32, u32)>) -> Result<(), i32> {
-    // SAFETY: plain host calls on an open descriptor with valid buffers.
+    // SAFETY: [ffi] plain host calls on an open descriptor with valid buffers.
     unsafe {
         match owner {
             Some(o) => {
@@ -246,7 +246,8 @@ fn mark_fd(fd: i32, st: &libc::stat, owner: Option<(u32, u32)>) -> Result<(), i3
 /// [`mark_fd`] by path (a symbolic link itself).
 #[cfg(target_os = "macos")]
 fn mark_path(path: &CStr, st: &libc::stat, owner: Option<(u32, u32)>) -> Result<(), i32> {
-    // SAFETY: plain host calls on a NUL-terminated path with valid buffers.
+    // SAFETY: [ffi] plain host calls on a NUL-terminated path with valid
+    // buffers.
     unsafe {
         match owner {
             Some(o) => {

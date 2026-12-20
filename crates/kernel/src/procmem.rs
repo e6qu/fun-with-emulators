@@ -194,7 +194,8 @@ fn force_write(addr: u64, data: &[u8]) -> bool {
     let page = host & !(host_page_size - 1);
     let prot = crate::mm::host_prot_at(page);
     let writable = (prot & !libc::PROT_EXEC) | libc::PROT_WRITE | libc::PROT_READ;
-    // SAFETY: the process's own private memory, given back its protection.
+    // SAFETY: [ffi] the process's own private memory, given back its
+    // protection.
     unsafe {
         if libc::mprotect(page as *mut libc::c_void, host_page_size as usize, writable) != 0 {
             return false;
@@ -207,7 +208,7 @@ fn force_write(addr: u64, data: &[u8]) -> bool {
     if area.prot & PROT_EXEC != 0 || prot & libc::PROT_EXEC != 0 {
         flush_icache(host, data.len());
     }
-    // SAFETY: as above.
+    // SAFETY: [ffi] as above.
     unsafe { libc::mprotect(page as *mut libc::c_void, host_page_size as usize, prot) };
     r
 }
@@ -233,7 +234,7 @@ fn flush_icache(addr: u64, len: usize) {
         unsafe extern "C" {
             fn sys_icache_invalidate(start: *mut libc::c_void, len: libc::size_t);
         }
-        // SAFETY: the process's own mapped memory.
+        // SAFETY: [ffi] the process's own mapped memory.
         unsafe { sys_icache_invalidate(addr as *mut libc::c_void, len) };
     }
     #[cfg(not(target_os = "macos"))]
@@ -266,8 +267,8 @@ fn read_pagemap(pos: u64, buf: u64, len: u64) -> Result<u64, i32> {
         let host_to = uaccess::g2h(to - 1) + 1;
         let pages = (host_to - host_from).div_ceil(host_page_size) as usize;
         let mut resident = vec![0 as libc::c_char; pages];
-        // SAFETY: a range of the process's own mappings and a vector of an
-        // entry per host page in it.
+        // SAFETY: [ffi] a range of the process's own mappings and a vector of
+        // an entry per host page in it.
         let ok = unsafe {
             libc::mincore(
                 host_from as *mut libc::c_void,

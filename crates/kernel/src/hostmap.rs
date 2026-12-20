@@ -36,7 +36,7 @@ impl HostMap {
         fd: libc::c_int,
         offset: u64,
     ) -> Result<HostMap, HostErrno> {
-        // SAFETY: a new mapping where the host places it (no address, so
+        // SAFETY: [ffi] a new mapping where the host places it (no address, so
         // never over another), of the caller's descriptor or anonymous.
         let p = unsafe {
             libc::mmap(std::ptr::null_mut(), len, prot, flags, fd, offset as libc::off_t)
@@ -104,7 +104,7 @@ impl HostMap {
     /// The mapping MUST be readable, and nothing MUST write it while the
     /// slice lives (another process of a shared mapping included).
     pub unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: `len` mapped bytes at `at`, readable and unchanging as
+        // SAFETY: [ptr] `len` mapped bytes at `at`, readable and unchanging as
         // the caller ensures, for as long as `self` is borrowed.
         unsafe { std::slice::from_raw_parts(self.at as *const u8, self.len) }
     }
@@ -114,8 +114,8 @@ impl HostMap {
     /// within it (checked): the object's pages there in place of these.
     pub fn share_over(&self, at: usize, len: usize, fd: libc::c_int) -> Result<(), HostErrno> {
         assert!(at.checked_add(len).is_some_and(|end| end <= self.len), "within the mapping");
-        // SAFETY: over this mapping's own bytes (checked above), which its
-        // owner gives up to the object's pages.
+        // SAFETY: [shared] over this mapping's own bytes (checked above), which
+        // its owner gives up to the object's pages.
         let p = unsafe {
             libc::mmap(
                 (self.at + at) as *mut libc::c_void,
@@ -145,8 +145,8 @@ impl HostMap {
         prot: libc::c_int,
     ) -> Result<(), HostErrno> {
         assert!(at.checked_add(len).is_some_and(|end| end <= self.len), "within the mapping");
-        // SAFETY: over this mapping's own bytes (checked above), which its
-        // owner gives up to the object's pages.
+        // SAFETY: [shared] over this mapping's own bytes (checked above), which
+        // its owner gives up to the object's pages.
         let p = unsafe {
             libc::mmap(
                 (self.at + at) as *mut libc::c_void,
@@ -172,8 +172,8 @@ impl HostMap {
     /// of a shared mapping writes it only where the protocol it is shared
     /// for allows.)
     pub unsafe fn bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: `len` mapped bytes at `at`, borrowed mutably with `self`,
-        // as the caller ensures nothing else here reaches them.
+        // SAFETY: [ptr] `len` mapped bytes at `at`, borrowed mutably with
+        // `self`, as the caller ensures nothing else here reaches them.
         unsafe { std::slice::from_raw_parts_mut(self.at as *mut u8, self.len) }
     }
 
@@ -202,7 +202,7 @@ impl HostMap {
             if crate::room::held() && !(at >= crate::room::TOP && end <= crate::room::ANCHOR) {
                 return false;
             }
-            // SAFETY: new pages at a fixed address, which the host maps
+            // SAFETY: [ffi] new pages at a fixed address, which the host maps
             // only where nothing is (no `VM_FLAGS_OVERWRITE`): the flags
             // are `VM_FLAGS_FIXED` (0) and the tag (`VM_MAKE_TAG`).
             let kr = unsafe {
@@ -243,7 +243,8 @@ impl HostMap {
 
 impl Drop for HostMap {
     fn drop(&mut self) {
-        // SAFETY: the mapping `map` made, which nothing uses past its owner.
+        // SAFETY: [ffi] the mapping `map` made, which nothing uses past its
+        // owner.
         #[expect(clippy::disallowed_methods, reason = "fwe's own mapping, in the host's window")]
         unsafe {
             libc::munmap(self.at as *mut libc::c_void, self.len)
@@ -261,7 +262,7 @@ mod tests {
         let page = crate::mm::host_page_size() as usize;
         let m = HostMap::anonymous(2 * page, libc::PROT_READ | libc::PROT_WRITE).expect("mapped");
         let at = m.addr() as u64;
-        // SAFETY: inside the writable mapping just made.
+        // SAFETY: [ptr] inside the writable mapping just made.
         unsafe { (m.ptr() as *mut u8).add(page).write(7) };
         assert!(crate::mm::region::query(at).is_some_and(|r| r.start <= at));
         drop(m);

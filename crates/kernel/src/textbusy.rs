@@ -177,7 +177,7 @@ fn holds_for_writing(pid: i32, dev: u64, ino: u64) -> bool {
     let mut n = 64usize;
     let fds = loop {
         let mut buf = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; n];
-        // SAFETY: a valid out-buffer of `n` entries.
+        // SAFETY: [ffi] a valid out-buffer of `n` entries.
         let got = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -199,7 +199,7 @@ fn holds_for_writing(pid: i32, dev: u64, ino: u64) -> bool {
     };
     let mut b = vec![0u8; VNODE_PATH_SIZE];
     fds.iter().filter(|f| f.proc_fdtype as i32 == libc::PROX_FDTYPE_VNODE).any(|f| {
-        // SAFETY: a valid out-buffer of its size.
+        // SAFETY: [ffi] a valid out-buffer of its size.
         let got = unsafe {
             libc::proc_pidfdinfo(
                 pid,

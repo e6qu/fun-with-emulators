@@ -162,7 +162,7 @@ fn tree_fd(root: &Mount) -> Result<i32, i32> {
         return crate::fs::empty_dir().map(std::os::fd::IntoRawFd::into_raw_fd);
     };
     let c = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated host path; the descriptor is the caller's.
+    // SAFETY: [ffi] a NUL-terminated host path; the descriptor is the caller's.
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
     if fd < 0 { Err(last()) } else { Ok(fd) }
 }

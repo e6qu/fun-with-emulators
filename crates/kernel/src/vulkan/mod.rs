@@ -193,7 +193,7 @@ fn unreported(index: usize, e: i32) {
 fn plain(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     let f = objects::function(driver, index, w[0]).ok_or(errno::EINVAL)?;
     outputs_writable(index, w);
-    // SAFETY: `f` is the driver's function for command `index` for the
+    // SAFETY: [guest] `f` is the driver's function for command `index` for the
     // object in `w[0]`, and `w` the command's arguments as its stub packed
     // them; the guest's pointers among them are the process's.
     let r = unsafe { generated::call(index, f, w) };
@@ -281,7 +281,8 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             let f = objects::global(driver, index);
             let mut version = 0u32;
             let r = match f {
-                // SAFETY: the driver's function, given a valid out-parameter.
+                // SAFETY: [ffi] the driver's function, given a valid
+                // out-parameter.
                 Some(f) => unsafe {
                     generated::call(index, f, &words(&[&mut version as *mut u32 as u64]))
                 },
@@ -306,7 +307,8 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             }
             let f = objects::global(driver, index).ok_or(errno::EINVAL)?;
             let list = host_extensions(|count, props| {
-                // SAFETY: the driver's function, with valid out-parameters.
+                // SAFETY: [ffi] the driver's function, with valid
+                // out-parameters.
                 unsafe { generated::call(index, f, &words(&[0, count, props])) as i32 }
             });
             vk(give_extensions(w[1], w[2], &offered(&list, Level::Instance)))
@@ -510,7 +512,7 @@ pub(super) fn device_extensions(driver: &driver::Driver, pd: u64) -> Option<Vec<
     let index = cmd::vkEnumerateDeviceExtensionProperties;
     let f = objects::function(driver, index, pd)?;
     Some(host_extensions(|count, props| {
-        // SAFETY: the driver's function, with valid out-parameters.
+        // SAFETY: [ffi] the driver's function, with valid out-parameters.
         unsafe { generated::call(index, f, &words(&[pd, 0, count, props])) as i32 }
     }))
 }

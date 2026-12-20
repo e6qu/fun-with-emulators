@@ -144,7 +144,7 @@ fn core_name(pattern: &str, sig: u64, uid: u32, gid: u32, comm: &[u8], exe: &[u8
             }
             Some(b'h') => {
                 let mut name = [0u8; 256];
-                // SAFETY: a valid buffer of its length.
+                // SAFETY: [ffi] a valid buffer of its length.
                 if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0 {
                     let n = name.iter().position(|&b| b == 0).unwrap_or(name.len());
                     out.extend_from_slice(&name[..n]);
@@ -241,7 +241,7 @@ impl Out {
         let (data, cut) = if data.len() > room { (&data[..room], true) } else { (data, false) };
         let mut done = 0;
         while done < data.len() {
-            // SAFETY: a valid buffer; fwe's descriptor of the core.
+            // SAFETY: [ffi] a valid buffer; fwe's descriptor of the core.
             let n = unsafe {
                 libc::pwrite(
                     self.fd,

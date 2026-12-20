@@ -51,7 +51,7 @@ mod host {
     )]
     unsafe fn init(m: *mut libc::pthread_mutex_t) {
         let mut attr = std::mem::MaybeUninit::<libc::pthread_mutexattr_t>::uninit();
-        // SAFETY: an attribute object initialized before use, destroyed
+        // SAFETY: [ffi] an attribute object initialized before use, destroyed
         // after; `m` as the caller promises.
         unsafe {
             let rc = libc::pthread_mutexattr_init(attr.as_mut_ptr());
@@ -85,12 +85,12 @@ mod host {
             let mine =
                 Box::into_raw(Box::new(std::mem::MaybeUninit::<libc::pthread_mutex_t>::uninit()))
                     .cast::<libc::pthread_mutex_t>();
-            // SAFETY: memory of its own, which no other thread has seen.
+            // SAFETY: [ffi] memory of its own, which no other thread has seen.
             unsafe { init(mine) };
             match self.host.compare_exchange(std::ptr::null_mut(), mine, SeqCst, SeqCst) {
                 Ok(_) => mine,
                 Err(theirs) => {
-                    // SAFETY: made above, never published: destroyed and
+                    // SAFETY: [ffi] made above, never published: destroyed and
                     // freed as it was made.
                     unsafe {
                         libc::pthread_mutex_destroy(mine);
@@ -110,7 +110,8 @@ mod host {
         )]
         pub fn lock(&self) -> FairGuard<'_> {
             let host = self.host();
-            // SAFETY: a host mutex made by `host`, alive as long as `self`.
+            // SAFETY: [ffi] a host mutex made by `host`, alive as long as
+            // `self`.
             let rc = unsafe { libc::pthread_mutex_lock(host) };
             assert_eq!(rc, 0, "pthread_mutex_lock");
             FairGuard { host, _mutex: std::marker::PhantomData }
@@ -132,7 +133,7 @@ mod host {
         )]
         pub unsafe fn forked_child(&self, _held: &FairGuard<'_>) {
             let host = self.host.load(SeqCst);
-            // SAFETY: the child's own copy of the mutex, which no other
+            // SAFETY: [ffi] the child's own copy of the mutex, which no other
             // thread uses: made again in place, and taken again for the
             // guard the caller holds.
             unsafe {
@@ -153,7 +154,8 @@ mod host {
         fn drop(&mut self) {
             let p = *self.host.get_mut();
             if !p.is_null() {
-                // SAFETY: made by `host`, unheld (no guard outlives `self`).
+                // SAFETY: [ffi] made by `host`, unheld (no guard outlives
+                // `self`).
                 unsafe {
                     libc::pthread_mutex_destroy(p);
                     drop(Box::from_raw(p.cast::<std::mem::MaybeUninit<libc::pthread_mutex_t>>()));
@@ -168,7 +170,7 @@ mod host {
             unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
         )]
         fn drop(&mut self) {
-            // SAFETY: held by this thread, through this guard.
+            // SAFETY: [ffi] held by this thread, through this guard.
             let rc = unsafe { libc::pthread_mutex_unlock(self.host) };
             debug_assert_eq!(rc, 0, "pthread_mutex_unlock");
         }
@@ -285,7 +287,7 @@ mod tests {
     fn a_fork_child_holds_it_anew() {
         let m = FairMutex::new();
         let held = m.lock();
-        // SAFETY: standing in for the child: nothing else uses the mutex.
+        // SAFETY: [ptr] standing in for the child: nothing else uses the mutex.
         unsafe { m.forked_child(&held) };
         drop(held);
         drop(m.lock());

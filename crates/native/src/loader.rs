@@ -256,8 +256,8 @@ pub fn load(
             fwe_kernel::room::place(hint, whole, fwe_kernel::mm::host_page_size())
                 .ok_or_else(|| LoadError::Map(std::io::Error::from_raw_os_error(libc::ENOMEM)))?
         } else {
-            // SAFETY: a fresh inaccessible reservation; not MAP_FIXED, the
-            // address is only a hint.
+            // SAFETY: [ffi] a fresh inaccessible reservation; not MAP_FIXED,
+            // the address is only a hint.
             let p = unsafe {
                 libc::mmap(
                     hint as *mut libc::c_void,
@@ -275,8 +275,8 @@ pub fn load(
         };
         let bias = (p + front).saturating_sub(plan.start).next_multiple_of(align);
         let start = bias + plan.start - front;
-        // SAFETY: the reservation's parts outside the aligned image, let go
-        // (to the guest's room, where they are in it).
+        // SAFETY: [guest] the reservation's parts outside the aligned image,
+        // let go (to the guest's room, where they are in it).
         unsafe {
             if start > p {
                 fwe_kernel::room::unmap(p, start - p);
@@ -304,7 +304,7 @@ pub fn load(
     };
 
     for run in &plan.runs {
-        // SAFETY: replacing part of our own reservation.
+        // SAFETY: [ffi] replacing part of our own reservation.
         let p = unsafe {
             libc::mmap(
                 (run.start + bias) as *mut libc::c_void,
@@ -338,8 +338,8 @@ pub fn load(
 
     for ph in elf.loads() {
         let src = &elf.data[ph.offset as usize..(ph.offset + ph.filesz) as usize];
-        // SAFETY: the destination lies inside a run mapped read-write above;
-        // the source is the file image.
+        // SAFETY: [guest] the destination lies inside a run mapped read-write
+        // above; the source is the file image.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), (ph.vaddr + bias) as *mut u8, src.len())
         };
@@ -347,7 +347,8 @@ pub fn load(
 
     // A moved executable's absolute addresses, before its code is looked at.
     for &(at, patch) in patches.iter().flatten() {
-        // SAFETY: a place of the image, in a run mapped read-write above.
+        // SAFETY: [guest] a place of the image, in a run mapped read-write
+        // above.
         unsafe {
             match patch {
                 Patch::Word(w) => ((at + bias) as *mut u64).write_unaligned(w),
@@ -402,7 +403,7 @@ pub fn load(
         );
     }
     if let Some(key) = &image {
-        // SAFETY: the runs, mapped readable and writable above.
+        // SAFETY: [guest] the runs, mapped readable and writable above.
         unsafe { crate::prepare::keep_load_image(key, base, &runs, &arena, &translated) };
     }
     finish(elf, &plan, bias, arena, false, translated)
@@ -420,7 +421,7 @@ fn finish(
 ) -> Result<Loaded, LoadError> {
     for run in &plan.runs {
         let addr = (run.start + bias) as *mut libc::c_void;
-        // SAFETY: changing protections of the runs mapped above.
+        // SAFETY: [ffi] changing protections of the runs mapped above.
         if unsafe { libc::mprotect(addr, run.len as usize, host_prot(run.prot)) } != 0 {
             return Err(LoadError::Protect {
                 start: run.start + bias,
@@ -432,7 +433,7 @@ fn finish(
     }
     // Code that runs by translation: read to be translated, never run.
     for &(at, len) in &translated {
-        // SAFETY: pages of the runs just given their protections.
+        // SAFETY: [ffi] pages of the runs just given their protections.
         if unsafe { libc::mprotect(at as *mut libc::c_void, len as usize, libc::PROT_READ) } != 0 {
             return Err(LoadError::Protect {
                 start: at,

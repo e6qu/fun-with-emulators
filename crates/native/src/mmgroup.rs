@@ -94,7 +94,7 @@ const _: () = assert!(size_of::<Answer>() == 28);
 /// A receive right of this task's, with a send right made from it.
 fn new_port() -> Result<Port, i32> {
     let mut p: Port = 0;
-    // SAFETY: allocating a port of this task's and a send right to it.
+    // SAFETY: [ffi] allocating a port of this task's and a send right to it.
     unsafe {
         if mach_port_allocate(task(), MACH_PORT_RIGHT_RECEIVE, &mut p) != KERN_SUCCESS {
             return Err(fwe_abi::errno::ENOMEM);
@@ -106,7 +106,7 @@ fn new_port() -> Result<Port, i32> {
 
 /// Let go of receive right `p` and its send right.
 fn drop_port(p: Port) {
-    // SAFETY: rights of this task's own, no longer used.
+    // SAFETY: [ffi] rights of this task's own, no longer used.
     unsafe {
         mach_port_deallocate(task(), p);
         mach_port_mod_refs(task(), p, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -115,7 +115,7 @@ fn drop_port(p: Port) {
 
 /// Let go of send right `p`.
 fn drop_send(p: Port) {
-    // SAFETY: a send right of this task's, no longer used.
+    // SAFETY: [ffi] a send right of this task's, no longer used.
     unsafe { mach_port_deallocate(task(), p) };
 }
 
@@ -160,7 +160,7 @@ fn call(to: Port, id: i32, ports: &[Port], data: &[u8], pid: i32) -> Option<i32>
         pid: fwe_kernel::host::pid().get(),
         word: 0,
     };
-    // SAFETY: a complete message whose descriptors point at live buffers.
+    // SAFETY: [ffi] a complete message whose descriptors point at live buffers.
     let kr =
         unsafe { mach_msg(&mut m.header, MACH_SEND_MSG, size_of::<Message>() as u32, 0, 0, 0, 0) };
     if kr != KERN_SUCCESS {
@@ -169,7 +169,7 @@ fn call(to: Port, id: i32, ports: &[Port], data: &[u8], pid: i32) -> Option<i32>
     }
     let result = loop {
         let mut a = Received::<Answer>::new();
-        // SAFETY: receiving into a buffer of the size given.
+        // SAFETY: [ffi] receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
                 &mut a.message.header,
@@ -208,8 +208,8 @@ fn answer(m: &Message, result: i32) {
         },
         result,
     };
-    // SAFETY: a header and a word, to the send-once right the message came
-    // with.
+    // SAFETY: [ffi] a header and a word, to the send-once right the message
+    // came with.
     unsafe {
         mach_msg(
             &mut a.header,
@@ -247,7 +247,7 @@ pub fn share(changes: &[Change]) -> Result<(), i32> {
     let mut ports = vec![task()];
     for f in &held {
         let mut p: Port = 0;
-        // SAFETY: a send right naming the file of a descriptor of ours.
+        // SAFETY: [ffi] a send right naming the file of a descriptor of ours.
         if unsafe { fileport_makeport(std::os::fd::AsRawFd::as_raw_fd(&*f.0), &mut p) } == 0 {
             ports.push(p);
         } else {
@@ -369,8 +369,8 @@ impl fwe_kernel::mm::Source for Remote {
             .into_iter()
             .all(|(s, e)| !fwe_kernel::room::taken(s, e - s));
         let flags = if over { VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE } else { VM_FLAGS_FIXED };
-        // SAFETY: maps the source task's memory at the same address here,
-        // shared, over this process's guest memory there, which the other
+        // SAFETY: [guest] maps the source task's memory at the same address
+        // here, shared, over this process's guest memory there, which the other
         // member replaced, and the room, which nothing uses.
         let kr = unsafe {
             mach_vm_remap(
@@ -394,7 +394,7 @@ impl fwe_kernel::mm::Source for Remote {
         // as the source's is (a `MAP_SHARED` mapping, which futexes are
         // keyed on by its memory, not by this process's address).
         for (s, e, prot, shared) in regions(self.0, host, len) {
-            // SAFETY: memory just mapped here, given the source's
+            // SAFETY: [ffi] memory just mapped here, given the source's
             // protections.
             unsafe { mach_vm_protect(task(), s, e - s, 0, prot) };
             fwe_kernel::mm::region::set_shared_on_fork(s, e - s, shared);
@@ -413,7 +413,7 @@ impl fwe_kernel::mm::Source for Remote {
 fn serve(rx: Port) {
     loop {
         let mut r = Received::<Message>::new();
-        // SAFETY: receiving into a buffer of the size given.
+        // SAFETY: [ffi] receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
                 &mut r.message.header,
@@ -438,7 +438,7 @@ fn serve(rx: Port) {
         if bits & MACH_MSGH_BITS_COMPLEX == 0 || descriptors != 2 {
             continue;
         }
-        // SAFETY: the descriptors of a message just received, read once.
+        // SAFETY: [ffi] the descriptors of a message just received, read once.
         let (ports, data) = unsafe { (m.ports.take_ports(), m.data.take_bytes()) };
         match id {
             CHANGE_ID => {
@@ -512,11 +512,12 @@ fn adopt(ports: &[Port], data: &[u8]) -> i32 {
             // Out of the guest's range before a guest call can close or
             // replace its number.
             let fd = fwe_kernel::fdtable::made_aside(|| {
-                // SAFETY: a descriptor made from a file port we were sent.
+                // SAFETY: [ffi] a descriptor made from a file port we were
+                // sent.
                 unsafe { fileport_makefd(p) }
             })
             .ok()?;
-            // SAFETY: a fresh descriptor of ours, owned from here.
+            // SAFETY: [ffi] a fresh descriptor of ours, owned from here.
             let owned =
                 unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
             Some(fwe_kernel::maps::HeldFile(std::sync::Arc::new(owned)))
@@ -558,7 +559,7 @@ fn adopt(ports: &[Port], data: &[u8]) -> i32 {
                 "fwe: a change of the shared address space failed here (errno {e}): this \
                  process ends\n"
             ));
-            // SAFETY: ends this process.
+            // SAFETY: [ffi] ends this process.
             unsafe { libc::raise(libc::SIGKILL) };
             e
         }
@@ -642,7 +643,7 @@ fn prepare_as(swap: bool) -> Result<Joining, i32> {
     fwe_kernel::lazycode::settle(0, u64::MAX);
     let hello = new_port()?;
     let mut real_bootstrap: Port = 0;
-    // SAFETY: reading this task's bootstrap port and setting the one a
+    // SAFETY: [ffi] reading this task's bootstrap port and setting the one a
     // fork child inherits, put back by `admit` once the fork is made.
     unsafe {
         task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut real_bootstrap);
@@ -658,7 +659,7 @@ fn prepare_as(swap: bool) -> Result<Joining, i32> {
 /// of it, and the child answered with the members.
 pub fn admit(j: Joining, child: Option<i32>) {
     if j.swapped {
-        // SAFETY: putting back the bootstrap port `prepare` replaced.
+        // SAFETY: [ffi] putting back the bootstrap port `prepare` replaced.
         unsafe { task_set_special_port(task(), TASK_BOOTSTRAP_PORT, j.real_bootstrap) };
     }
     if let Some(pid) = child {
@@ -674,7 +675,7 @@ fn welcome(j: &Joining, pid: i32) {
     let mut waited = 0;
     let hello = loop {
         let mut r = Received::<Message>::new();
-        // SAFETY: receiving into a buffer of the size given.
+        // SAFETY: [ffi] receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
                 &mut r.message.header,
@@ -699,7 +700,7 @@ fn welcome(j: &Joining, pid: i32) {
             return;
         }
     };
-    // SAFETY: the descriptors of the message just received, read once.
+    // SAFETY: [ffi] the descriptors of the message just received, read once.
     let (ports, _) = unsafe { (hello.ports.take_ports(), hello.data.take_bytes()) };
     let [child_task, child_helper] = ports[..] else { return };
     let members = group().as_ref().map(|g| g.members.clone()).unwrap_or_default();
@@ -736,7 +737,7 @@ fn welcome(j: &Joining, pid: i32) {
         pid: fwe_kernel::host::pid().get(),
         word: fwe_kernel::mmgroup::group(),
     };
-    // SAFETY: a complete message whose descriptors point at live buffers.
+    // SAFETY: [ffi] a complete message whose descriptors point at live buffers.
     let kr = unsafe {
         mach_msg(
             &mut reply.header,
@@ -767,7 +768,7 @@ pub fn joined(j: Joining) -> bool {
         h.forget_in_child();
     }
     let mut maker: Port = 0;
-    // SAFETY: reading the bootstrap port the maker gave this process.
+    // SAFETY: [ffi] reading the bootstrap port the maker gave this process.
     unsafe { task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut maker) };
     join(maker, true)
 }
@@ -804,7 +805,7 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
         pid: fwe_kernel::host::pid().get(),
         word: 0,
     };
-    // SAFETY: a complete message whose descriptors point at live buffers.
+    // SAFETY: [ffi] a complete message whose descriptors point at live buffers.
     let kr = unsafe {
         mach_msg(
             &mut hello.header,
@@ -828,7 +829,7 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
     // and the host's notice of that ends the wait as well.
     let maker_pid = fwe_kernel::host::parent_pid().map_or(0, |p| p.get());
     let kr = loop {
-        // SAFETY: receiving into a buffer of the size given.
+        // SAFETY: [ffi] receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
                 &mut r.message.header,
@@ -855,7 +856,7 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
         drop_port(rx);
         return false;
     }
-    // SAFETY: the descriptors of the message just received, read once.
+    // SAFETY: [ffi] the descriptors of the message just received, read once.
     let (ports, bytes) = unsafe { (m.ports.take_ports(), m.data.take_bytes()) };
     let pids: Vec<i32> = bytes.as_chunks::<4>().0.iter().map(|&c| i32::from_le_bytes(c)).collect();
     let Some((&real_bootstrap, pairs)) = ports.split_first() else {
@@ -863,7 +864,7 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
         return false;
     };
     if take_bootstrap {
-        // SAFETY: the real bootstrap port back, as this task's and the
+        // SAFETY: [ffi] the real bootstrap port back, as this task's and the
         // runtime's.
         unsafe {
             task_set_special_port(task(), TASK_BOOTSTRAP_PORT, real_bootstrap);

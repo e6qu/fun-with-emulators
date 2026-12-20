@@ -787,7 +787,7 @@ fn io_of(nr: u64, a: &[u64; 6], write: bool) -> Option<i64> {
     let mut done = 0u64;
     for v in iov {
         let n = rest.len().min(v.iov_len);
-        // SAFETY: `host_buffer` checked the buffer is writable guest
+        // SAFETY: [guest] `host_buffer` checked the buffer is writable guest
         // memory of `iov_len` bytes.
         unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), v.iov_base.cast::<u8>(), n) };
         rest = &rest[n..];
@@ -865,7 +865,7 @@ impl<P: Platform> Kernel<P> {
             if attr != 0 { Some(guest!(uaccess::read(attr))) } else { None };
         let name = guest!(read_name(name));
         // The descriptor's number, taken first (`EMFILE`), as Linux takes it.
-        // SAFETY: a NUL-terminated path; the descriptor is the call's.
+        // SAFETY: [ffi] a NUL-terminated path; the descriptor is the call's.
         let slot = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
         if slot < 0 {
             return err(last());
@@ -968,7 +968,8 @@ impl<P: Platform> Kernel<P> {
                 }
             };
             // The descriptor: `/dev/null` with the guest's access mode.
-            // SAFETY: a NUL-terminated path; the descriptor is the call's.
+            // SAFETY: [ffi] a NUL-terminated path; the descriptor is the
+            // call's.
             let fd = unsafe { libc::open(c"/dev/null".as_ptr(), host_flags) };
             if fd < 0 {
                 return Err(last());
@@ -985,7 +986,7 @@ impl<P: Platform> Kernel<P> {
                 return err(e);
             }
         };
-        // SAFETY: both descriptors are this call's; the queue's takes the
+        // SAFETY: [ffi] both descriptors are this call's; the queue's takes the
         // number taken first.
         unsafe {
             libc::dup2(fd, slot);
@@ -1115,7 +1116,7 @@ impl<P: Platform> Kernel<P> {
             0,
         ];
         if let Some(a) = set {
-            // SAFETY: plain host calls on the queue's descriptor.
+            // SAFETY: [ffi] plain host calls on the queue's descriptor.
             unsafe {
                 let fl = libc::fcntl(fd, libc::F_GETFL);
                 let fl = if a[0] as u64 & O_NONBLOCK != 0 {

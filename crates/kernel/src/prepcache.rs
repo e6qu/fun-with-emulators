@@ -179,7 +179,7 @@ pub fn beside(name: &str) -> Option<Vec<u8>> {
 
 fn path_of(key: &[u8]) -> Option<Vec<u8>> {
     let d = dir()?;
-    // SAFETY: a NUL-terminated path in fwe's private directory; an
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory; an
     // existing directory is fine.
     unsafe {
         let c = std::ffi::CString::new(d.clone()).ok()?;

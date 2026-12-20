@@ -74,7 +74,7 @@ pub(super) fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
         return None;
     }
-    // SAFETY: the pipe's ends, just made, owned from here on.
+    // SAFETY: [ffi] the pipe's ends, just made, owned from here on.
     let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     fwe_kernel::host::sys::fcntl(r.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
     fwe_kernel::host::sys::fcntl(r.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);

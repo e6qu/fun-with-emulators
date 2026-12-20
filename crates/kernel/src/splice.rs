@@ -116,7 +116,7 @@ pub(crate) fn pipe_ends(fd: i32) -> Option<(u64, u64)> {
         // peer's at 168.
         const PROC_PIDFDPIPEINFO: i32 = 6;
         let mut info = [0u8; 184];
-        // SAFETY: a valid out-buffer of its size.
+        // SAFETY: [ffi] a valid out-buffer of its size.
         let n = unsafe {
             libc::proc_pidfdinfo(
                 libc::getpid(),
@@ -224,7 +224,7 @@ fn read_from(fd: i32, k: Kind, buf: &mut [u8], pos: Option<u64>) -> Result<usize
         let r = crate::seqpacket::read(fd, &[iov]);
         return if r < 0 { Err(-r as i32) } else { Ok(r as usize) };
     }
-    // SAFETY: `buf` is fwe's, of its length.
+    // SAFETY: [ffi] `buf` is fwe's, of its length.
     let n = unsafe {
         match pos {
             Some(p) => libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), p as libc::off_t),
@@ -263,7 +263,7 @@ fn write_to(fd: i32, k: Kind, buf: &[u8], pos: Option<u64>) -> Result<usize, i32
     } else if crate::seqpacket::is(fd) {
         crate::seqpacket::write(fd, &[iov])
     } else {
-        // SAFETY: `buf` is fwe's, of its length.
+        // SAFETY: [ffi] `buf` is fwe's, of its length.
         let n = unsafe {
             match pos {
                 Some(p) => libc::pwrite(fd, buf.as_ptr().cast(), buf.len(), p as libc::off_t),
@@ -410,7 +410,7 @@ fn broken_pipe() -> i32 {
 fn socket_low_water(fd: i32) -> u64 {
     let mut v: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     unsafe {
         libc::getsockopt(
             fd,
@@ -552,8 +552,8 @@ pub fn vmsplice(fd: i32, iov: u64, nr_segs: u64, flags: u64) -> i64 {
                 break;
             }
             let n = (v.iov_len as u64).min(left) as usize;
-            // SAFETY: checked guest buffers the host reads or writes, and
-            // reports a fault of.
+            // SAFETY: [guest] checked guest buffers the host reads or writes,
+            // and reports a fault of.
             let r = unsafe {
                 if to_pipe { libc::write(fd, v.iov_base, n) } else { libc::read(fd, v.iov_base, n) }
             };

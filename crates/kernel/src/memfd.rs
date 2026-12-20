@@ -98,7 +98,7 @@ mod imp {
         if cloexec {
             flags |= libc::MFD_CLOEXEC;
         }
-        // SAFETY: a NUL-terminated name.
+        // SAFETY: [ffi] a NUL-terminated name.
         let fd = unsafe { libc::memfd_create(name.as_ptr(), flags) };
         if fd < 0 {
             return Err(last_linux_errno());

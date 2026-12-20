@@ -15,7 +15,7 @@ static FILE: OnceLock<(Vec<u8>, i32)> = OnceLock::new();
 /// ([`crate::fdtable::init`]).
 pub fn to_file(path: &[u8]) -> Result<(), String> {
     let c = std::ffi::CString::new(path).map_err(|e| e.to_string())?;
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     let fd = unsafe {
         libc::open(
             c.as_ptr(),
@@ -106,7 +106,7 @@ pub fn note_raw(parts: &[(&str, i64)]) {
     if FILE.get().is_some() {
         write_raw(text);
     } else {
-        // SAFETY: a valid buffer of the length given.
+        // SAFETY: [ffi] a valid buffer of the length given.
         unsafe { libc::write(2, text.as_ptr().cast(), text.len()) };
     }
 }
@@ -190,7 +190,7 @@ pub fn write_raw(text: &[u8]) {
         libc::iovec { iov_base: tag[at..].as_ptr() as *mut libc::c_void, iov_len: tag.len() - at },
         libc::iovec { iov_base: text.as_ptr() as *mut libc::c_void, iov_len: text.len() },
     ];
-    // SAFETY: two valid buffers of the lengths given.
+    // SAFETY: [ffi] two valid buffers of the lengths given.
     unsafe { libc::writev(*fd, iov.as_ptr(), 2) };
 }
 
@@ -392,7 +392,7 @@ impl Tracer {
                 // it, so the lines of a run's processes line up with it,
                 // and the guest thread (`t0` for one of fwe's own).
                 let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
-                // SAFETY: a valid `timeval` to fill; no time zone asked.
+                // SAFETY: [ffi] a valid `timeval` to fill; no time zone asked.
                 unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
                 let day = now.tv_sec.rem_euclid(86_400);
                 let _ = write!(
@@ -416,7 +416,7 @@ impl Tracer {
         out.push('\n');
         // Written with a single host write so lines from the guest and the
         // tracer do not interleave mid-line.
-        // SAFETY: `out` is a valid buffer of `out.len()` bytes.
+        // SAFETY: [ffi] `out` is a valid buffer of `out.len()` bytes.
         unsafe { libc::write(fd, out.as_ptr().cast(), out.len()) };
     }
 }

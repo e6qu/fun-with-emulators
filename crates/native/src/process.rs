@@ -217,7 +217,7 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
         Ok(out) => out,
         Err(e) => {
             let msg = format!("fwe: execve {}: {e}\n", String::from_utf8_lossy(&path));
-            // SAFETY: writing a diagnostic to standard error.
+            // SAFETY: [ffi] writing a diagnostic to standard error.
             unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
             k.platform.kill_self(libc::SIGSEGV)
         }
@@ -421,7 +421,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                 if !crate::mmgroup::joined(j) {
                     // A child that could not keep the address space whole
                     // with its maker ends at once.
-                    // SAFETY: ends this process, which has run nothing.
+                    // SAFETY: [ffi] ends this process, which has run nothing.
                     unsafe { libc::raise(libc::SIGKILL) };
                 }
             }
@@ -487,8 +487,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         fwe_kernel::timing::mark("fork: what is not inherited unmapped");
         drop(heap);
         if pid == 0 {
-            // SAFETY: this is the child, its only thread the caller, which
-            // holds the lock.
+            // SAFETY: [ptr] this is the child, its only thread the caller,
+            // which holds the lock.
             unsafe { KERNEL.forked_child(&kernel) };
         }
         (if pid < 0 { e } else { pid as i64 }, shown)
@@ -554,7 +554,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         KERNEL.deliver_pending(&mut regs);
         trap::prepare_guest_entry(&regs);
         fwe_kernel::timing::mark("fork: child enters the guest");
-        // SAFETY: `regs` is the parent's runnable context with x0 cleared.
+        // SAFETY: [guest] `regs` is the parent's runnable context with x0
+        // cleared.
         unsafe { trap::enter_guest_full(&regs) }
     }
     // Parent: the child's pid.
@@ -562,7 +563,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         let _ = fwe_kernel::uaccess::write(parent_tid, shown);
     }
     if wait {
-        // SAFETY: plain host calls on the pipe opened above.
+        // SAFETY: [ffi] plain host calls on the pipe opened above.
         unsafe {
             let mut b = 0u8;
             while libc::read(done[0], (&mut b as *mut u8).cast(), 1) < 0
@@ -598,7 +599,7 @@ fn fork_with_signals_held(
     ticket: u64,
     parent: HostPid,
 ) -> (libc::pid_t, bool) {
-    // SAFETY: plain host calls on initialized signal sets.
+    // SAFETY: [ffi] plain host calls on initialized signal sets.
     unsafe {
         let mut all = host::full_sigset();
         // Memory faults stay deliverable: the child's checked copies of
@@ -678,7 +679,7 @@ fn host_fork(
     }
     let pid = crate::quiesce::fork_stopped(|| {
         let (pid, wrote) = fork_with_signals_held(
-            // SAFETY: plain host call; the child continues with only the
+            // SAFETY: [ffi] plain host call; the child continues with only the
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
             // Before the parent takes signals again: a child that ends at
@@ -1279,7 +1280,7 @@ fn sigchld_queue() -> Result<i32, i32> {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // SAFETY: one valid change on the kqueue just made.
+        // SAFETY: [ffi] one valid change on the kqueue just made.
         if unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } != 0 {
             let e = fwe_kernel::host::last_error();
             fwe_kernel::host::sys::close(kq);
@@ -1319,7 +1320,7 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
         // child whose signal is taken here is found then.)
         let mut out: libc::kevent = fwe_kernel::host::sys::zeroed();
         let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: one event out, no wait.
+        // SAFETY: [ffi] one event out, no wait.
         unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
         if let Err(e) = woken {
             // A child ready is reported over the signal, as Linux's wait
@@ -1341,7 +1342,7 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64, options: u
     fwe_kernel::timing::mark("wait: begins");
     let mut look = || {
         let r = look_picked(select_of(pid), options, |c| {
-            // SAFETY: `status` and `usage` are valid out-parameters.
+            // SAFETY: [ffi] `status` and `usage` are valid out-parameters.
             unsafe {
                 libc::wait4(c.unwrap_or(pid), &mut status, host_options | libc::WNOHANG, &mut usage)
             }
@@ -1563,11 +1564,11 @@ fn waitid_host(
     let mut look = || {
         let r = look_picked(sel, options, |c| {
             let (idtype, id) = c.map_or((idtype, id), |c| (libc::P_PID, c as libc::id_t));
-            // SAFETY: an all-zero siginfo is a valid out-parameter.
+            // SAFETY: [ptr] an all-zero siginfo is a valid out-parameter.
             si = unsafe { std::mem::zeroed() };
-            // SAFETY: `si` is a valid out-parameter.
+            // SAFETY: [ffi] `si` is a valid out-parameter.
             let r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
-            // SAFETY: `si` was filled by the host, or left zero.
+            // SAFETY: [ffi] `si` was filled by the host, or left zero.
             if r != 0 { -1 } else { unsafe { si.si_pid() } }
         });
         (r != 0).then(|| if r < 0 { fwe_kernel::host::last_error() } else { 0 })
@@ -1584,7 +1585,7 @@ fn waitid_host(
         return r;
     }
     let mut words = [0i32; 32]; // a 128-byte siginfo_t
-    // SAFETY: `si` was filled by the host.
+    // SAFETY: [ffi] `si` was filled by the host.
     let (pid, host_uid, status) = unsafe { (si.si_pid(), si.si_uid(), si.si_status()) };
     // The child's real user, as its record keeps it (the host names the
     // host user).

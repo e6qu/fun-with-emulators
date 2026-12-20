@@ -45,7 +45,7 @@ impl Copies {
     /// `len` bytes at `addr`: of one of these copies, or else the guest's.
     pub fn read_bytes(&self, addr: u64, len: usize) -> Result<Vec<u8>, i32> {
         match self.owned(addr, len) {
-            // SAFETY: the range is within one of these copies, alive as
+            // SAFETY: [ptr] the range is within one of these copies, alive as
             // long as `self`.
             Some(p) => Ok(unsafe { std::slice::from_raw_parts(p, len) }.to_vec()),
             None => uaccess::read_bytes(addr, len).map_err(|_| errno::EFAULT),
@@ -55,8 +55,8 @@ impl Copies {
     /// The `T` at `addr`: of one of these copies, or else the guest's.
     pub fn read<T: Copy>(&self, addr: u64) -> Result<T, i32> {
         match self.owned(addr, size_of::<T>()) {
-            // SAFETY: the range is within one of these copies; the read is
-            // unaligned-safe, and `T` is plain data.
+            // SAFETY: [ptr] the range is within one of these copies; the read
+            // is unaligned-safe, and `T` is plain data.
             Some(p) => Ok(unsafe { p.cast::<T>().read_unaligned() }),
             None => uaccess::read(addr).map_err(|_| errno::EFAULT),
         }
@@ -65,7 +65,7 @@ impl Copies {
     /// A copy of `bytes`, aligned for any structure; its address.
     pub fn bytes(&mut self, bytes: &[u8]) -> *mut u8 {
         let mut words = vec![0u64; bytes.len().div_ceil(8)].into_boxed_slice();
-        // SAFETY: `words` holds at least `bytes.len()` bytes, and the two
+        // SAFETY: [ptr] `words` holds at least `bytes.len()` bytes, and the two
         // do not overlap.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), words.as_mut_ptr().cast(), bytes.len())
@@ -95,8 +95,8 @@ impl Copies {
         // Each copy's `pNext` is the next copy.
         let mut next = 0u64;
         for &node in kept.iter().rev() {
-            // SAFETY: `node` is a copy of a structure, which has `pNext` at
-            // offset 8.
+            // SAFETY: [ptr] `node` is a copy of a structure, which has `pNext`
+            // at offset 8.
             unsafe { node.add(8).cast::<u64>().write(next) };
             next = node as u64;
         }
@@ -160,7 +160,7 @@ mod tests {
         let n1 = Node { stype: 49, next: &n2 as *const Node as u64, member: 1 };
         let mut copies = Copies::default();
         let first = copies.chain(&n1 as *const Node as u64, |_| true).unwrap();
-        // SAFETY: the copies live in `copies`; each begins with a header.
+        // SAFETY: [ptr] the copies live in `copies`; each begins with a header.
         let (a, b) = unsafe {
             let a = &*(first as *const Node);
             (a, &*(a.next as *const Node))
@@ -170,7 +170,7 @@ mod tests {
         assert_ne!(first, &n1 as *const Node as u64, "a copy, not the guest's own");
         // What `keep` refuses goes too.
         let first = copies.chain(&n1 as *const Node as u64, |t| t != 49).unwrap();
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         assert_eq!(unsafe { &*(first as *const Node) }.stype, 51);
     }
 

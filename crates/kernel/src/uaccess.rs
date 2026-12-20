@@ -446,8 +446,8 @@ mod imp {
     /// # Safety
     /// Whichever side is fwe's own memory MUST be valid for `len` bytes.
     pub unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
-        // SAFETY: the routine only touches the two ranges; a fault in it is
-        // recovered by the backend (see `fixup`).
+        // SAFETY: [guest] the routine only touches the two ranges; a fault in
+        // it is recovered by the backend (see `fixup`).
         unsafe { fwe_uaccess_copy(dst, src, len) == 0 }
     }
 
@@ -458,7 +458,7 @@ mod imp {
     /// `ptr` MUST be 4-byte aligned; a fault there is recovered.
     pub unsafe fn cas32(ptr: *mut u32, expected: u32, new: u32) -> Option<u32> {
         let mut old = 0u32;
-        // SAFETY: the routine touches only `ptr` and `old`; a fault at
+        // SAFETY: [guest] the routine touches only `ptr` and `old`; a fault at
         // `ptr` is recovered by the backend (see `fixup`).
         let r = unsafe { fwe_uaccess_cas32(ptr, expected, new, &mut old) };
         (r == 0).then_some(old)
@@ -470,8 +470,8 @@ mod imp {
     /// `ptr` MUST be 4-byte aligned; a fault there is recovered.
     pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
         let mut v = 0u32;
-        // SAFETY: the routine touches only `ptr` and `v`; a fault at `ptr`
-        // is recovered by the backend (see `fixup`).
+        // SAFETY: [guest] the routine touches only `ptr` and `v`; a fault at
+        // `ptr` is recovered by the backend (see `fixup`).
         let r = unsafe { fwe_uaccess_load32(ptr, &mut v) };
         (r == 0).then_some(v)
     }
@@ -490,7 +490,7 @@ mod imp {
     /// # Safety
     /// Both ranges MUST be valid for `len` bytes.
     pub unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: [guest] guaranteed by the caller.
         unsafe { std::ptr::copy(src, dst, len) };
         true
     }
@@ -501,7 +501,7 @@ mod imp {
     /// `ptr` MUST be valid and 4-byte aligned.
     pub unsafe fn cas32(ptr: *mut u32, expected: u32, new: u32) -> Option<u32> {
         use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: [guest] guaranteed by the caller.
         let word = unsafe { AtomicU32::from_ptr(ptr) };
         Some(word.compare_exchange(expected, new, SeqCst, SeqCst).unwrap_or_else(|v| v))
     }
@@ -512,7 +512,7 @@ mod imp {
     /// `ptr` MUST be valid and 4-byte aligned.
     pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
         use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: [guest] guaranteed by the caller.
         Some(unsafe { AtomicU32::from_ptr(ptr.cast_mut()) }.load(SeqCst))
     }
 
@@ -554,8 +554,8 @@ unsafe fn copy_guest(addr: u64, buf: *mut u8, len: usize, to_guest: bool) -> Res
         let at = addr + done as u64;
         let (host, room) = run(at);
         let n = (len - done).min(room.min(usize::MAX as u64) as usize);
-        // SAFETY: `buf + done` has `n` bytes (the caller's guarantee); the
-        // guest side was validated and faults are recovered.
+        // SAFETY: [guest] `buf + done` has `n` bytes (the caller's guarantee);
+        // the guest side was validated and faults are recovered.
         let ok = unsafe {
             if to_guest {
                 imp::copy(host as *mut u8, buf.add(done), n)
@@ -593,7 +593,7 @@ pub fn load_u32(addr: u64) -> Result<u32> {
     }
     check(valid(addr, 4, false))?;
     let host = run(addr).0;
-    // SAFETY: an aligned guest word, validated; a fault is recovered.
+    // SAFETY: [guest] an aligned guest word, validated; a fault is recovered.
     unsafe { imp::load32(host as *const u32) }.ok_or(errno::EFAULT)
 }
 
@@ -609,7 +609,8 @@ pub fn cmpxchg_u32(addr: u64, expected: u32, new: u32) -> Result<u32> {
     let host = run(addr).0;
     let mut held = None;
     let mut cas = || {
-        // SAFETY: an aligned guest word, validated; a fault is recovered.
+        // SAFETY: [guest] an aligned guest word, validated; a fault is
+        // recovered.
         held = unsafe { imp::cas32(host as *mut u32, expected, new) };
     };
     match ALONE.get() {
@@ -623,7 +624,7 @@ pub fn cmpxchg_u32(addr: u64, expected: u32, new: u32) -> Result<u32> {
 /// ([`host_buffer`], [`host_iovecs`]): `EFAULT`, not a crash, where the
 /// guest's memory is not there.
 pub fn write_host(dst: u64, src: &[u8]) -> Result<()> {
-    // SAFETY: `src` is fwe's own buffer; a fault on `dst` is recovered.
+    // SAFETY: [guest] `src` is fwe's own buffer; a fault on `dst` is recovered.
     check(unsafe { imp::copy(dst as *mut u8, src.as_ptr(), src.len()) })
 }
 
@@ -631,35 +632,36 @@ pub fn write_host(dst: u64, src: &[u8]) -> Result<()> {
 /// translated ([`host_buffer`], [`host_iovecs`]): `EFAULT`, not a crash,
 /// where the guest's memory is not there (gone since it was checked).
 pub fn read_host(src: u64, dst: &mut [u8]) -> Result<()> {
-    // SAFETY: `dst` is fwe's own buffer; a fault on `src` is recovered.
+    // SAFETY: [guest] `dst` is fwe's own buffer; a fault on `src` is recovered.
     check(unsafe { imp::copy(dst.as_mut_ptr(), src as *const u8, dst.len()) })
 }
 
 /// Copy `dst.len()` bytes from guest address `addr`.
 pub fn read_into(addr: u64, dst: &mut [u8]) -> Result<()> {
-    // SAFETY: `dst` is fwe's own buffer of that length.
+    // SAFETY: [guest] `dst` is fwe's own buffer of that length.
     unsafe { copy_guest(addr, dst.as_mut_ptr(), dst.len(), false) }
 }
 
 /// Copy `src` to guest address `addr`.
 pub fn write_from(addr: u64, src: &[u8]) -> Result<()> {
-    // SAFETY: `src` is fwe's own buffer of that length; it is only read.
+    // SAFETY: [guest] `src` is fwe's own buffer of that length; it is only
+    // read.
     unsafe { copy_guest(addr, src.as_ptr() as *mut u8, src.len(), true) }
 }
 
 /// Read a `T` from guest address `addr`.
 pub fn read<T: Copy>(addr: u64) -> Result<T> {
     let mut v = std::mem::MaybeUninit::<T>::uninit();
-    // SAFETY: `v` is `size_of::<T>()` writable bytes.
+    // SAFETY: [guest] `v` is `size_of::<T>()` writable bytes.
     unsafe { copy_guest(addr, v.as_mut_ptr().cast(), size_of::<T>(), false) }?;
-    // SAFETY: fully written by the copy; the kernel only reads plain-data
+    // SAFETY: [ptr] fully written by the copy; the kernel only reads plain-data
     // ABI types, for which any bit pattern is valid.
     Ok(unsafe { v.assume_init() })
 }
 
 /// Write `value` to guest address `addr`.
 pub fn write<T: Copy>(addr: u64, value: T) -> Result<()> {
-    // SAFETY: `value` is a readable `T`; it is only read.
+    // SAFETY: [guest] `value` is a readable `T`; it is only read.
     unsafe { copy_guest(addr, (&raw const value) as *mut u8, size_of::<T>(), true) }
 }
 
@@ -681,13 +683,13 @@ fn zeroed(len: usize) -> Option<Vec<u8>> {
         return Some(Vec::new());
     }
     let layout = std::alloc::Layout::array::<u8>(len).ok()?;
-    // SAFETY: a layout of non-zero size.
+    // SAFETY: [ptr] a layout of non-zero size.
     let p = unsafe { std::alloc::alloc_zeroed(layout) };
     if p.is_null() {
         return None;
     }
-    // SAFETY: `len` bytes just allocated by the global allocator with this
-    // layout, all initialized (zero).
+    // SAFETY: [ptr] `len` bytes just allocated by the global allocator with
+    // this layout, all initialized (zero).
     Some(unsafe { Vec::from_raw_parts(p, len, len) })
 }
 
@@ -781,7 +783,7 @@ fn readable(host: u64, len: u64) -> bool {
     let mut at = host;
     let mut byte = 0u8;
     while at < end {
-        // SAFETY: one byte into a local; a fault on the guest's side is
+        // SAFETY: [guest] one byte into a local; a fault on the guest's side is
         // recovered.
         if !unsafe { imp::copy(&mut byte, at as *const u8, 1) } {
             return false;
@@ -1059,7 +1061,8 @@ mod tests {
         let page = 16384;
         let map = crate::hostmap::HostMap::anonymous(2 * page, libc::PROT_READ | libc::PROT_WRITE)
             .expect("mapped");
-        // SAFETY: the second page of the mapping just made, made inaccessible.
+        // SAFETY: [ffi] the second page of the mapping just made, made
+        // inaccessible.
         unsafe { libc::mprotect((map.addr() + page) as *mut libc::c_void, page, libc::PROT_NONE) };
         let base = map.addr() as u64;
         let s = base + page as u64 - 4;

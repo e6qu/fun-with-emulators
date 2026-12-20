@@ -318,7 +318,7 @@ fn unroot_unix_path(host: &[u8]) -> Vec<u8> {
 /// refused. Linux frees an abstract name with its socket; its file here
 /// stays until the name is bound again.
 fn abstract_stale(hb: &[u8; SOCKADDR_MAX], len: libc::socklen_t, ty: i32) -> bool {
-    // SAFETY: plain host calls on a socket this owns.
+    // SAFETY: [ffi] plain host calls on a socket this owns.
     unsafe {
         let probe = libc::socket(libc::AF_UNIX, ty, 0);
         if probe < 0 {
@@ -385,7 +385,7 @@ unsafe extern "C" {
 /// directory as this thread's working directory, for the call.
 fn bind_or_connect(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr, bind: bool) -> i32 {
     let p = hb.as_ptr() as *const libc::sockaddr;
-    // SAFETY: `hb` holds a valid host sockaddr of `a.len` bytes.
+    // SAFETY: [ffi] `hb` holds a valid host sockaddr of `a.len` bytes.
     let call =
         || unsafe { if bind { libc::bind(fd, p, a.len) } else { libc::connect(fd, p, a.len) } };
     in_dir(a.dir.as_ref(), call)
@@ -403,7 +403,7 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     use std::os::fd::FromRawFd;
-    // SAFETY: the fresh duplicate.
+    // SAFETY: [ffi] the fresh duplicate.
     let d = unsafe { std::os::fd::OwnedFd::from_raw_fd(d) };
     let mut sa = empty_sockaddr();
     #[cfg(not(target_os = "linux"))]
@@ -419,14 +419,14 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     let len = (2 + bytes.len() + 1) as libc::socklen_t;
-    // SAFETY: a valid host sockaddr of `len` bytes.
+    // SAFETY: [ffi] a valid host sockaddr of `len` bytes.
     let r = in_dir(Some(&d), || unsafe { libc::bind(s, sa.as_ptr().cast(), len) });
     let e = crate::host::last_errno();
     crate::host::sys::close(s);
     if r != 0 {
         return Err(crate::host::errno_to_linux(e));
     }
-    // SAFETY: a NUL-terminated name in a live directory.
+    // SAFETY: [ffi] a NUL-terminated name in a live directory.
     unsafe { libc::fchmodat(dir, name.as_ptr(), perm as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) };
     Ok(())
 }
@@ -439,7 +439,7 @@ fn in_dir(dir: Option<&std::os::fd::OwnedFd>, call: impl FnOnce() -> i32) -> i32
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
-        // SAFETY: a live directory; the thread's own directory is undone
+        // SAFETY: [ffi] a live directory; the thread's own directory is undone
         // before returning, the call's errno kept.
         unsafe {
             if pthread_fchdir_np(dir.as_raw_fd()) != 0 {
@@ -455,7 +455,7 @@ fn in_dir(dir: Option<&std::os::fd::OwnedFd>, call: impl FnOnce() -> i32) -> i32
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (dir, call);
-        // SAFETY: setting this thread's errno.
+        // SAFETY: [ffi] setting this thread's errno.
         unsafe { *libc::__errno_location() = libc::ENAMETOOLONG };
         -1
     }
@@ -472,14 +472,14 @@ pub fn at_unix_path(
     let (dir, name) = if path.len() + 1 > UNIX_PATH_MAX {
         let slash = path.iter().rposition(|&b| b == b'/').ok_or(errno::ENAMETOOLONG)?;
         let c = std::ffi::CString::new(&path[..slash.max(1)]).map_err(|_| errno::EINVAL)?;
-        // SAFETY: a NUL-terminated path.
+        // SAFETY: [ffi] a NUL-terminated path.
         let fd =
             unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
         if fd < 0 {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
         use std::os::fd::FromRawFd;
-        // SAFETY: a fresh descriptor this owns.
+        // SAFETY: [ffi] a fresh descriptor this owns.
         (Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }), &path[slash + 1..])
     } else {
         (None, path)
@@ -548,14 +548,14 @@ fn unix_to_host(src: &[u8], out: &mut [u8; SOCKADDR_MAX], follow: bool) -> Resul
         }
         let parent = if slash == 0 { b"/".to_vec() } else { host[..slash].to_vec() };
         let c = std::ffi::CString::new(parent).map_err(|_| err(errno::EINVAL))?;
-        // SAFETY: a NUL-terminated path.
+        // SAFETY: [ffi] a NUL-terminated path.
         let fd =
             unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
         if fd < 0 {
             return Err(last_error());
         }
         use std::os::fd::FromRawFd;
-        // SAFETY: a fresh descriptor this owns.
+        // SAFETY: [ffi] a fresh descriptor this owns.
         dir = Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
         host = name;
     }
@@ -679,7 +679,7 @@ fn empty_sockaddr() -> [u8; SOCKADDR_MAX] {
 // --- socket setup ---------------------------------------------------------
 
 fn apply_sock_flags(fd: i32, type_or_flags: u64) {
-    // SAFETY: plain host calls on a fresh socket.
+    // SAFETY: [ffi] plain host calls on a fresh socket.
     unsafe {
         if type_or_flags & SOCK_NONBLOCK != 0 {
             let fl = libc::fcntl(fd, libc::F_GETFL);
@@ -723,7 +723,7 @@ fn unconnected_read_error(fd: i32, r: i64) -> i64 {
     let opt = |o: i32| {
         let mut v: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: valid out-parameters.
+        // SAFETY: [ffi] valid out-parameters.
         let ok = unsafe {
             libc::getsockopt(fd, libc::SOL_SOCKET, o, (&mut v as *mut libc::c_int).cast(), &mut len)
         } == 0;
@@ -731,7 +731,7 @@ fn unconnected_read_error(fd: i32, r: i64) -> i64 {
     };
     let mut name: libc::sockaddr_storage = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-    // SAFETY: a valid out-buffer of its length.
+    // SAFETY: [ffi] a valid out-buffer of its length.
     let named = unsafe {
         libc::getsockname(fd, (&mut name as *mut libc::sockaddr_storage).cast(), &mut len)
     } == 0;
@@ -752,7 +752,7 @@ fn linux_buffers(fd: i32, dom: i32) {
         return;
     }
     for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
-        // SAFETY: a valid in-parameter on a fresh socket.
+        // SAFETY: [ffi] a valid in-parameter on a fresh socket.
         unsafe {
             libc::setsockopt(
                 fd,
@@ -796,7 +796,7 @@ fn buffer_size(fd: i32, optname: u64, optval: u64, optlen: u64, admin: bool) -> 
     let mut size = (v * 2).max(i64::from(least)).min(i64::from(i32::MAX)) as i32;
     let opt = if send { libc::SO_SNDBUF } else { libc::SO_RCVBUF };
     loop {
-        // SAFETY: a valid in-parameter of its length.
+        // SAFETY: [ffi] a valid in-parameter of its length.
         let r = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&raw const size).cast(), 4) };
         if r == 0 {
             return 0;
@@ -935,7 +935,8 @@ unsafe fn ping_recvmsg(fd: i32, hmsg: &mut libc::msghdr, hflags: i32, whole: boo
     let (to, count) = (hmsg.msg_iov, hmsg.msg_iovlen);
     hmsg.msg_iov = &mut iov;
     hmsg.msg_iovlen = 1;
-    // SAFETY: the caller's guarantee for name and control; a local buffer.
+    // SAFETY: [ffi] the caller's guarantee for name and control; a local
+    // buffer.
     let n = unsafe { libc::recvmsg(fd, hmsg, hflags & !libc::MSG_TRUNC) };
     hmsg.msg_iov = to;
     hmsg.msg_iovlen = count;
@@ -945,7 +946,7 @@ unsafe fn ping_recvmsg(fd: i32, hmsg: &mut libc::msghdr, hflags: i32, whole: boo
     let got = &d[..n as usize];
     let icmp = &got[ip_header_len(got)..];
     #[allow(clippy::unnecessary_cast)] // `msg_iovlen` is an `int` on macOS
-    // SAFETY: the caller's guarantee: `count` iovecs at `to`.
+    // SAFETY: [guest] the caller's guarantee: `count` iovecs at `to`.
     let bufs = unsafe { crate::host_iovecs(to, count as usize) };
     let mut done = 0;
     for b in bufs {
@@ -967,7 +968,7 @@ pub fn ping_read(fd: i32, iov: &[libc::iovec]) -> i64 {
     let mut m: libc::msghdr = crate::host::sys::zeroed();
     m.msg_iov = iov.as_ptr().cast_mut();
     m.msg_iovlen = iov.len() as _;
-    // SAFETY: no name or control; the iovecs given.
+    // SAFETY: [guest] no name or control; the iovecs given.
     unsafe { ping_recvmsg(fd, &mut m, 0, false) }
 }
 
@@ -1084,7 +1085,7 @@ fn autobind_name(n: u32) -> String {
 fn unix_bound(fd: i32) -> bool {
     let mut hb = empty_sockaddr();
     let mut hl: libc::socklen_t = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) };
     r == 0 && hl as usize > 2 && hb[2] != 0
 }
@@ -1187,7 +1188,8 @@ fn bind_name(fd: u64, src: Vec<u8>, may_low: bool, umask: u32) -> i64 {
             use std::os::fd::AsRawFd;
             let dir = a.dir.as_ref().map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
             // Not through a link another thread might have put in its place.
-            // SAFETY: a NUL-terminated name, relative to a live directory.
+            // SAFETY: [ffi] a NUL-terminated name, relative to a live
+            // directory.
             unsafe {
                 let mut st: libc::stat = std::mem::zeroed();
                 if libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
@@ -1294,7 +1296,7 @@ pub unsafe fn listen(fd: u64, backlog: u64) -> i64 {
     let max = crate::sysctl::somaxconn();
     let b = backlog as i32;
     let b = if (0..=max).contains(&b) { b } else { max };
-    // SAFETY: plain host call.
+    // SAFETY: [ffi] plain host call.
     let r = ret(unsafe { libc::listen(fd as i32, b + 1) } as i64);
     #[cfg(not(target_os = "linux"))]
     if r == 0 {
@@ -1496,7 +1498,8 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         if guest_end(fd, false).is_none_or(|(_, p)| p == 0) {
             let mut at = to.clone();
             at[2..4].copy_from_slice(&[0, 0]);
-            // SAFETY: a valid address of its length on the guest's socket.
+            // SAFETY: [ffi] a valid address of its length on the guest's
+            // socket.
             unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) };
         }
         let from = guest_end(fd, false)?;
@@ -1531,7 +1534,7 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
     // Waited for: writable once connected, failed once it gave up.
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
     let mut l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
-    // SAFETY: a `timeval` option of the guest's socket.
+    // SAFETY: [ffi] a `timeval` option of the guest's socket.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw mut tv).cast(), &mut l)
     };
@@ -1588,7 +1591,7 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
 fn note_syn_passed(fd: i32) {
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     if unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) } == 0 {
         crate::sockfilter::syn_passed(&hb[..hl as usize]);
     }
@@ -1600,7 +1603,7 @@ fn note_syn_passed(fd: i32) {
 fn take_host_error(fd: i32) {
     let mut e: libc::c_int = 0;
     let mut len = 4 as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut e).cast(), &mut len)
     };
@@ -1668,7 +1671,7 @@ fn syn_at_accept(
         crate::host::sys::close(held);
         crate::host::sys::close(end);
         *hl = SOCKADDR_MAX as libc::socklen_t;
-        // SAFETY: valid out-parameters of their lengths.
+        // SAFETY: [ffi] valid out-parameters of their lengths.
         unsafe { libc::getpeername(conn, hb.as_mut_ptr().cast(), hl) };
         return true;
     }
@@ -1687,7 +1690,7 @@ fn syn_at_accept(
     };
     let mut at = empty_sockaddr();
     let mut al = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     unsafe { libc::getsockname(fd, at.as_mut_ptr().cast(), &mut al) };
     let at = at[..al as usize].to_vec();
     if syn_passes(conn, &at, &from, &to) != Some(false) {
@@ -1772,7 +1775,7 @@ fn held_accepts_due() -> Option<std::time::Instant> {
         let (lo, ll) = crate::netns::host_address(v6, true);
         let mut name = empty_sockaddr();
         let mut nl = SOCKADDR_MAX as libc::socklen_t;
-        // SAFETY: fwe's own socket; addresses and out-parameters of their
+        // SAFETY: [ffi] fwe's own socket; addresses and out-parameters of their
         // lengths.
         let named = unsafe {
             libc::bind(e, lo.as_ptr().cast(), ll as libc::socklen_t) == 0
@@ -1782,7 +1785,7 @@ fn held_accepts_due() -> Option<std::time::Instant> {
         if let Some(key) = &key {
             STAND_INS.lock().unwrap_or_else(|e| e.into_inner()).push((key.clone(), h.conn, e));
         }
-        // SAFETY: a host address of its length.
+        // SAFETY: [ffi] a host address of its length.
         let joined = key.is_some()
             && unsafe { libc::connect(e, at.as_ptr().cast(), at.len() as libc::socklen_t) } == 0;
         if !joined {
@@ -1814,7 +1817,7 @@ fn syn_outcome(fd: i32) -> i64 {
     {}
     let mut so_error: libc::c_int = 0;
     let mut len = 4 as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut so_error).cast(), &mut len)
     };
@@ -1917,8 +1920,8 @@ fn syn_connect(h: HeldSyn) {
     let fd = h.fd;
     crate::sockstate::update(fd, |s| s.syn = None);
     let go = move || {
-        // SAFETY: fwe's duplicate of the guest's socket and a host address
-        // of its length.
+        // SAFETY: [ffi] fwe's duplicate of the guest's socket and a host
+        // address of its length.
         unsafe {
             libc::connect(h.own, h.to.as_ptr().cast(), h.to.len() as libc::socklen_t);
             libc::close(h.own);
@@ -1940,7 +1943,7 @@ fn syn_gave_up(h: &HeldSyn) {
     });
     let v6 = h.to.get(1).is_some_and(|&f| i32::from(f) == libc::AF_INET6);
     let (mut at, len) = crate::netns::host_address(v6, true);
-    // SAFETY: fwe's own listener, made aside and closed below; plain host
+    // SAFETY: [ffi] fwe's own listener, made aside and closed below; plain host
     // calls on the address of its length.
     unsafe {
         let made = crate::fdtable::made_aside(|| {
@@ -2057,7 +2060,7 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
     }
     let mut so_error: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     let r = unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut so_error).cast(), &mut len)
     };
@@ -2078,7 +2081,7 @@ fn connect_when_room(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
     }
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
     let mut len = size_of::<libc::timeval>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     let until = (unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw mut tv).cast(), &mut len)
     } == 0
@@ -2115,7 +2118,7 @@ const ROOM_NAP_NS: i64 = 2_000_000;
 fn socket_type(fd: i32) -> Option<i32> {
     let mut ty: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     (unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut ty).cast(), &mut len)
     } == 0)
@@ -2133,7 +2136,7 @@ fn listening_at(path: &[u8]) -> bool {
         let name = c"net.local.stream.pcblist_n";
         for _ in 0..4 {
             let mut len = 0usize;
-            // SAFETY: a size query, no buffer.
+            // SAFETY: [ffi] a size query, no buffer.
             if unsafe {
                 libc::sysctlbyname(
                     name.as_ptr(),
@@ -2149,7 +2152,7 @@ fn listening_at(path: &[u8]) -> bool {
             // Room for sockets made between the two calls.
             len += len / 4;
             let mut list = vec![0u8; len];
-            // SAFETY: `list` has `len` writable bytes.
+            // SAFETY: [ffi] `list` has `len` writable bytes.
             let r = unsafe {
                 libc::sysctlbyname(
                     name.as_ptr(),
@@ -2255,7 +2258,7 @@ pub unsafe fn accept4(fd: u64, addr: u64, addrlen: u64, flags: u64) -> i64 {
     let want = addr != 0;
     let r = loop {
         hl = SOCKADDR_MAX as libc::socklen_t;
-        // SAFETY: valid out parameters (the peer's name is taken for a
+        // SAFETY: [ffi] valid out parameters (the peer's name is taken for a
         // filtered listener, [`syn_at_accept`]).
         let r = unsafe { libc::accept(fd as i32, hb.as_mut_ptr() as *mut libc::sockaddr, &mut hl) };
         if r < 0 {
@@ -2307,7 +2310,7 @@ pub unsafe fn getname(fd: u64, addr: u64, addrlen: u64, peer: bool) -> i64 {
     let mut hb = empty_sockaddr();
     let mut hl: libc::socklen_t = SOCKADDR_MAX as libc::socklen_t;
     let a = hb.as_mut_ptr() as *mut libc::sockaddr;
-    // SAFETY: valid out parameters.
+    // SAFETY: [ffi] valid out parameters.
     let r = unsafe {
         if peer {
             libc::getpeername(fd as i32, a, &mut hl)
@@ -2421,7 +2424,7 @@ pub unsafe fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrlen
     // A Unix path too long for the host is sent to from its directory.
     let mut dir = None;
     let (aptr, alen) = if named {
-        // SAFETY: the caller guarantees the sockaddr spans addrlen.
+        // SAFETY: [guest] the caller guarantees the sockaddr spans addrlen.
         match unsafe { to_host(addr, addrlen, &mut hb, true) } {
             Ok(a) => {
                 if let Err(e) = crate::netns::connect_prepare(fd as i32, &mut hb) {
@@ -2498,7 +2501,8 @@ pub unsafe fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrlen
         let mut send = |iov: &[libc::iovec]| {
             hmsg.msg_iov = iov.as_ptr() as *mut libc::iovec;
             hmsg.msg_iovlen = iov.len() as _;
-            // SAFETY: `hmsg` references the guest buffer and the local name.
+            // SAFETY: [guest] `hmsg` references the guest buffer and the local
+            // name.
             unsafe { send_corked(fd as i32, &mut hmsg, flags, hflags) }
         };
         // The first packet to the Mac's sound server, changed
@@ -2555,14 +2559,14 @@ fn fastopen(fd: i32, flags: u64, addr: u64, addrlen: u64) -> Result<bool, i64> {
     }
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     if unsafe { libc::getpeername(fd, hb.as_mut_ptr().cast(), &mut hl) } == 0 {
         return Err(err(errno::EISCONN));
     }
     if addr == 0 || addrlen == 0 {
         return Err(err(errno::EINVAL));
     }
-    // SAFETY: the caller guarantees the address spans its length.
+    // SAFETY: [guest] the caller guarantees the address spans its length.
     let r = unsafe { connect(fd as u64, addr, addrlen) };
     if r < 0 { Err(r) } else { Ok(true) }
 }
@@ -2629,7 +2633,7 @@ fn flush_corked(fd: i32) {
     } else {
         (held.name.as_ptr().cast(), held.name.len() as libc::socklen_t)
     };
-    // SAFETY: local buffers of their lengths; the send does not wait.
+    // SAFETY: [ffi] local buffers of their lengths; the send does not wait.
     unsafe {
         libc::sendto(fd, held.data.as_ptr().cast(), held.data.len(), libc::MSG_DONTWAIT, name, len)
     };
@@ -2667,7 +2671,7 @@ pub(crate) fn v6_only(fd: i32) -> bool {
 fn host_v6only(fd: i32) -> bool {
     let mut v: libc::c_int = 0;
     let mut n = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of the size given.
+    // SAFETY: [ffi] a valid out-parameter of the size given.
     let r = unsafe {
         libc::getsockopt(
             fd,
@@ -2691,7 +2695,7 @@ pub(crate) fn keep_v6only(fd: i32) {
         s.kept.push((V6ONLY_KEY, 1));
     });
     let zero: libc::c_int = 0;
-    // SAFETY: a valid option value on the guest's socket.
+    // SAFETY: [ffi] a valid option value on the guest's socket.
     unsafe {
         libc::setsockopt(
             fd,
@@ -2719,7 +2723,7 @@ pub(crate) fn listens(fd: i32) -> bool {
     {
         let mut v: libc::c_int = 0;
         let mut n = 4 as libc::socklen_t;
-        // SAFETY: a valid out-parameter of its size.
+        // SAFETY: [ffi] a valid out-parameter of its size.
         let r = unsafe {
             libc::getsockopt(
                 fd,
@@ -2780,7 +2784,7 @@ fn host_pktinfo(fd: i32, v6: bool, on: bool) {
     } else {
         (libc::IPPROTO_IP, libc::IP_PKTINFO)
     };
-    // SAFETY: a valid option value on the guest's socket.
+    // SAFETY: [ffi] a valid option value on the guest's socket.
     unsafe {
         libc::setsockopt(
             fd,
@@ -2859,7 +2863,7 @@ fn guest_end(fd: i32, peer: bool) -> Option<(Vec<u8>, u16)> {
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
     let a = hb.as_mut_ptr().cast();
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     let r = unsafe {
         if peer { libc::getpeername(fd, a, &mut hl) } else { libc::getsockname(fd, a, &mut hl) }
     };
@@ -2948,7 +2952,7 @@ pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>
         m.msg_control = ctl.as_mut_ptr().cast();
         m.msg_controllen = ctl.len() as _;
         let flags = libc::MSG_PEEK | if dontwait { libc::MSG_DONTWAIT } else { 0 };
-        // SAFETY: local buffers of their lengths.
+        // SAFETY: [ffi] local buffers of their lengths.
         let n = unsafe { libc::recvmsg(fd, &mut m, flags) };
         if n < 0 {
             return Err(last_error());
@@ -2973,7 +2977,7 @@ pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>
             return Ok(Some(keep as usize - 8));
         }
         // Dropped: taken off, as never arrived.
-        // SAFETY: a local buffer; the datagram is discarded whole.
+        // SAFETY: [ffi] a local buffer; the datagram is discarded whole.
         unsafe { libc::recv(fd, data.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) };
     }
 }
@@ -3005,7 +3009,7 @@ pub(crate) fn screened_stream(fd: i32, dontwait: bool) -> Result<Option<usize>, 
     let mut data = vec![0u8; 65536];
     let peek = |data: &mut [u8], wait: bool| {
         let flags = libc::MSG_PEEK | if wait { 0 } else { libc::MSG_DONTWAIT };
-        // SAFETY: a local buffer of its length.
+        // SAFETY: [ffi] a local buffer of its length.
         unsafe { libc::recv(fd, data.as_mut_ptr().cast(), data.len(), flags) }
     };
     let mut n = peek(&mut data, !dontwait);
@@ -3059,7 +3063,7 @@ fn hold_lowat(fd: i32, got: usize) {
     let own = crate::sockstate::with(fd, |s| s.lowat).flatten();
     let lowat = |v: &mut i32, set: bool| {
         let mut l = 4 as libc::socklen_t;
-        // SAFETY: an `int` option of the guest's socket.
+        // SAFETY: [ffi] an `int` option of the guest's socket.
         unsafe {
             if set {
                 libc::setsockopt(
@@ -3101,7 +3105,7 @@ pub(crate) fn filter_changed(fd: i32) {
 #[cfg(not(target_os = "linux"))]
 fn restore_lowat(fd: i32) {
     let Some(own) = crate::sockstate::with(fd, |s| s.lowat).flatten() else { return };
-    // SAFETY: an `int` option of the guest's socket.
+    // SAFETY: [ffi] an `int` option of the guest's socket.
     unsafe {
         libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVLOWAT, (&own as *const i32).cast(), 4)
     };
@@ -3114,13 +3118,13 @@ fn restore_lowat(fd: i32) {
 fn wait_for_nothing(fd: i32) -> i64 {
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
     let mut l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
-    // SAFETY: a `timeval` option of the guest's socket.
+    // SAFETY: [ffi] a `timeval` option of the guest's socket.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&raw mut tv).cast(), &mut l)
     };
     let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
     let ms = if ms == 0 { -1 } else { ms.min(i32::MAX as i64) as i32 };
-    // SAFETY: no descriptors: a wait for a signal or the time.
+    // SAFETY: [ffi] no descriptors: a wait for a signal or the time.
     let r = unsafe { libc::poll(std::ptr::null_mut(), 0, ms) };
     if r < 0 { last_error() } else { -(errno::EAGAIN as i64) }
 }
@@ -3182,7 +3186,7 @@ fn host_destination(ctl: &[u8]) -> Option<(Vec<u8>, u32)> {
     let hdr = std::mem::size_of::<libc::cmsghdr>();
     let mut at = 0usize;
     while at + hdr <= ctl.len() {
-        // SAFETY: a header's bytes, read unaligned.
+        // SAFETY: [ptr] a header's bytes, read unaligned.
         let c: libc::cmsghdr = unsafe { std::ptr::read_unaligned(ctl[at..].as_ptr().cast()) };
         let len = c.cmsg_len as usize;
         if len < hdr || at + len > ctl.len() {
@@ -3221,7 +3225,7 @@ fn dgram_path(fd: i32, peer: bool) -> Option<Vec<u8>> {
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
     let a = hb.as_mut_ptr().cast();
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     let r = unsafe {
         if peer { libc::getpeername(fd, a, &mut hl) } else { libc::getsockname(fd, a, &mut hl) }
     };
@@ -3346,7 +3350,7 @@ pub(crate) fn socket_ids(fd: i32) -> Option<(u64, u64)> {
     const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
     const SOCKINFO_UN: i32 = 3;
     let mut info = [0u64; 792 / 8];
-    // SAFETY: a buffer of the size given, written by the host.
+    // SAFETY: [ffi] a buffer of the size given, written by the host.
     let n = unsafe {
         libc::proc_pidfdinfo(
             crate::host::pid().get(),
@@ -3473,7 +3477,7 @@ pub fn write_with_creds(fd: i32, iov: &[libc::iovec]) -> i64 {
             msg_controllen: ctl_len as _,
             msg_flags: 0,
         };
-        // SAFETY: `m` references the caller's buffers and the control
+        // SAFETY: [guest] `m` references the caller's buffers and the control
         // data made above.
         unsafe { send_corked(fd, &mut m, 0, 0) }
     };
@@ -3499,7 +3503,7 @@ pub fn write_with_creds(_: i32, _: &[libc::iovec]) -> i64 {
 /// `msg` MUST reference valid buffers.
 unsafe fn send_corked(fd: i32, msg: &mut libc::msghdr, flags: u64, hflags: i32) -> i64 {
     #[allow(clippy::unnecessary_cast)] // `msg_iovlen` is an `int` on macOS
-    // SAFETY: the caller's guarantee.
+    // SAFETY: [guest] the caller's guarantee.
     let iov = unsafe { crate::host_iovecs(msg.msg_iov, msg.msg_iovlen as usize) };
     let ip = matches!(
         kind(fd),
@@ -3512,7 +3516,7 @@ unsafe fn send_corked(fd: i32, msg: &mut libc::msghdr, flags: u64, hflags: i32) 
         let mut m = CORKED.lock().unwrap_or_else(|e| e.into_inner());
         let held = m.get_or_insert_with(Default::default).entry(fd).or_default();
         if held.name.is_empty() && !msg.msg_name.is_null() {
-            // SAFETY: the caller's name buffer of its length.
+            // SAFETY: [ptr] the caller's name buffer of its length.
             let name = unsafe {
                 std::slice::from_raw_parts(msg.msg_name.cast::<u8>(), msg.msg_namelen as usize)
             };
@@ -3531,11 +3535,11 @@ unsafe fn send_corked(fd: i32, msg: &mut libc::msghdr, flags: u64, hflags: i32) 
     let segment = if udp { udp_option(fd, UDP_SEGMENT) as usize } else { 0 };
     let total = held.data.len() + iov.iter().map(|v| v.iov_len).sum::<usize>();
     if segment > 0 && total > segment {
-        // SAFETY: the caller's buffers.
+        // SAFETY: [guest] the caller's buffers.
         return unsafe { send_segments(fd, msg, &held.data, iov, segment, hflags) };
     }
     if held.data.is_empty() {
-        // SAFETY: the caller's guarantee.
+        // SAFETY: [ffi] the caller's guarantee.
         return ret(unsafe { libc::sendmsg(fd, msg, hflags) } as i64);
     }
     let mut all =
@@ -3543,7 +3547,7 @@ unsafe fn send_corked(fd: i32, msg: &mut libc::msghdr, flags: u64, hflags: i32) 
     all.extend_from_slice(iov);
     msg.msg_iov = all.as_mut_ptr();
     msg.msg_iovlen = all.len() as _;
-    // SAFETY: the caller's buffers, and the held bytes.
+    // SAFETY: [ffi] the caller's buffers, and the held bytes.
     let r = ret(unsafe { libc::sendmsg(fd, msg, hflags) } as i64);
     let h = held.data.len() as i64;
     if r < h {
@@ -3581,7 +3585,7 @@ unsafe fn send_segments(
         let mut one = libc::iovec { iov_base: part.as_ptr() as *mut _, iov_len: part.len() };
         msg.msg_iov = &mut one;
         msg.msg_iovlen = 1;
-        // SAFETY: a local buffer and the caller's name and control.
+        // SAFETY: [ffi] a local buffer and the caller's name and control.
         let r = ret(unsafe { libc::sendmsg(fd, msg, hflags) } as i64);
         if r < 0 && i == 0 {
             return r;
@@ -3606,7 +3610,7 @@ pub unsafe fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrl
         // The whole message's length, asked for with MSG_TRUNC (the host
         // takes the flag as an output only).
         let whole = (flags & MSG_TRUNC != 0).then(|| crate::netlink::next_len(fd as i32));
-        // SAFETY: the caller guarantees the buffer.
+        // SAFETY: [ffi] the caller guarantees the buffer.
         let r = unsafe { libc::recv(fd as i32, buf as *mut libc::c_void, len as usize, hflags) };
         if r < 0 {
             return last_error();
@@ -3639,7 +3643,7 @@ pub unsafe fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrl
             m.msg_name = hb.as_mut_ptr().cast();
             m.msg_namelen = SOCKADDR_MAX as libc::socklen_t;
         }
-        // SAFETY: a local name buffer and the translated guest buffer.
+        // SAFETY: [guest] a local name buffer and the translated guest buffer.
         let r = unsafe { ping_recvmsg(fd as i32, &mut m, hflags, flags & MSG_TRUNC != 0) };
         if r >= 0 && addr != 0 && addrlen != 0 {
             crate::netns::to_guest(fd as i32, &mut hb, false);
@@ -3679,7 +3683,7 @@ fn datagram_whole(fd: i32, flags: u64) -> Result<Option<usize>, i64> {
     let wait = msg_flags_to_host(flags & (MSG_DONTWAIT | MSG_OOB)) | libc::MSG_PEEK;
     let mut b = 0u8;
     // A peek of a byte, which waits (one of none returns at once).
-    // SAFETY: a one-byte local buffer.
+    // SAFETY: [ffi] a one-byte local buffer.
     if unsafe { libc::recv(fd, (&mut b as *mut u8).cast(), 1, wait) } < 0 {
         return Err(last_error());
     }
@@ -3700,7 +3704,7 @@ fn recvfrom_host(fd: u64, buf: u64, len: u64, hflags: i32, addr: u64, addrlen: u
     if addr != 0 {
         let mut hb = empty_sockaddr();
         let mut hl: libc::socklen_t = SOCKADDR_MAX as libc::socklen_t;
-        // SAFETY: valid buffer and out sockaddr.
+        // SAFETY: [ffi] valid buffer and out sockaddr.
         let r = unsafe {
             libc::recvfrom(
                 fd as i32,
@@ -3725,7 +3729,7 @@ fn recvfrom_host(fd: u64, buf: u64, len: u64, hflags: i32, addr: u64, addrlen: u
         }
         r as i64
     } else {
-        // SAFETY: valid buffer; no source address wanted.
+        // SAFETY: [ffi] valid buffer; no source address wanted.
         ret(unsafe {
             libc::recvfrom(
                 fd as i32,
@@ -3768,7 +3772,7 @@ pub(crate) fn hung_up(fd: i32) -> bool {
         // TIME_WAIT (10), which have sent the end of their stream.
         let mut info = [0u8; 128];
         let mut len = info.len() as libc::socklen_t;
-        // SAFETY: a valid out-parameter of its length.
+        // SAFETY: [ffi] a valid out-parameter of its length.
         let r = unsafe {
             libc::getsockopt(
                 fd,
@@ -3807,7 +3811,7 @@ fn kind(fd: i32) -> Option<(i32, i32)> {
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
     let mut ty: i32 = 0;
     let mut tl = size_of::<i32>() as libc::socklen_t;
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     let ok = unsafe {
         libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) == 0
             && libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut ty).cast(), &mut tl)
@@ -3904,7 +3908,7 @@ fn disconnect(fd: i32) -> Option<i64> {
         let mut unspec = empty_sockaddr();
         // macOS's header starts with its length; Linux's family is 0 either way.
         unspec[0] = if cfg!(target_os = "linux") { 0 } else { 16 };
-        // SAFETY: a valid host sockaddr of 16 bytes.
+        // SAFETY: [ffi] a valid host sockaddr of 16 bytes.
         unsafe { libc::connect(fd, unspec.as_ptr().cast(), 16) };
         return Some(0);
     }
@@ -3915,8 +3919,8 @@ fn disconnect(fd: i32) -> Option<i64> {
     let fam = if v4_viewed(fd) { libc::AF_INET } else { fam };
     // Its filter and lock, which the socket keeps.
     let filter = if crate::sockfilter::any() { crate::sockfilter::own_entry(fd) } else { None };
-    // SAFETY: plain host calls; `new` is a fresh socket this owns until it
-    // takes `fd`'s place.
+    // SAFETY: [ffi] plain host calls; `new` is a fresh socket this owns until
+    // it takes `fd`'s place.
     unsafe {
         let new = libc::socket(fam, libc::SOCK_STREAM, 0);
         if new < 0 {
@@ -4029,7 +4033,7 @@ fn addrform(fd: i32, optval: u64, optlen: u64) -> i64 {
     }
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     if unsafe { libc::getpeername(fd, hb.as_mut_ptr().cast(), &mut hl) } != 0 {
         return if ty == libc::SOCK_STREAM {
             err(errno::ENOTCONN)
@@ -4340,13 +4344,13 @@ pub unsafe fn setsockopt(
         let len = (optlen as usize).min(crate::sockopt::MOST_VALUE);
         let val = guest!(uaccess::read_bytes(optval, len));
         let host = guest!(crate::sockopt::value_to_host(form, &val));
-        // SAFETY: a local buffer of its length.
+        // SAFETY: [ffi] a local buffer of its length.
         return ret(unsafe {
             libc::setsockopt(fd as i32, hl, ho, host.as_ptr().cast(), host.len() as libc::socklen_t)
                 as i64
         });
     }
-    // SAFETY: the caller guarantees the option buffer.
+    // SAFETY: [ffi] the caller guarantees the option buffer.
     ret(unsafe {
         libc::setsockopt(
             fd as i32,
@@ -4476,7 +4480,7 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
     if form != Form::Same {
         let mut host = [0u8; 264];
         let mut hlen = host.len() as libc::socklen_t;
-        // SAFETY: a local buffer of its length.
+        // SAFETY: [ffi] a local buffer of its length.
         let r = unsafe { libc::getsockopt(fd as i32, hl, ho, host.as_mut_ptr().cast(), &mut hlen) };
         if r < 0 {
             return last_error();
@@ -4487,7 +4491,7 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
         guest!(uaccess::write(optlen, n as u32));
         return 0;
     }
-    // SAFETY: the caller guarantees the out buffers.
+    // SAFETY: [ffi] the caller guarantees the out buffers.
     let r = ret(unsafe {
         libc::getsockopt(
             fd as i32,
@@ -4568,7 +4572,7 @@ fn host_peer_groups(fd: i32) -> Vec<u32> {
     const LOCAL_PEERCRED: i32 = 1;
     let mut cred: libc::xucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::xucred>() as libc::socklen_t;
-    // SAFETY: valid out-parameters of the given length.
+    // SAFETY: [ffi] valid out-parameters of the given length.
     let r = unsafe {
         libc::getsockopt(
             fd,
@@ -4680,7 +4684,7 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
     let fail = || Err(crate::host::errno_to_linux(crate::host::last_errno()));
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: valid out-parameters of the given length.
+    // SAFETY: [ffi] valid out-parameters of the given length.
     if unsafe {
         libc::getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, (&mut pid as *mut i32).cast(), &mut len)
     } != 0
@@ -4689,7 +4693,7 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
     }
     let mut cred: libc::xucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::xucred>() as libc::socklen_t;
-    // SAFETY: zeroed bytes are a valid `xucred`, which the call fills.
+    // SAFETY: [ffi] zeroed bytes are a valid `xucred`, which the call fills.
     if unsafe {
         libc::getsockopt(
             fd,
@@ -4710,7 +4714,7 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
 fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
     let mut cred: libc::ucred = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: valid out-parameters of the given length.
+    // SAFETY: [ffi] valid out-parameters of the given length.
     if unsafe {
         libc::getsockopt(
             fd,
@@ -4739,7 +4743,7 @@ pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
     let peer = if unix { host_peercred(fd as i32).map(|(pid, ..)| pid).unwrap_or(-1) } else { -1 };
     #[cfg(not(target_os = "macos"))]
     let peer = -1;
-    // SAFETY: plain host call.
+    // SAFETY: [ffi] plain host call.
     let mut r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
     if !unix {
         return r;
@@ -4751,7 +4755,7 @@ pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
         r = 0;
     }
     let mut b = 0u8;
-    // SAFETY: a peek of at most a byte, not waited for.
+    // SAFETY: [ffi] a peek of at most a byte, not waited for.
     let peek = unsafe {
         libc::recv(fd as i32, (&mut b as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
     };
@@ -4767,7 +4771,7 @@ pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
 fn is_unix(fd: i32) -> bool {
     let mut hb = empty_sockaddr();
     let mut hl: libc::socklen_t = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe { libc::getsockname(fd, hb.as_mut_ptr() as *mut libc::sockaddr, &mut hl) };
     // `sa_family` is the second byte on macOS (after `sa_len`), the first
     // two on Linux.
@@ -4798,7 +4802,7 @@ fn errqueue_empty(fd: i32, flags: u64) -> Option<i64> {
     }
     let mut hb = empty_sockaddr();
     let mut hl = SOCKADDR_MAX as libc::socklen_t;
-    // SAFETY: valid out-parameters of their lengths.
+    // SAFETY: [ffi] valid out-parameters of their lengths.
     let named = unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) } == 0;
     let fam = family(&hb);
     (named && matches!(fam, libc::AF_INET | libc::AF_INET6 | libc::AF_UNIX))
@@ -4855,7 +4859,7 @@ pub unsafe fn sendmsg(fd: u64, msg: u64, flags: u64) -> i64 {
     // A Unix path too long for the host is sent to from its directory.
     let mut dir = None;
     let (name_ptr, name_len) = if name != 0 && namelen != 0 {
-        // SAFETY: the caller guarantees the name spans namelen.
+        // SAFETY: [guest] the caller guarantees the name spans namelen.
         match unsafe { to_host(name, namelen as u64, &mut hb, true) } {
             Ok(a) => {
                 if let Err(e) = crate::netns::connect_prepare(fd as i32, &mut hb) {
@@ -4937,8 +4941,8 @@ pub unsafe fn sendmsg(fd: u64, msg: u64, flags: u64) -> i64 {
                 let mut m = hmsg;
                 m.msg_iov = iov.as_ptr() as *mut libc::iovec;
                 m.msg_iovlen = iov.len() as _;
-                // SAFETY: `m` references guest iov and local name/control
-                // buffers.
+                // SAFETY: [guest] `m` references guest iov and local
+                // name/control buffers.
                 unsafe { send_corked(fd as i32, &mut m, flags, msg_flags_to_host(flags)) }
             };
             // The first packet to the Mac's sound server, changed
@@ -4987,7 +4991,7 @@ pub unsafe fn sendmmsg(fd: u64, vec: u64, vlen: u64, flags: u64) -> i64 {
     let mut sent = 0;
     for i in 0..vlen.min(1024) {
         let at = vec + i * MMSGHDR;
-        // SAFETY: the caller's guarantee.
+        // SAFETY: [guest] the caller's guarantee.
         let r = unsafe { sendmsg(fd, at, flags) };
         if r < 0 {
             return if sent > 0 { sent } else { r };
@@ -5027,7 +5031,7 @@ pub unsafe fn recvmmsg(fd: u64, vec: u64, vlen: u64, flags: u64, timeout: u64) -
     let mut got = 0;
     for i in 0..vlen.min(1024) {
         let at = vec + i * MMSGHDR;
-        // SAFETY: the caller's guarantee.
+        // SAFETY: [guest] the caller's guarantee.
         let r = unsafe { recvmsg(fd, at, flags & !MSG_WAITFORONE) };
         if r < 0 {
             return if got > 0 { got } else { r };
@@ -5076,7 +5080,7 @@ fn host_at_mark(fd: i32) -> Result<i32, i64> {
     let req = 0x4004_7307;
     #[cfg(target_os = "linux")]
     let req = 0x8905;
-    // SAFETY: a valid out-parameter.
+    // SAFETY: [ffi] a valid out-parameter.
     if unsafe { libc::ioctl(fd, req, &mut at) } < 0 {
         return Err(last_error());
     }
@@ -5188,7 +5192,8 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         }
         got.result as isize
     } else if ping {
-        // SAFETY: `hmsg` references guest iov and local name/control buffers.
+        // SAFETY: [guest] `hmsg` references guest iov and local name/control
+        // buffers.
         let r = unsafe {
             ping_recvmsg(fd as i32, &mut hmsg, msg_flags_to_host(flags), flags & MSG_TRUNC != 0)
         };
@@ -5213,7 +5218,8 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
             hmsg.msg_iov = part.as_ptr() as *mut libc::iovec;
             hmsg.msg_iovlen = part.len() as _;
         }
-        // SAFETY: `hmsg` references guest iov and local name/control buffers.
+        // SAFETY: [guest] `hmsg` references guest iov and local name/control
+        // buffers.
         let mut r = unsafe { libc::recvmsg(fd as i32, &mut hmsg, msg_flags_to_host(flags)) };
         if r >= 0 && cap.is_some_and(|c| c <= room) {
             hmsg.msg_flags &= !libc::MSG_TRUNC;
@@ -5225,7 +5231,7 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
             && crate::host::last_errno().is(libc::ECONNRESET)
             && kind(fd as i32) == Some((libc::AF_UNIX, libc::SOCK_DGRAM))
         {
-            // SAFETY: as above.
+            // SAFETY: [ffi] as above.
             r = unsafe { libc::recvmsg(fd as i32, &mut hmsg, msg_flags_to_host(flags)) };
         }
         if r < 0 {
@@ -5444,7 +5450,7 @@ fn host_peer(fd: i32) -> bool {
 fn peer_is_display(fd: i32) -> bool {
     let mut addr: libc::sockaddr_un = crate::host::sys::zeroed();
     let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
-    // SAFETY: an address buffer of the length given.
+    // SAFETY: [ffi] an address buffer of the length given.
     if unsafe { libc::getpeername(fd, (&raw mut addr).cast(), &mut len) } != 0 {
         return false;
     }
@@ -5533,7 +5539,7 @@ mod tests {
     fn socketpair_round_trip() {
         let mut sv = [0i32; 2];
         let p = sv.as_mut_ptr() as u64;
-        // SAFETY: `sv` holds two i32s.
+        // SAFETY: [guest] `sv` holds two i32s.
         let r = unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, p) };
         assert_eq!(r, 0, "socketpair failed: {r}");
         let n = crate::host::sys::write(sv[0], b"ping");
@@ -5548,18 +5554,18 @@ mod tests {
 
     #[test]
     fn udp_v4_loopback() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let rx = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
         assert!(rx >= 0, "socket rx: {rx}");
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let tx = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
         assert!(tx >= 0);
         let addr = sockaddr_in_v4(0);
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         assert_eq!(unsafe { bind(rx as u64, addr.as_ptr() as u64, 16, true, 0o022) }, 0);
         let mut got = [0u8; 16];
         let mut len: u32 = 16;
-        // SAFETY: writable out sockaddr and length.
+        // SAFETY: [guest] writable out sockaddr and length.
         let r = unsafe {
             getname(rx as u64, got.as_mut_ptr() as u64, &mut len as *mut _ as u64, false)
         };
@@ -5568,7 +5574,7 @@ mod tests {
         assert_ne!(port, 0);
         let dst = sockaddr_in_v4(port);
         let payload = b"hello-udp";
-        // SAFETY: valid buffer and sockaddr.
+        // SAFETY: [guest] valid buffer and sockaddr.
         let sent = unsafe {
             sendto(
                 tx as u64,
@@ -5581,7 +5587,7 @@ mod tests {
         };
         assert_eq!(sent, payload.len() as i64, "sendto: {sent}");
         let mut buf = [0u8; 32];
-        // SAFETY: valid buffer.
+        // SAFETY: [guest] valid buffer.
         let recvd = unsafe { recvfrom(rx as u64, buf.as_mut_ptr() as u64, 32, 0, 0, 0) };
         assert_eq!(recvd, payload.len() as i64);
         assert_eq!(&buf[..payload.len()], payload);
@@ -5597,23 +5603,23 @@ mod tests {
 
     #[test]
     fn messages_go_and_come_in_batches_and_more_holds_one_back() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let (rx, tx) = unsafe { (socket(AF_INET, SOCK_DGRAM, 0), socket(AF_INET, SOCK_DGRAM, 0)) };
         assert!(rx >= 0 && tx >= 0);
         let any = sockaddr_in_v4(0);
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         assert_eq!(unsafe { bind(rx as u64, any.as_ptr() as u64, 16, true, 0o022) }, 0);
         let mut got = [0u8; 16];
         let mut len: u32 = 16;
-        // SAFETY: writable out sockaddr and length.
+        // SAFETY: [guest] writable out sockaddr and length.
         unsafe { getname(rx as u64, got.as_mut_ptr() as u64, (&raw mut len) as u64, false) };
         let dst = sockaddr_in_v4(u16::from_be_bytes([got[2], got[3]]));
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         assert_eq!(unsafe { connect(tx as u64, dst.as_ptr() as u64, 16) }, 0);
 
         // Held back, then sent with the next send as one datagram.
         let more = b"held-";
-        // SAFETY: valid buffer.
+        // SAFETY: [guest] valid buffer.
         let r = unsafe { sendto(tx as u64, more.as_ptr() as u64, 5, MSG_MORE, 0, 0) };
         assert_eq!(r, 5);
         // Two messages in one call.
@@ -5623,7 +5629,7 @@ mod tests {
             libc::iovec { iov_base: b.as_ptr() as *mut _, iov_len: 3 },
         ];
         let mut out = [mmsghdr(&iov[0]), mmsghdr(&iov[1])];
-        // SAFETY: two valid messages.
+        // SAFETY: [guest] two valid messages.
         assert_eq!(unsafe { sendmmsg(tx as u64, out.as_mut_ptr() as u64, 2, 0) }, 2);
         assert_eq!(out[0][7] as u32, 3, "the length sent is written after each");
 
@@ -5633,14 +5639,14 @@ mod tests {
             .map(|b| libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: 16 })
             .collect();
         let mut msgs = [mmsghdr(&riov[0]), mmsghdr(&riov[1]), mmsghdr(&riov[2])];
-        // SAFETY: three valid messages; no timeout.
+        // SAFETY: [guest] three valid messages; no timeout.
         let n = unsafe { recvmmsg(rx as u64, msgs.as_mut_ptr() as u64, 2, 0, 0) };
         assert_eq!(n, 2);
         assert_eq!(&bufs[0][..8], b"held-one");
         assert_eq!(msgs[0][7] as u32, 8);
         assert_eq!(&bufs[1][..3], b"two");
         // Nothing more is there, and a non-blocking batch does not wait.
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         let r = unsafe { recvmmsg(rx as u64, msgs[2..].as_mut_ptr() as u64, 1, MSG_DONTWAIT, 0) };
         assert_eq!(r, err(errno::EAGAIN));
         close(rx);
@@ -5651,7 +5657,7 @@ mod tests {
     /// it back; skips where IPv6 is unavailable.
     #[test]
     fn v6_sockaddr_round_trip() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { socket(AF_INET6, SOCK_DGRAM, 0) };
         if fd < 0 {
             eprintln!("skipping: AF_INET6 unavailable ({fd})");
@@ -5659,7 +5665,7 @@ mod tests {
         }
         let mut addr = [0u8; 28];
         addr[0..2].copy_from_slice(&(AF_INET6 as u16).to_ne_bytes());
-        // SAFETY: valid sockaddr_in6.
+        // SAFETY: [guest] valid sockaddr_in6.
         let b = unsafe { bind(fd as u64, addr.as_ptr() as u64, 28, true, 0o022) };
         if b != 0 {
             eprintln!("skipping: IPv6 bind unavailable ({b})");
@@ -5668,7 +5674,7 @@ mod tests {
         }
         let mut got = [0u8; 28];
         let mut len: u32 = 28;
-        // SAFETY: writable out sockaddr and length.
+        // SAFETY: [guest] writable out sockaddr and length.
         let r = unsafe {
             getname(fd as u64, got.as_mut_ptr() as u64, &mut len as *mut _ as u64, false)
         };
@@ -5680,42 +5686,42 @@ mod tests {
 
     #[test]
     fn tcp_v4_loopback() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let srv = unsafe { socket(AF_INET, SOCK_STREAM, 0) };
         assert!(srv >= 0);
         let one: i32 = 1;
-        // SAFETY: valid option buffer.
+        // SAFETY: [guest] valid option buffer.
         unsafe {
             setsockopt(srv as u64, SOL_SOCKET, SO_REUSEADDR, &one as *const _ as u64, 4, true);
         }
         let addr = sockaddr_in_v4(0);
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         assert_eq!(unsafe { bind(srv as u64, addr.as_ptr() as u64, 16, true, 0o022) }, 0);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         assert_eq!(unsafe { listen(srv as u64, 1) }, 0);
         let mut sa = [0u8; 16];
         let mut salen: u32 = 16;
-        // SAFETY: writable out sockaddr and length.
+        // SAFETY: [guest] writable out sockaddr and length.
         let r = unsafe {
             getname(srv as u64, sa.as_mut_ptr() as u64, &mut salen as *mut _ as u64, false)
         };
         assert_eq!(r, 0);
         let port = u16::from_be_bytes([sa[2], sa[3]]);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let cli = unsafe { socket(AF_INET, SOCK_STREAM, 0) };
         assert!(cli >= 0);
         let dst = sockaddr_in_v4(port);
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         assert_eq!(unsafe { connect(cli as u64, dst.as_ptr() as u64, 16) }, 0);
-        // SAFETY: no out address wanted.
+        // SAFETY: [guest] no out address wanted.
         let acc = unsafe { accept4(srv as u64, 0, 0, 0) };
         assert!(acc >= 0, "accept: {acc}");
         let msg = b"tcp-hi";
-        // SAFETY: valid buffer.
+        // SAFETY: [guest] valid buffer.
         let sent = unsafe { sendto(cli as u64, msg.as_ptr() as u64, msg.len() as u64, 0, 0, 0) };
         assert_eq!(sent, msg.len() as i64);
         let mut buf = [0u8; 16];
-        // SAFETY: valid buffer.
+        // SAFETY: [guest] valid buffer.
         let got = unsafe { recvfrom(acc as u64, buf.as_mut_ptr() as u64, 16, 0, 0, 0) };
         assert_eq!(got, msg.len() as i64);
         assert_eq!(&buf[..msg.len()], msg);
@@ -5726,12 +5732,12 @@ mod tests {
 
     #[test]
     fn getsockopt_reports_type() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { socket(AF_INET, SOCK_STREAM, 0) };
         assert!(fd >= 0);
         let mut ty: i32 = -1;
         let mut len: u32 = 4;
-        // SAFETY: writable option and length buffers.
+        // SAFETY: [guest] writable option and length buffers.
         let r = unsafe {
             getsockopt(
                 fd as u64,
@@ -5751,15 +5757,15 @@ mod tests {
     #[test]
     fn error_queue_options_are_kept() {
         for (family, level, opt) in [(AF_INET, 0u64, 11u64), (AF_INET6, 41, 25)] {
-            // SAFETY: no pointers.
+            // SAFETY: [guest] no pointers.
             let fd = unsafe { socket(family, SOCK_DGRAM, 0) };
             assert!(fd >= 0);
             let on: i32 = 1;
-            // SAFETY: a readable option of its length.
+            // SAFETY: [guest] a readable option of its length.
             let r = unsafe { setsockopt(fd as u64, level, opt, &on as *const _ as u64, 4, false) };
             assert_eq!(r, 0, "setsockopt {level}/{opt}");
             let (mut v, mut len): (i32, u32) = (0, 4);
-            // SAFETY: writable option and length buffers.
+            // SAFETY: [guest] writable option and length buffers.
             let r = unsafe {
                 getsockopt(
                     fd as u64,
@@ -5799,20 +5805,20 @@ mod tests {
         fs.publish();
         fs.chdir(fwe_abi::fcntl::AT_FDCWD as i32, b"/sub").unwrap();
 
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let srv = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
         assert!(srv >= 0);
         // "s", from the working directory /sub.
         let (addr, alen) = unix_addr(b"s");
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         let b = unsafe { bind(srv as u64, addr.as_ptr() as u64, alen, true, 0o022) };
         assert_eq!(b, 0, "unix bind: {b}");
         assert!(dir.join("sub/s").exists());
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         assert_eq!(unsafe { listen(srv as u64, 4) }, 0);
         let mut name = [0u8; 110];
         let mut len = name.len() as u32;
-        // SAFETY: valid out pointers.
+        // SAFETY: [guest] valid out pointers.
         let r = unsafe {
             getname(srv as u64, name.as_mut_ptr() as u64, &mut len as *mut u32 as u64, false)
         };
@@ -5821,20 +5827,20 @@ mod tests {
 
         // The same socket by `..` past the root, and through a symlink.
         for path in [&b"/../../sub/s"[..], b"../link"] {
-            // SAFETY: no pointers.
+            // SAFETY: [guest] no pointers.
             let cli = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
             let (addr, alen) = unix_addr(path);
-            // SAFETY: valid sockaddr.
+            // SAFETY: [guest] valid sockaddr.
             let c = unsafe { connect(cli as u64, addr.as_ptr() as u64, alen) };
             assert_eq!(c, 0, "unix connect {}: {c}", String::from_utf8_lossy(path));
-            // SAFETY: no out address.
+            // SAFETY: [guest] no out address.
             let acc = unsafe { accept4(srv as u64, 0, 0, 0) };
             assert!(acc >= 0, "unix accept: {acc}");
-            // SAFETY: valid buffer.
+            // SAFETY: [guest] valid buffer.
             let sent = unsafe { sendto(cli as u64, b"u!".as_ptr() as u64, 2, 0, 0, 0) };
             assert_eq!(sent, 2);
             let mut buf = [0u8; 4];
-            // SAFETY: valid buffer.
+            // SAFETY: [guest] valid buffer.
             let got = unsafe { recvfrom(acc as u64, buf.as_mut_ptr() as u64, 4, 0, 0, 0) };
             assert_eq!(&buf[..got as usize], b"u!");
             close(acc);
@@ -5842,10 +5848,10 @@ mod tests {
         }
 
         // `bind` does not follow a final symlink: the name is taken.
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let other = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
         let (addr, alen) = unix_addr(b"/dangling");
-        // SAFETY: valid sockaddr.
+        // SAFETY: [guest] valid sockaddr.
         let b = unsafe { bind(other as u64, addr.as_ptr() as u64, alen, true, 0o022) };
         assert_eq!(b, -(errno::EADDRINUSE as i64));
         assert!(!dir.join("sub/t").exists());
@@ -5861,7 +5867,7 @@ mod tests {
     #[test]
     fn scm_rights_fd_passing() {
         let mut sv = [0i32; 2];
-        // SAFETY: valid array.
+        // SAFETY: [guest] valid array.
         assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, sv.as_mut_ptr() as u64) }, 0);
 
         // A pipe whose read end we send across.
@@ -5883,7 +5889,7 @@ mod tests {
         mhdr[24..32].copy_from_slice(&(1u64).to_ne_bytes());
         mhdr[32..40].copy_from_slice(&(cbuf.as_ptr() as u64).to_ne_bytes());
         mhdr[40..48].copy_from_slice(&(20u64).to_ne_bytes());
-        // SAFETY: valid msghdr pointing at valid iov/control.
+        // SAFETY: [guest] valid msghdr pointing at valid iov/control.
         let sent = unsafe { sendmsg(sv[0] as u64, mhdr.as_ptr() as u64, 0) };
         assert_eq!(sent, 1, "sendmsg: {sent}");
 
@@ -5896,7 +5902,7 @@ mod tests {
         rhdr[24..32].copy_from_slice(&(1u64).to_ne_bytes());
         rhdr[32..40].copy_from_slice(&(rc.as_mut_ptr() as u64).to_ne_bytes());
         rhdr[40..48].copy_from_slice(&(rc.len() as u64).to_ne_bytes());
-        // SAFETY: valid msghdr with writable iov/control.
+        // SAFETY: [guest] valid msghdr with writable iov/control.
         let got = unsafe { recvmsg(sv[1] as u64, rhdr.as_mut_ptr() as u64, 0) };
         assert_eq!(got, 1, "recvmsg: {got}");
         assert_eq!(rbuf[0], b'x');
@@ -5908,7 +5914,7 @@ mod tests {
         assert!(newfd >= 0, "received fd: {newfd}");
 
         // Write through the original pipe write end; read via the received fd.
-        // SAFETY: valid fds and buffers.
+        // SAFETY: [ffi] valid fds and buffers.
         unsafe {
             assert_eq!(libc::write(pipe[1], b"Z".as_ptr() as *const _, 1), 1);
             let mut one = [0u8; 1];
@@ -5931,7 +5937,7 @@ pub(crate) mod scm_tests {
     /// A connected Unix socket pair of `ty`.
     pub(crate) fn pair(ty: u64) -> [i32; 2] {
         let mut sv = [0i32; 2];
-        // SAFETY: valid array.
+        // SAFETY: [guest] valid array.
         assert_eq!(unsafe { socketpair(AF_UNIX, ty, 0, sv.as_mut_ptr() as u64) }, 0);
         sv
     }
@@ -5945,7 +5951,7 @@ pub(crate) mod scm_tests {
         mhdr[3] = 1;
         mhdr[4] = control.as_ptr() as u64;
         mhdr[5] = control.len() as u64;
-        // SAFETY: a valid msghdr pointing at a valid iovec and control.
+        // SAFETY: [guest] a valid msghdr pointing at a valid iovec and control.
         unsafe { sendmsg(s as u64, mhdr.as_ptr() as u64, 0) }
     }
 
@@ -5973,7 +5979,7 @@ pub(crate) mod scm_tests {
         mhdr[3] = 1;
         mhdr[4] = control.as_mut_ptr() as u64;
         mhdr[5] = cap as u64;
-        // SAFETY: a valid msghdr with a writable iovec and control.
+        // SAFETY: [guest] a valid msghdr with a writable iovec and control.
         let r = unsafe { recvmsg(s as u64, mhdr.as_mut_ptr() as u64, flags) };
         control.truncate(mhdr[5] as usize);
         (r, control, mhdr[6] as i32)
@@ -6093,7 +6099,7 @@ pub(crate) mod scm_tests {
         close_all(&[p[1]]);
         close_all(&sv);
         let mut b = 0u8;
-        // SAFETY: a valid one-byte buffer; the read end does not block
+        // SAFETY: [ffi] a valid one-byte buffer; the read end does not block
         // once no writer is left.
         assert_eq!(unsafe { libc::read(p[0], (&mut b as *mut u8).cast(), 1) }, 0);
         close_all(&[p[0]]);
@@ -6103,21 +6109,21 @@ pub(crate) mod scm_tests {
     #[test]
     fn a_passed_eventfd_shares_its_count() {
         let _g = serial();
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { crate::specialfd::eventfd2(0, fwe_abi::eventfd::EFD_NONBLOCK) } as i32;
         let got = pass(&[fd]);
         assert_eq!(got.len(), 1);
         assert_eq!(crate::specialfd::anon_name(got[0]), Some("[eventfd]"));
         let seven = 7u64;
-        // SAFETY: 8 readable bytes.
+        // SAFETY: [guest] 8 readable bytes.
         let wrote = unsafe { crate::specialfd::try_write(fd, &seven as *const u64 as u64, 8) };
         assert_eq!(wrote, Some(8));
         let mut v = 0u64;
-        // SAFETY: 8 writable bytes.
+        // SAFETY: [guest] 8 writable bytes.
         let read = unsafe { crate::specialfd::try_read(got[0], &mut v as *mut u64 as u64, 8) };
         assert_eq!(read, Some(8));
         assert_eq!(v, 7);
-        // SAFETY: as above: the original sees it read.
+        // SAFETY: [guest] as above: the original sees it read.
         let r = unsafe { crate::specialfd::try_read(fd, &mut v as *mut u64 as u64, 8) };
         assert_eq!(r, Some(err(errno::EAGAIN)));
         assert_eq!(crate::specialfd::try_close(got[0]), Some(0));
@@ -6136,17 +6142,18 @@ pub(crate) mod scm_tests {
             return;
         }
         let sv = pair(SOCK_STREAM);
-        // SAFETY: the child only sends a byte and ends.
+        // SAFETY: [ffi] the child only sends a byte and ends.
         let child = unsafe { libc::fork() };
         if child == 0 {
-            // SAFETY: a one-byte send on an inherited socket, then the end.
+            // SAFETY: [ffi] a one-byte send on an inherited socket, then the
+            // end.
             unsafe {
                 libc::send(sv[1], b"x".as_ptr().cast(), 1, 0);
                 libc::_exit(0);
             }
         }
         let mut status = 0;
-        // SAFETY: waiting for the child just made.
+        // SAFETY: [ffi] waiting for the child just made.
         assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
         let (pid, _, _) = host_peercred(sv[0]).unwrap();
         assert_eq!(pid, child, "macOS names the last process to use the peer");
@@ -6158,7 +6165,7 @@ pub(crate) mod scm_tests {
     #[test]
     fn an_eventfd_closed_once_sent_arrives_at_its_number() {
         let _g = serial();
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { crate::specialfd::eventfd2(0, fwe_abi::eventfd::EFD_NONBLOCK) } as i32;
         let sv = pair(SOCK_STREAM);
         assert_eq!(send_control(sv[0], &rights(&[fd])), 1);
@@ -6169,11 +6176,11 @@ pub(crate) mod scm_tests {
         let got = fds_in(&control);
         assert_eq!(crate::specialfd::anon_name(got[0]), Some("[eventfd]"));
         let seven = 7u64;
-        // SAFETY: 8 readable bytes.
+        // SAFETY: [guest] 8 readable bytes.
         let wrote = unsafe { crate::specialfd::try_write(got[0], &seven as *const u64 as u64, 8) };
         assert_eq!(wrote, Some(8));
         let mut v = 0u64;
-        // SAFETY: 8 writable bytes.
+        // SAFETY: [guest] 8 writable bytes.
         let read = unsafe { crate::specialfd::try_read(got[0], &mut v as *mut u64 as u64, 8) };
         assert_eq!((read, v), (Some(8), 7));
         assert_eq!(crate::specialfd::try_close(got[0]), Some(0));
@@ -6184,23 +6191,23 @@ pub(crate) mod scm_tests {
     fn a_passed_timerfd_keeps_its_schedule() {
         let _g = serial();
         use fwe_abi::timerfd::TFD_NONBLOCK;
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { crate::specialfd::timerfd_create(1, TFD_NONBLOCK) } as i32;
         let spec: [i64; 4] = [0, 0, 0, 40_000_000];
-        // SAFETY: a valid itimerspec.
+        // SAFETY: [guest] a valid itimerspec.
         let r = unsafe { crate::specialfd::timerfd_settime(fd as u64, 0, spec.as_ptr() as u64, 0) };
         assert_eq!(r, 0);
         let got = pass(&[fd]);
         assert_eq!(crate::specialfd::anon_name(got[0]), Some("[timerfd]"));
         let mut cur = [0i64; 4];
-        // SAFETY: a writable itimerspec.
+        // SAFETY: [guest] a writable itimerspec.
         let r =
             unsafe { crate::specialfd::timerfd_gettime(got[0] as u64, cur.as_mut_ptr() as u64) };
         assert_eq!(r, 0);
         assert!(cur[3] > 0 && cur[3] <= 40_000_000, "{cur:?}");
         std::thread::sleep(std::time::Duration::from_millis(60));
         let mut v = 0u64;
-        // SAFETY: 8 writable bytes.
+        // SAFETY: [guest] 8 writable bytes.
         let r = unsafe { crate::specialfd::try_read(got[0], &mut v as *mut u64 as u64, 8) };
         assert_eq!((r, v), (Some(8), 1));
         crate::specialfd::try_close(got[0]);
@@ -6246,12 +6253,12 @@ mod udp_option_tests {
         let mut a = [0u8; 16];
         a[0..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
         a[4..8].copy_from_slice(&[127, 0, 0, 1]);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let (rx, tx) = unsafe { (socket(AF_INET, SOCK_DGRAM, 0), socket(AF_INET, SOCK_DGRAM, 0)) };
-        // SAFETY: a valid sockaddr.
+        // SAFETY: [guest] a valid sockaddr.
         assert_eq!(unsafe { bind(rx as u64, a.as_ptr() as u64, 16, true, 0o022) }, 0);
         let mut len: u32 = 16;
-        // SAFETY: a writable sockaddr and length.
+        // SAFETY: [guest] a writable sockaddr and length.
         let r =
             unsafe { getname(rx as u64, a.as_mut_ptr() as u64, &mut len as *mut _ as u64, false) };
         assert_eq!(r, 0);
@@ -6259,14 +6266,14 @@ mod udp_option_tests {
     }
 
     fn set(fd: i32, level: u64, name: u64, v: i32) -> i64 {
-        // SAFETY: a 4-byte option value.
+        // SAFETY: [guest] a 4-byte option value.
         unsafe { setsockopt(fd as u64, level, name, &v as *const i32 as u64, 4, false) }
     }
 
     fn get(fd: i32, level: u64, name: u64) -> Result<i32, i64> {
         let mut v = 0i32;
         let mut len = 4u32;
-        // SAFETY: a 4-byte option buffer and its length.
+        // SAFETY: [guest] a 4-byte option buffer and its length.
         let r = unsafe {
             getsockopt(
                 fd as u64,
@@ -6280,7 +6287,7 @@ mod udp_option_tests {
     }
 
     fn send(tx: i32, data: &[u8], to: &[u8; 16]) -> i64 {
-        // SAFETY: valid buffers.
+        // SAFETY: [guest] valid buffers.
         unsafe {
             sendto(tx as u64, data.as_ptr() as u64, data.len() as u64, 0, to.as_ptr() as u64, 16)
         }
@@ -6289,7 +6296,7 @@ mod udp_option_tests {
     /// The next datagram waiting on `rx`, if one is.
     fn next(rx: i32) -> Option<Vec<u8>> {
         let mut b = [0u8; 64];
-        // SAFETY: a valid buffer.
+        // SAFETY: [guest] a valid buffer.
         let n = unsafe { recvfrom(rx as u64, b.as_mut_ptr() as u64, 64, MSG_DONTWAIT, 0, 0) };
         (n >= 0).then(|| b[..n as usize].to_vec())
     }
@@ -6309,7 +6316,7 @@ mod udp_option_tests {
     #[test]
     fn rights_on_an_inet_socket_are_let_by() {
         let (rx, tx, to) = udp_pair();
-        // SAFETY: a valid sockaddr.
+        // SAFETY: [guest] a valid sockaddr.
         assert_eq!(unsafe { connect(tx as u64, to.as_ptr() as u64, 16) }, 0);
         assert_eq!(scm_tests::send_control(tx, &scm_tests::rights(&[0])), 1);
         until_readable(rx);
@@ -6385,29 +6392,29 @@ mod fastopen_tests {
         let mut a = [0u8; 16];
         a[0..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
         a[4..8].copy_from_slice(&[127, 0, 0, 1]);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let (srv, cli) = unsafe {
             (socket(AF_INET, SOCK_STREAM, 0) as i32, socket(AF_INET, SOCK_STREAM, 0) as i32)
         };
-        // SAFETY: a valid sockaddr.
+        // SAFETY: [guest] a valid sockaddr.
         assert_eq!(unsafe { bind(srv as u64, a.as_ptr() as u64, 16, true, 0o022) }, 0);
         let mut len: u32 = 16;
-        // SAFETY: a writable sockaddr and length.
+        // SAFETY: [guest] a writable sockaddr and length.
         let r =
             unsafe { getname(srv as u64, a.as_mut_ptr() as u64, &mut len as *mut _ as u64, false) };
         assert_eq!(r, 0);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         assert_eq!(unsafe { listen(srv as u64, 1) }, 0);
         let data = b"hello";
         let send = |addr: u64| {
-            // SAFETY: valid buffers.
+            // SAFETY: [guest] valid buffers.
             unsafe { sendto(cli as u64, data.as_ptr() as u64, 5, MSG_FASTOPEN, addr, 16) }
         };
         assert_eq!(send(a.as_ptr() as u64), 5);
-        // SAFETY: no out pointers.
+        // SAFETY: [guest] no out pointers.
         let conn = unsafe { accept4(srv as u64, 0, 0, 0) } as i32;
         let mut b = [0u8; 8];
-        // SAFETY: a valid buffer.
+        // SAFETY: [ffi] a valid buffer.
         assert_eq!(unsafe { libc::read(conn, b.as_mut_ptr().cast(), 8) }, 5);
         assert_eq!(&b[..5], data);
         assert_eq!(send(a.as_ptr() as u64), err(errno::EISCONN));
@@ -6424,7 +6431,7 @@ mod protocol_tests {
     fn protocol(fd: i64) -> i32 {
         let mut v = -1i32;
         let mut len = 4u32;
-        // SAFETY: a 4-byte option buffer and its length.
+        // SAFETY: [guest] a 4-byte option buffer and its length.
         let r = unsafe {
             getsockopt(
                 fd as u64,
@@ -6442,7 +6449,7 @@ mod protocol_tests {
     /// ping socket, not 0.
     #[test]
     fn so_protocol_is_the_sockets() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let (tcp, udp, ping) = unsafe {
             (
                 socket(AF_INET, SOCK_STREAM, 0),
@@ -6463,10 +6470,10 @@ mod protocol_tests {
     #[test]
     fn unix_error_queue_is_empty() {
         let mut sv = [0i32; 2];
-        // SAFETY: a valid array.
+        // SAFETY: [guest] a valid array.
         assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_DGRAM, 0, sv.as_mut_ptr() as u64) }, 0);
         let mut b = [0u8; 4];
-        // SAFETY: a valid buffer; the socket's queue holds nothing.
+        // SAFETY: [guest] a valid buffer; the socket's queue holds nothing.
         let r = unsafe { recvfrom(sv[0] as u64, b.as_mut_ptr() as u64, 4, MSG_ERRQUEUE, 0, 0) };
         assert_eq!(r, err(errno::EAGAIN));
         crate::host::sys::close(sv[0]);
@@ -6499,15 +6506,15 @@ mod protocol_tests {
         let mut d = vec![0x45u8; 20];
         d.extend_from_slice(&[0, 0, 0xab, 0xcd, 0x12, 0x34, 0, 1, b'h', b'i']);
         for _ in 0..3 {
-            // SAFETY: a local buffer of its length.
+            // SAFETY: [ffi] a local buffer of its length.
             assert_eq!(unsafe { libc::send(sv[0], d.as_ptr().cast(), d.len(), 0) }, 30);
         }
         let mut b = [0u8; 64];
-        // SAFETY: a valid buffer of its length.
+        // SAFETY: [guest] a valid buffer of its length.
         let r = unsafe { recvfrom(sv[1] as u64, b.as_mut_ptr() as u64, 64, 0, 0, 0) };
         assert_eq!(r, 10);
         assert_eq!(&b[..10], &d[20..]);
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         let r = unsafe { recvfrom(sv[1] as u64, b.as_mut_ptr() as u64, 4, MSG_TRUNC, 0, 0) };
         assert_eq!((r, &b[..4]), (10, &d[20..24]));
         let iov = [libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: 64 }];
@@ -6520,12 +6527,12 @@ mod protocol_tests {
     /// A Unix `SOCK_RAW` socket is a datagram one, as Linux makes it.
     #[test]
     fn unix_raw_is_a_datagram_socket() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { socket(AF_UNIX, SOCK_RAW, 0) };
         assert!(fd >= 0, "{fd}");
         let mut ty = -1i32;
         let mut len = 4u32;
-        // SAFETY: a 4-byte option buffer and its length.
+        // SAFETY: [guest] a 4-byte option buffer and its length.
         let r = unsafe {
             getsockopt(
                 fd as u64,
@@ -6543,15 +6550,15 @@ mod protocol_tests {
     /// autobind names one, and binding it so again changes nothing.
     #[test]
     fn unix_autobind_names_five_hex_digits() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { socket(AF_UNIX, SOCK_DGRAM, 0) };
         let fam = (AF_UNIX as u16).to_ne_bytes();
-        // SAFETY: a 2-byte address.
+        // SAFETY: [guest] a 2-byte address.
         assert_eq!(unsafe { bind(fd as u64, fam.as_ptr() as u64, 2, false, 0) }, 0);
         let name = |fd: i64| {
             let mut b = [0u8; 110];
             let mut len = b.len() as u32;
-            // SAFETY: a buffer and its length.
+            // SAFETY: [guest] a buffer and its length.
             let r = unsafe {
                 getname(fd as u64, b.as_mut_ptr() as u64, &mut len as *mut u32 as u64, false)
             };
@@ -6565,7 +6572,7 @@ mod protocol_tests {
             first[3..].iter().all(u8::is_ascii_hexdigit)
                 && first[3..] == *first[3..].to_ascii_lowercase()
         );
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { bind(fd as u64, fam.as_ptr() as u64, 2, false, 0) }, 0);
         assert_eq!(name(fd), first);
         assert_eq!(autobind_name(0xabc), "00abc");
@@ -6591,7 +6598,7 @@ mod creds_tests {
 
     fn set_passcred(fd: i32) {
         let one = 1i32;
-        // SAFETY: a 4-byte option value.
+        // SAFETY: [guest] a 4-byte option value.
         let r = unsafe {
             setsockopt(fd as u64, SOL_SOCKET, SO_PASSCRED, &one as *const i32 as u64, 4, false)
         };
@@ -6660,15 +6667,15 @@ mod creds_tests {
         a[0..2].copy_from_slice(&(AF_UNIX as u16).to_ne_bytes());
         a[3..3 + name.len()].copy_from_slice(name.as_bytes());
         let alen = (3 + name.len()) as u64;
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let (rx, tx) = unsafe {
             (socket(AF_UNIX, SOCK_DGRAM, 0) as i32, socket(AF_UNIX, SOCK_DGRAM, 0) as i32)
         };
-        // SAFETY: a valid address.
+        // SAFETY: [guest] a valid address.
         assert_eq!(unsafe { bind(rx as u64, a.as_ptr() as u64, alen, true, 0o022) }, 0);
         set_passcred(rx);
         let byte = *b"x";
-        // SAFETY: valid buffers.
+        // SAFETY: [guest] valid buffers.
         let r = unsafe { sendto(tx as u64, byte.as_ptr() as u64, 1, 0, a.as_ptr() as u64, alen) };
         assert_eq!(r, 1);
         let (_, c, _) = recv_control(rx, 64, 0);
@@ -6684,7 +6691,7 @@ mod kept_option_tests {
     use super::*;
 
     fn set(fd: i64, name: u64, val: &[i32], admin: bool) -> i64 {
-        // SAFETY: an option value of its length.
+        // SAFETY: [guest] an option value of its length.
         unsafe {
             setsockopt(
                 fd as u64,
@@ -6700,12 +6707,12 @@ mod kept_option_tests {
     /// `SO_LINGER` is in seconds, as Linux's (the host's own is in ticks).
     #[test]
     fn linger_is_in_seconds() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let s = unsafe { socket(AF_INET, SOCK_STREAM, 0) };
         assert_eq!(set(s, SO_LINGER, &[1, 7], false), 0);
         let mut v = [0i32; 2];
         let mut len = 8u32;
-        // SAFETY: an 8-byte buffer and its length.
+        // SAFETY: [guest] an 8-byte buffer and its length.
         let r = unsafe {
             getsockopt(
                 s as u64,
@@ -6724,12 +6731,12 @@ mod kept_option_tests {
     /// flags only.
     #[test]
     fn priority_and_accept_flags_are_checked() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let s = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
         assert_eq!(set(s, SO_PRIORITY, &[7], false), err(errno::EPERM));
         assert_eq!(set(s, SO_PRIORITY, &[7], true), 0);
         assert_eq!(set(s, SO_PRIORITY, &[3], false), 0);
-        // SAFETY: no out pointers.
+        // SAFETY: [guest] no out pointers.
         assert_eq!(unsafe { accept4(s as u64, 0, 0, 1) }, err(errno::EINVAL));
         closed(s as i32);
         crate::host::sys::close(s as i32);
@@ -6740,16 +6747,16 @@ mod kept_option_tests {
     #[test]
     fn msg_trunc_gives_the_whole_datagram() {
         let mut sv = [0i32; 2];
-        // SAFETY: a valid array.
+        // SAFETY: [guest] a valid array.
         assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_DGRAM, 0, sv.as_mut_ptr() as u64) }, 0);
-        // SAFETY: a valid buffer.
+        // SAFETY: [ffi] a valid buffer.
         assert_eq!(unsafe { libc::send(sv[0], b"0123456789".as_ptr().cast(), 10, 0) }, 10);
         let mut b = [0u8; 4];
-        // SAFETY: a valid 4-byte buffer.
+        // SAFETY: [guest] a valid 4-byte buffer.
         let peek =
             unsafe { recvfrom(sv[1] as u64, b.as_mut_ptr() as u64, 4, MSG_PEEK | MSG_TRUNC, 0, 0) };
         assert_eq!(peek, 10);
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         let r = unsafe { recvfrom(sv[1] as u64, b.as_mut_ptr() as u64, 4, MSG_TRUNC, 0, 0) };
         assert_eq!((r, &b), (10, b"0123"));
         crate::host::sys::close(sv[0]);

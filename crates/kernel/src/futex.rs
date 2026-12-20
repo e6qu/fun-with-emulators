@@ -104,7 +104,7 @@ impl Park {
                 fn __ulock_wait2(op: u32, a: *mut libc::c_void, v: u64, t: u64, v2: u64) -> i32;
             }
             // `UL_COMPARE_AND_WAIT | ULF_NO_ERRNO`: this process's own word.
-            // SAFETY: waits on the park's word while it holds 0.
+            // SAFETY: [ffi] waits on the park's word while it holds 0.
             unsafe { __ulock_wait2(1 | 0x0100_0000, self.word.as_ptr().cast(), 0, ns, 0) };
         }
         #[cfg(not(target_os = "macos"))]
@@ -113,7 +113,8 @@ impl Park {
                 tv_sec: (ns / 1_000_000_000) as libc::time_t,
                 tv_nsec: (ns % 1_000_000_000) as libc::c_long,
             };
-            // SAFETY: a private futex wait on the park's word while it is 0.
+            // SAFETY: [ffi] a private futex wait on the park's word while it is
+            // 0.
             unsafe {
                 libc::syscall(
                     libc::SYS_futex,
@@ -151,11 +152,11 @@ impl Park {
                 fn __ulock_wake(op: u32, a: *mut libc::c_void, v: u64) -> i32;
             }
             // `UL_COMPARE_AND_WAIT | ULF_NO_ERRNO`.
-            // SAFETY: wakes the thread waiting on the park's word.
+            // SAFETY: [ffi] wakes the thread waiting on the park's word.
             unsafe { __ulock_wake(1 | 0x0100_0000, self.word.as_ptr().cast(), 0) };
         }
         #[cfg(not(target_os = "macos"))]
-        // SAFETY: a private futex wake on the park's word.
+        // SAFETY: [ffi] a private futex wake on the park's word.
         unsafe {
             libc::syscall(
                 libc::SYS_futex,
@@ -212,7 +213,7 @@ pub unsafe fn op(uaddr: u64, op: u64, val: u32, timeout: u64) -> i64 {
     if !uaddr.is_multiple_of(4) {
         return err(errno::EINVAL);
     }
-    // SAFETY: the caller's guarantee, passed on; no second address.
+    // SAFETY: [guest] the caller's guarantee, passed on; no second address.
     unsafe { op_full(uaddr, op, val, timeout, 0, u32::MAX) }
 }
 
@@ -673,7 +674,7 @@ pub unsafe fn wake2(uaddr: u64, mask: u64, nr: u64, flags: u64) -> i64 {
         return load(uaddr).map_or_else(err, |_| 0);
     }
     let nr = nr as u32;
-    // SAFETY: the caller's guarantee, passed on.
+    // SAFETY: [guest] the caller's guarantee, passed on.
     unsafe { op_full(uaddr, futex2_op(futex::FUTEX_WAKE_BITSET, private), nr, 0, 0, mask as u32) }
 }
 
@@ -707,7 +708,7 @@ pub unsafe fn wait2(
     if realtime {
         op |= futex::FUTEX_CLOCK_REALTIME;
     }
-    // SAFETY: the caller's guarantee, passed on.
+    // SAFETY: [guest] the caller's guarantee, passed on.
     unsafe { op_full(uaddr, op, val as u32, timeout, 0, mask as u32) }
 }
 
@@ -742,7 +743,7 @@ pub unsafe fn requeue2(waiters: u64, flags: u64, nr_wake: u64, nr_requeue: u64) 
     }
     let op = futex2_op(futex::FUTEX_CMP_REQUEUE, private);
     let (wake, moved) = ((nr_wake as i32) as u32, (nr_requeue as i32) as u32);
-    // SAFETY: the words are checked as they are read.
+    // SAFETY: [guest] the words are checked as they are read.
     unsafe { op_full(from, op, wake, u64::from(moved), to, val as u32) }
 }
 
@@ -1344,7 +1345,7 @@ mod tests {
         let word = AtomicU32::new(0);
         let addr = &word as *const _ as u64;
         let op = |cmd: u64| {
-            // SAFETY: `addr` points to the live word; no timeout.
+            // SAFETY: [guest] `addr` points to the live word; no timeout.
             unsafe { op(addr, cmd | FUTEX_PRIVATE_FLAG, 0, 0) }
         };
         assert_eq!(op(FUTEX_LOCK_PI), 0);
@@ -1375,7 +1376,7 @@ mod tests {
     fn wait_returns_eagain_on_mismatch() {
         let word = AtomicU32::new(5);
         let addr = &word as *const _ as u64;
-        // SAFETY: `addr` points to our live word.
+        // SAFETY: [guest] `addr` points to our live word.
         let r = unsafe { op(addr, FUTEX_WAIT, 1, 0) };
         assert_eq!(r, err(errno::EAGAIN));
     }
@@ -1386,13 +1387,14 @@ mod tests {
         let word = Box::leak(Box::new(AtomicU32::new(0)));
         let addr = word as *const _ as u64;
         let waiter = thread::spawn(move || {
-            // SAFETY: `addr` points to the leaked word, valid for the process.
+            // SAFETY: [guest] `addr` points to the leaked word, valid for the
+            // process.
             unsafe { op(addr, FUTEX_WAIT, 0, 0) }
         });
         // The word left as it is, woken once it waits: a wake before that
         // finds no one, and is made again.
         let deadline = Instant::now() + Duration::from_secs(10);
-        // SAFETY: same valid address.
+        // SAFETY: [guest] same valid address.
         while unsafe { op(addr, FUTEX_WAKE, 1, 0) } == 0 {
             assert!(Instant::now() < deadline, "the waiter never waited");
             thread::sleep(Duration::from_millis(1));
@@ -1429,7 +1431,7 @@ mod tests {
                 ts.tv_nsec -= 1_000_000_000;
             }
             let start = Instant::now();
-            // SAFETY: both pointers are to live locals.
+            // SAFETY: [guest] both pointers are to live locals.
             let r = unsafe { op(addr, FUTEX_WAIT_BITSET | flags, 0, &ts as *const _ as u64) };
             assert_eq!(r, err(errno::ETIMEDOUT));
             assert!(start.elapsed() >= Duration::from_millis(30), "returned early");
@@ -1479,21 +1481,21 @@ mod tests {
         let (a, b) = (&words[0] as *const _ as u64, &words[1] as *const _ as u64);
         let wait_op = FUTEX_WAIT | FUTEX_PRIVATE_FLAG;
         let wake_op = FUTEX_WAKE_OP | FUTEX_PRIVATE_FLAG;
-        // SAFETY: the leaked words live for the process.
+        // SAFETY: [guest] the leaked words live for the process.
         let waiter = thread::spawn(move || unsafe { op(b, wait_op, 0, 0) });
         // Queued before the word changes (which would be `EAGAIN`).
         until_queued(b, 1);
         // Old value 0 is not 1: the second word's waiter stays.
         let set_if_one = (FUTEX_OP_SET << 28) | (FUTEX_OP_CMP_EQ << 24) | (2 << 12) | 1;
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { op_full(a, wake_op, 1, 1, b, set_if_one) }, 0);
         assert_eq!(words[1].load(Ordering::SeqCst), 2);
         // Old value 2: woken.
         let set_if_two = (FUTEX_OP_SET << 28) | (FUTEX_OP_CMP_EQ << 24) | (3 << 12) | 2;
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { op_full(a, wake_op, 1, 1, b, set_if_two) }, 1);
         assert_eq!(waiter.join().unwrap(), 0);
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { op_full(a, wake_op, 1, 1, b + 1, 0) }, err(errno::EINVAL));
     }
 
@@ -1502,7 +1504,7 @@ mod tests {
         let word = AtomicU32::new(0);
         let addr = &word as *const _ as u64;
         let ts = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
-        // SAFETY: both pointers are to live locals.
+        // SAFETY: [guest] both pointers are to live locals.
         let r = unsafe { op(addr, FUTEX_WAIT, 0, &ts as *const _ as u64) };
         assert_eq!(r, err(errno::ETIMEDOUT));
     }

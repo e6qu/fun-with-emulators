@@ -263,7 +263,7 @@ fn watch(life: i32, serial: u64) -> bool {
         data: 0,
         udata: serial as *mut libc::c_void,
     };
-    // SAFETY: one change, no events asked for.
+    // SAFETY: [ffi] one change, no events asked for.
     let r = unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
     if crate::trace::file().is_some() {
         crate::trace::note_to_file(&format!("bundle {serial}: its lifeline {life} watched: {r}"));
@@ -275,7 +275,7 @@ fn watch(life: i32, serial: u64) -> bool {
 fn watcher(kq: i32) {
     loop {
         let mut ev: [libc::kevent; 16] = crate::host::sys::zeroed();
-        // SAFETY: room for 16 events, no timeout.
+        // SAFETY: [ffi] room for 16 events, no timeout.
         let n =
             unsafe { libc::kevent(kq, std::ptr::null(), 0, ev.as_mut_ptr(), 16, std::ptr::null()) };
         if n < 0 {
@@ -489,7 +489,7 @@ fn sweep(p: &mut Vec<Pending>) {
         let b = e.bundle;
         let mut n: libc::c_int = 0;
         let mut l = 4 as libc::socklen_t;
-        // SAFETY: valid out-parameters on fwe's own descriptor.
+        // SAFETY: [ffi] valid out-parameters on fwe's own descriptor.
         let r = unsafe {
             libc::getsockopt(
                 b,
@@ -701,7 +701,7 @@ fn import(kind: u8, fd: i32, state: &[u8], companions: Vec<i32>) -> bool {
 /// Put `made` (a new host object) at descriptor number `slot`, in place of
 /// what is there: whether it was.
 pub(crate) fn replace(slot: i32, made: i32) -> bool {
-    // SAFETY: plain host calls on descriptors this process holds.
+    // SAFETY: [ffi] plain host calls on descriptors this process holds.
     unsafe {
         // `dup2` clears close-on-exec; the slot keeps the flag it was
         // received with (`MSG_CMSG_CLOEXEC`).
@@ -744,7 +744,7 @@ fn make_bundle() -> Result<[i32; 2], i32> {
         (ends[1], libc::SO_RCVBUF, big),
         (ends[1], libc::SO_SNDBUF, BUNDLE_MARK),
     ] {
-        // SAFETY: a valid option value.
+        // SAFETY: [ffi] a valid option value.
         unsafe { libc::setsockopt(end, libc::SOL_SOCKET, opt, (&v as *const i32).cast(), 4) };
     }
     Ok(ends)
@@ -822,7 +822,7 @@ fn send_datagram(s: i32, data: &[u8], fds: &[i32]) -> Result<(), i32> {
         m.msg_control = ctl.as_mut_ptr().cast();
         m.msg_controllen = ctl.len() as _;
     }
-    // SAFETY: a valid message of local buffers.
+    // SAFETY: [ffi] a valid message of local buffers.
     if unsafe { libc::sendmsg(s, &m, 0) } < 0 { Err(last()) } else { Ok(()) }
 }
 
@@ -837,7 +837,7 @@ fn recv_datagram(b: i32) -> Option<(Vec<u8>, Vec<i32>)> {
 fn take_datagram(b: i32, peek: bool) -> Option<(Vec<u8>, Vec<i32>)> {
     let mut size: libc::c_int = 0;
     let mut l = 4 as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe {
         libc::getsockopt(
             b,
@@ -859,7 +859,7 @@ fn take_datagram(b: i32, peek: bool) -> Option<(Vec<u8>, Vec<i32>)> {
     m.msg_control = ctl.as_mut_ptr().cast();
     m.msg_controllen = ctl.len() as _;
     let flags = libc::MSG_DONTWAIT | if peek { libc::MSG_PEEK } else { 0 };
-    // SAFETY: a valid message of local buffers.
+    // SAFETY: [ffi] a valid message of local buffers.
     let n = unsafe { libc::recvmsg(b, &mut m, flags) };
     if n < 0 {
         return None;
@@ -886,7 +886,7 @@ fn is_lifeline(fd: i32) -> bool {
     let opt = |name: libc::c_int| {
         let mut v: libc::c_int = 0;
         let mut l = 4 as libc::socklen_t;
-        // SAFETY: valid out-parameters.
+        // SAFETY: [ffi] valid out-parameters.
         let r = unsafe {
             libc::getsockopt(fd, libc::SOL_SOCKET, name, (&mut v as *mut i32).cast(), &mut l)
         };
@@ -914,7 +914,7 @@ fn make_lifeline() -> Result<[i32; 2], i32> {
             }
         }
     }
-    // SAFETY: a valid option value on the end made above.
+    // SAFETY: [ffi] a valid option value on the end made above.
     unsafe {
         libc::setsockopt(
             ends[1],
@@ -931,7 +931,7 @@ fn is_bundle(fd: i32) -> bool {
     let opt = |name: libc::c_int| {
         let mut v: libc::c_int = 0;
         let mut l = 4 as libc::socklen_t;
-        // SAFETY: valid out-parameters.
+        // SAFETY: [ffi] valid out-parameters.
         let r = unsafe {
             libc::getsockopt(fd, libc::SOL_SOCKET, name, (&mut v as *mut i32).cast(), &mut l)
         };

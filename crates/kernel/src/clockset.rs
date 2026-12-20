@@ -58,7 +58,7 @@ fn valid_settod(sec: i64, nsec: i64) -> bool {
 /// `buf`: unsynchronised, with the time now.
 fn read_state(buf: &mut [u8]) -> i64 {
     let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
-    // SAFETY: a valid out-parameter.
+    // SAFETY: [ffi] a valid out-parameter.
     unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
     let mut put = |at: usize, v: i64| buf[at..at + 8].copy_from_slice(&v.to_le_bytes());
     put(8, 0); // offset

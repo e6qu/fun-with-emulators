@@ -437,7 +437,7 @@ fn usage(pid: crate::ids::HostPid) -> (u64, u64, u64, u64) {
     {
         let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),

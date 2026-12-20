@@ -165,7 +165,7 @@ fn set_access_time(fd: i32, t: libc::timespec) {
     let mut list: libc::attrlist = crate::host::sys::zeroed();
     list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     list.commonattr = libc::ATTR_CMN_ACCTIME;
-    // SAFETY: a valid attribute list and a buffer of the one timespec it
+    // SAFETY: [ffi] a valid attribute list and a buffer of the one timespec it
     // names; the descriptor is the guest's.
     unsafe {
         libc::fsetattrlist(
@@ -181,6 +181,6 @@ fn set_access_time(fd: i32, t: libc::timespec) {
 #[cfg(not(target_os = "macos"))]
 fn set_access_time(fd: i32, t: libc::timespec) {
     let times = [t, libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }];
-    // SAFETY: a valid times array; the descriptor is the guest's.
+    // SAFETY: [ffi] a valid times array; the descriptor is the guest's.
     unsafe { libc::futimens(fd, times.as_ptr()) };
 }

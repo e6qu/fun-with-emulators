@@ -486,7 +486,7 @@ impl<P: Platform> Kernel<P> {
     /// [`fs`](Self::fs), if there is one.
     pub fn fs_opt(&self) -> Option<&Fs> {
         match crate::threadfs::current() {
-            // SAFETY: this thread's own view, which only it uses; a call
+            // SAFETY: [ptr] this thread's own view, which only it uses; a call
             // of another thread that changes it holds the kernel lock
             // alone, which `&self` excludes.
             Some(p) => Some(unsafe { &*p }),
@@ -497,7 +497,7 @@ impl<P: Platform> Kernel<P> {
     /// [`fs_opt`](Self::fs_opt), to change.
     pub fn fs_opt_mut(&mut self) -> Option<&mut Fs> {
         match crate::threadfs::current() {
-            // SAFETY: as in `fs_opt`, with `&mut self` for the lock.
+            // SAFETY: [ptr] as in `fs_opt`, with `&mut self` for the lock.
             Some(p) => Some(unsafe { &mut *p }),
             None => self.fs.as_mut(),
         }
@@ -854,7 +854,8 @@ impl<P: Platform> Kernel<P> {
                     } else {
                         libc::F_DUPFD
                     };
-                    // SAFETY: plain host call on an open guest descriptor.
+                    // SAFETY: [ffi] plain host call on an open guest
+                    // descriptor.
                     ret(unsafe { libc::fcntl(fd, cmd, 0) })
                 }
                 // A directory of a process that has ended holds nothing:
@@ -939,7 +940,7 @@ impl<P: Platform> Kernel<P> {
             // Only a file the walk would open (an open of a FIFO is a reader
             // of it, which an `O_PATH` descriptor is not): looked at first.
             let mut st: libc::stat = crate::host::sys::zeroed();
-            // SAFETY: the root's descriptor, a NUL-terminated name and a
+            // SAFETY: [ffi] the root's descriptor, a NUL-terminated name and a
             // valid out-parameter.
             let r = unsafe {
                 libc::fstatat(d.dir, d.name.as_ptr(), &mut st, crate::fs::AT_SYMLINK_NOFOLLOW_ANY)
@@ -960,7 +961,8 @@ impl<P: Platform> Kernel<P> {
                 let host_flags = host::open_flags_to_host(flags) & !libc::O_NOFOLLOW
                     | libc::O_NOFOLLOW_ANY
                     | named;
-                // SAFETY: the root's descriptor and a NUL-terminated name.
+                // SAFETY: [ffi] the root's descriptor and a NUL-terminated
+                // name.
                 let fd = unsafe { host::openat(d.dir, &d.name, host_flags, 0) };
                 if fd < 0 {
                     // A missing name on a way with no link, as the walk
@@ -1007,7 +1009,7 @@ impl<P: Platform> Kernel<P> {
         // reach made blocking now.
         if ahead && !crate::nonblock::hold(fd) {
             let off: libc::c_int = 0;
-            // SAFETY: the descriptor just opened; `FIONBIO`'s `int`.
+            // SAFETY: [ffi] the descriptor just opened; `FIONBIO`'s `int`.
             unsafe { libc::ioctl(fd, libc::FIONBIO, &off) };
         }
         Some(fd as i64)
@@ -1186,7 +1188,7 @@ impl<P: Platform> Kernel<P> {
         }
         let host_mode = crate::modes::made_file_perm(mode);
         let dirfd = resolved.dir.as_raw_fd();
-        // SAFETY: `dir` is a live directory fd.
+        // SAFETY: [ffi] `dir` is a live directory fd.
         let open = || unsafe { host::openat(dirfd, &name, host_flags, host_mode as libc::c_uint) };
         // Whether `fd` is a stand-in for the file (see `Origin::stand_in`).
         let mut stand_in = false;
@@ -1207,7 +1209,7 @@ impl<P: Platform> Kernel<P> {
                         false,
                         true,
                         &|n| {
-                            // SAFETY: `dir` is a live directory fd.
+                            // SAFETY: [ffi] `dir` is a live directory fd.
                             let fd = unsafe {
                                 host::openat(
                                     dirfd,
@@ -1254,7 +1256,7 @@ impl<P: Platform> Kernel<P> {
                 // O_PATH descriptor is not, and the host opens no symbolic
                 // link itself (O_PATH | O_NOFOLLOW does): a stand-in names it.
                 stand_in = true;
-                // SAFETY: a constant NUL-terminated path.
+                // SAFETY: [ffi] a constant NUL-terminated path.
                 unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) }
             }
             Some(st)
@@ -1291,7 +1293,7 @@ impl<P: Platform> Kernel<P> {
             // O_PATH names a device or a socket without opening it; the host
             // has no such open, so a stand-in holds the node's place (where
             // it was opened, which is what an O_PATH descriptor is used for).
-            // SAFETY: a constant NUL-terminated path.
+            // SAFETY: [ffi] a constant NUL-terminated path.
             fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) };
             stand_in = true;
         }
@@ -1886,7 +1888,7 @@ impl<P: Platform> Kernel<P> {
         let ns = self.fs().to_ns(&absolute);
         let (m, _) = self.fs().mount_of(&absolute);
         let cloexec = if flags & fcntl::O_CLOEXEC != 0 { libc::O_CLOEXEC } else { 0 };
-        // SAFETY: a constant NUL-terminated path.
+        // SAFETY: [ffi] a constant NUL-terminated path.
         let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) };
         if fd < 0 {
             return last_error();
@@ -2182,7 +2184,7 @@ impl<P: Platform> Kernel<P> {
             };
             let Ok(c) = CString::new(host) else { return err(errno::ENOENT) };
             let mut target = vec![0u8; uaccess::PATH_MAX];
-            // SAFETY: a NUL-terminated path and a buffer of its length.
+            // SAFETY: [ffi] a NUL-terminated path and a buffer of its length.
             let n = unsafe { libc::readlink(c.as_ptr(), target.as_mut_ptr().cast(), target.len()) };
             if n < 0 {
                 return last_error();
@@ -2224,7 +2226,8 @@ impl<P: Platform> Kernel<P> {
         }
         let Ok(name) = r.name_c() else { return err(errno::EINVAL) };
         let dir = r.dir;
-        // SAFETY: the guest passed a buffer of `size` bytes; `name` NUL-terminated.
+        // SAFETY: [guest] the guest passed a buffer of `size` bytes; `name`
+        // NUL-terminated.
         ret(unsafe {
             libc::readlinkat(
                 dir.as_raw_fd(),
@@ -2337,7 +2340,7 @@ impl<P: Platform> Kernel<P> {
                 more,
                 true,
                 false,
-                // SAFETY: `n` NUL-terminated; `dir` live.
+                // SAFETY: [ffi] `n` NUL-terminated; `dir` live.
                 &|n| ret(unsafe { libc::mkdirat(dir, n.as_ptr(), host_mode as libc::mode_t) }),
                 &|n, _| {
                     if host_mode != mode & 0o7777 {
@@ -2383,7 +2386,7 @@ impl<P: Platform> Kernel<P> {
         let d = r.dir.as_raw_fd();
         let host_perm = crate::modes::host_perm(perm, false);
         let regular = |n: &std::ffi::CStr| {
-            // SAFETY: a NUL-terminated name; `d` live.
+            // SAFETY: [ffi] a NUL-terminated name; `d` live.
             let fd = unsafe {
                 libc::openat(
                     d,
@@ -2399,7 +2402,7 @@ impl<P: Platform> Kernel<P> {
             0
         };
         let fifo = |n: &std::ffi::CStr| {
-            // SAFETY: a NUL-terminated name; `d` live.
+            // SAFETY: [ffi] a NUL-terminated name; `d` live.
             ret(unsafe { libc::mkfifoat(d, n.as_ptr(), host_perm as libc::mode_t) })
         };
         let device;
@@ -2519,12 +2522,12 @@ impl<P: Platform> Kernel<P> {
         if let Err(e) = self.may_remove(d, &name) {
             return err(e);
         }
-        // SAFETY: `name` NUL-terminated; `dir` live.
+        // SAFETY: [ffi] `name` NUL-terminated; `dir` live.
         let r = self.change_in(d, || ret(unsafe { libc::unlinkat(d, name.as_ptr(), host_flags) }));
         // A directory holding nothing but `O_TMPFILE` files is empty to
         // Linux, whose have no names: their hidden ones go, and it goes.
         let r = if r == err(errno::ENOTEMPTY) && crate::tmpfile::clear_hidden(d, &name) {
-            // SAFETY: as above.
+            // SAFETY: [ffi] as above.
             self.change_in(d, || ret(unsafe { libc::unlinkat(d, name.as_ptr(), host_flags) }))
         } else {
             r
@@ -2533,7 +2536,8 @@ impl<P: Platform> Kernel<P> {
             // macOS refuses to unlink a directory with EPERM; Linux says
             // what it is.
             let mut st = zeroed_stat();
-            // SAFETY: `name` NUL-terminated; `dir` live; `st` an out-parameter.
+            // SAFETY: [ffi] `name` NUL-terminated; `dir` live; `st` an
+            // out-parameter.
             let r = unsafe {
                 libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -2573,7 +2577,7 @@ impl<P: Platform> Kernel<P> {
                 Self::made_with_more(new, 0o777, 0o777),
                 false,
                 false,
-                // SAFETY: both strings NUL-terminated; `d` live.
+                // SAFETY: [ffi] both strings NUL-terminated; `d` live.
                 &|n| ret(unsafe { libc::symlinkat(target.as_ptr(), d, n.as_ptr()) }),
                 &|n, _| self.own_new(d, n, None, 0o777, new),
             )
@@ -2680,7 +2684,8 @@ impl<P: Platform> Kernel<P> {
         }
         let (Ok(on), Ok(nn)) = (old.name_c(), new.name_c()) else { return err(errno::EINVAL) };
         let (o, n) = (old.dir.as_raw_fd(), new.dir.as_raw_fd());
-        // SAFETY: names NUL-terminated; dirs live. We resolved symlinks, so 0.
+        // SAFETY: [ffi] names NUL-terminated; dirs live. We resolved symlinks,
+        // so 0.
         let made =
             self.change_in(n, || ret(unsafe { libc::linkat(o, on.as_ptr(), n, nn.as_ptr(), 0) }));
         match new.finish(made == 0) {
@@ -2879,7 +2884,8 @@ impl<P: Platform> Kernel<P> {
         if !follow {
             // A symbolic link's mode cannot be changed on Linux.
             let mut st = zeroed_stat();
-            // SAFETY: `name` NUL-terminated; `dir` live; `st` an out-parameter.
+            // SAFETY: [ffi] `name` NUL-terminated; `dir` live; `st` an
+            // out-parameter.
             let r = unsafe {
                 libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -3051,7 +3057,7 @@ impl<P: Platform> Kernel<P> {
         let dir = r.dir.as_raw_fd();
         let cut = || {
             crate::host::at_path(dir, &name, |p| {
-                // SAFETY: a NUL-terminated path, a regular file's.
+                // SAFETY: [ffi] a NUL-terminated path, a regular file's.
                 ret(unsafe { libc::truncate(p.as_ptr(), len as libc::off_t) })
             })
             .unwrap_or_else(err)
@@ -3146,7 +3152,8 @@ impl<P: Platform> Kernel<P> {
                 ra_offset: offset as libc::off_t,
                 ra_count: count.min(i32::MAX as u64) as libc::c_int,
             };
-            // SAFETY: a valid advisory for a guest descriptor; advice only.
+            // SAFETY: [ffi] a valid advisory for a guest descriptor; advice
+            // only.
             unsafe { libc::fcntl(fd, libc::F_RDADVISE, &ra) };
         }
         #[cfg(target_os = "macos")]
@@ -3210,7 +3217,7 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn sys_getdents64(&mut self, fd: u64, buf: u64, count: u64) -> i64 {
-        // SAFETY: the guest passed a buffer of `count` bytes.
+        // SAFETY: [guest] the guest passed a buffer of `count` bytes.
         if let Some(r) = unsafe { crate::synthdir::getdents64(fd as i32, buf, count) } {
             return r;
         }
@@ -3332,7 +3339,7 @@ impl<P: Platform> Kernel<P> {
             }
             if let Some(host) = crate::fdmarks::stand_in(dirfd as i32) {
                 let Ok(c) = CString::new(host) else { return err(errno::ENOENT) };
-                // SAFETY: a NUL-terminated path; times valid or null.
+                // SAFETY: [ffi] a NUL-terminated path; times valid or null.
                 return ret(unsafe {
                     libc::utimensat(
                         libc::AT_FDCWD,
@@ -3379,7 +3386,7 @@ impl<P: Platform> Kernel<P> {
         }
         // Not followed: a symbolic link's own times.
         let host_flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-        // SAFETY: `name` NUL-terminated; `dir` live; times valid or null.
+        // SAFETY: [ffi] `name` NUL-terminated; `dir` live; times valid or null.
         let r = unsafe { libc::utimensat(dir.as_raw_fd(), name.as_ptr(), times_ptr, host_flags) };
         #[cfg(target_os = "macos")]
         if r != 0 && host::last_errno().is(libc::EPERM) && touch {
@@ -4152,7 +4159,7 @@ impl<P: Platform> Kernel<P> {
             crate::host::sys::close(r as i32);
         }
         let flags = if is_dir { libc::AT_REMOVEDIR } else { 0 };
-        // SAFETY: a NUL-terminated name of the file just made in `dir`.
+        // SAFETY: [ffi] a NUL-terminated name of the file just made in `dir`.
         unsafe { libc::unlinkat(dir, hidden.as_ptr(), flags) };
         match placed {
             Err(errno::EINVAL) => direct(),
@@ -4370,7 +4377,7 @@ impl<P: Platform> Kernel<P> {
         let n = new.dir.as_raw_fd();
         // SAFETY: names NUL-terminated; `n` live.
         let made = self.change_in(n, || {
-            // SAFETY: names NUL-terminated; `n` live.
+            // SAFETY: [ffi] names NUL-terminated; `n` live.
             ret(unsafe { libc::linkat(libc::AT_FDCWD, src.as_ptr(), n, nn.as_ptr(), 0) })
         });
         match new.finish(made == 0) {
@@ -4453,12 +4460,12 @@ impl<P: Platform> Kernel<P> {
             | libc::O_CLOEXEC
             | if dir { libc::O_DIRECTORY } else { 0 };
         let Ok(name) = CString::new(name) else { return Err(errno::EINVAL) };
-        // SAFETY: a NUL-terminated name in a live directory.
+        // SAFETY: [ffi] a NUL-terminated name in a live directory.
         let copy = unsafe { libc::openat(up.as_raw_fd(), name.as_ptr(), open_flags) };
         if copy < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
-        // SAFETY: plain host calls on the two open descriptors; `copy`
+        // SAFETY: [ffi] plain host calls on the two open descriptors; `copy`
         // replaces `fd`, then goes.
         unsafe {
             let offset = libc::lseek(fd, 0, libc::SEEK_CUR);
@@ -4492,7 +4499,7 @@ impl<P: Platform> Kernel<P> {
     ) -> Result<(), i32> {
         use crate::filestore::desc;
         let copy = desc::open(file, flags, desc::new_id(flags))?;
-        // SAFETY: plain host calls on the two open descriptors; `copy`
+        // SAFETY: [ffi] plain host calls on the two open descriptors; `copy`
         // replaces `fd`, then goes.
         let r = unsafe {
             let offset = libc::lseek(fd, 0, libc::SEEK_CUR);
@@ -4763,7 +4770,7 @@ const SYNTHETIC: i32 = -1;
 
 /// A zeroed `stat`, an out-parameter.
 pub(crate) fn zeroed_stat() -> libc::stat {
-    // SAFETY: zeroed bytes are a valid `stat`.
+    // SAFETY: [ptr] zeroed bytes are a valid `stat`.
     unsafe { std::mem::zeroed() }
 }
 
@@ -4826,7 +4833,7 @@ pub(crate) fn open_device(
     let host_flags = host::open_flags_to_host(
         flags & !(fcntl::O_CREAT | fcntl::O_EXCL | fcntl::O_TRUNC | fcntl::O_DIRECTORY),
     );
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let dev = unsafe { libc::open(host.as_ptr(), host_flags, 0) };
     if dev < 0 {
         return last_error();
@@ -4867,7 +4874,7 @@ fn reopen(fd: i32, flags: u64) -> i64 {
     }
     // The host flags, without those that would make a new file.
     let host_flags = host::open_flags_to_host(flags & !(fcntl::O_CREAT | fcntl::O_EXCL));
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let new = unsafe { libc::open(p.as_ptr(), host_flags, 0) };
     if new < 0 {
         return last_error();
@@ -4885,7 +4892,7 @@ fn reopen(fd: i32, flags: u64) -> i64 {
 /// layout, as the mount it is in shows it: its type and its flags.
 fn statfs_fd(fd: i32, buf: u64, mount: Option<(crate::mounts::FsType, u64)>) -> i64 {
     let mut s: libc::statfs = crate::host::sys::zeroed();
-    // SAFETY: a valid out parameter.
+    // SAFETY: [ffi] a valid out parameter.
     if unsafe { libc::fstatfs(fd, &mut s) } < 0 {
         return last_error();
     }
@@ -5002,7 +5009,7 @@ fn make_pipe(fds: &mut [i32; 2], flags: u64) -> Result<(), i32> {
         if flags & fcntl::O_CLOEXEC != 0 {
             host |= libc::O_CLOEXEC;
         }
-        // SAFETY: `fds` is a valid array of two ints.
+        // SAFETY: [ffi] `fds` is a valid array of two ints.
         if unsafe { libc::pipe2(fds.as_mut_ptr(), host) } < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
@@ -5028,7 +5035,7 @@ fn make_pipe(fds: &mut [i32; 2], flags: u64) -> Result<(), i32> {
 #[cfg(not(target_os = "macos"))]
 fn getdents64(fd: i32, buf: u64, count: usize, _hide: &dyn Fn(&[u8]) -> bool) -> i64 {
     // On a Linux host the kernel produces the exact arm64 layout.
-    // SAFETY: the guest passed a buffer of `count` bytes.
+    // SAFETY: [guest] the guest passed a buffer of `count` bytes.
     ret(unsafe { libc::syscall(libc::SYS_getdents64, fd, buf as *mut libc::c_void, count) })
 }
 
@@ -5060,8 +5067,8 @@ fn getdents64(fd: i32, buf: u64, count: usize, hide: &dyn Fn(&[u8]) -> bool) -> 
     loop {
         let mut bsd = vec![0u8; size];
         let mut position: libc::off_t = 0;
-        // SAFETY: `bsd` is a valid buffer; the syscall advances the fd offset
-        // and writes the new position through `position`.
+        // SAFETY: [ffi] `bsd` is a valid buffer; the syscall advances the fd
+        // offset and writes the new position through `position`.
         let n = unsafe {
             libc::syscall(
                 SYS___GETDIRENTRIES64,
@@ -5203,7 +5210,7 @@ fn skip_entries(fd: i32, mut n: u64, hide: &dyn Fn(&[u8]) -> bool) -> Result<(),
     while n > 0 {
         let start = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
         let mut position: libc::off_t = 0;
-        // SAFETY: a valid buffer; the call writes the new position.
+        // SAFETY: [ffi] a valid buffer; the call writes the new position.
         let got = unsafe {
             libc::syscall(SYS___GETDIRENTRIES64, fd, bsd.as_mut_ptr(), bsd.len(), &mut position)
         };
@@ -5242,7 +5249,7 @@ fn skip_entries(fd: i32, mut n: u64, hide: &dyn Fn(&[u8]) -> bool) -> Result<(),
         // Past the last one in this batch: read again just up to it (the
         // host can give fewer records than the bytes hold; the loop takes
         // the rest).
-        // SAFETY: plain host calls on the guest's directory, a buffer of
+        // SAFETY: [ffi] plain host calls on the guest's directory, a buffer of
         // at least `src` bytes.
         let again = unsafe {
             libc::lseek(fd, start, libc::SEEK_SET);
@@ -5305,7 +5312,7 @@ fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
     }
     let span = (end - start) as usize;
     match crate::hostmap::HostMap::file(fd, start, span, libc::PROT_READ, true) {
-        // SAFETY: the mapping's own bytes, synced and invalidated; it is
+        // SAFETY: [ffi] the mapping's own bytes, synced and invalidated; it is
         // unmapped as it is dropped.
         Ok(m) => unsafe {
             libc::msync(m.ptr(), span, libc::MS_SYNC | libc::MS_INVALIDATE);
@@ -5355,14 +5362,14 @@ fn stand_in_at(fd: i32) -> Option<Result<(std::os::fd::OwnedFd, CString), i32>> 
     Some((|| {
         let name = CString::new(&host[i + 1..]).map_err(|_| errno::ENOENT)?;
         let dir = CString::new(dir).map_err(|_| errno::ENOENT)?;
-        // SAFETY: a NUL-terminated path; the result is checked and owned.
+        // SAFETY: [ffi] a NUL-terminated path; the result is checked and owned.
         let d = unsafe {
             libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
         };
         if d < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
-        // SAFETY: a descriptor just opened, owned here.
+        // SAFETY: [ffi] a descriptor just opened, owned here.
         Ok((unsafe { std::os::fd::FromRawFd::from_raw_fd(d) }, name))
     })())
 }
@@ -5379,7 +5386,8 @@ fn touch_append_only(path: &std::ffi::CStr, times: *const libc::timespec) -> i64
     if st.st_flags & libc::UF_APPEND == 0 || st.st_flags & fixed != 0 {
         return err(errno::EPERM);
     }
-    // SAFETY: plain host calls on a NUL-terminated path; the flags go back.
+    // SAFETY: [ffi] plain host calls on a NUL-terminated path; the flags go
+    // back.
     unsafe {
         if libc::lchflags(path.as_ptr(), st.st_flags & !libc::UF_APPEND) != 0 {
             return err(errno::EPERM);
@@ -5396,12 +5404,12 @@ fn touch_append_only(path: &std::ffi::CStr, times: *const libc::timespec) -> i64
 /// (`touch`), and no other way; the host refuses any (`EPERM`), so for a
 /// touch the flag is taken off the file for the change, by its owner.
 fn set_times_fd(fd: i32, times: *const libc::timespec, touch: bool) -> i64 {
-    // SAFETY: `times` is null or the caller's array of two.
+    // SAFETY: [ptr] `times` is null or the caller's array of two.
     let both = (!times.is_null()).then(|| unsafe { [*times, *times.add(1)] });
     if let Some(r) = crate::filestore::io::set_times(fd, both, touch) {
         return r;
     }
-    // SAFETY: valid timespec array pointer or null.
+    // SAFETY: [ffi] valid timespec array pointer or null.
     let r = unsafe { libc::futimens(fd, times) };
     #[cfg(target_os = "macos")]
     if r != 0 && host::last_errno().is(libc::EPERM) && touch {
@@ -5410,7 +5418,7 @@ fn set_times_fd(fd: i32, times: *const libc::timespec, touch: bool) -> i64 {
         if st.st_flags & libc::UF_APPEND == 0 || st.st_flags & fixed != 0 {
             return err(errno::EPERM);
         }
-        // SAFETY: plain host calls on the descriptor; the flags go back.
+        // SAFETY: [ffi] plain host calls on the descriptor; the flags go back.
         unsafe {
             if libc::fchflags(fd, st.st_flags & !libc::UF_APPEND) != 0 {
                 return err(errno::EPERM);
@@ -5753,11 +5761,12 @@ mod tests {
         use fwe_abi::fcntl::{O_CLOEXEC, O_CREAT, O_RDWR};
         let (mut k, dir) = rooted();
         let host = std::ffi::CString::new(dir.join("f").as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: the child makes only raw system calls until it is killed.
+        // SAFETY: [ffi] the child makes only raw system calls until it is
+        // killed.
         let child = unsafe { libc::fork() };
         if child == 0 {
             loop {
-                // SAFETY: plain host calls on a NUL-terminated path.
+                // SAFETY: [ffi] plain host calls on a NUL-terminated path.
                 unsafe {
                     libc::unlink(host.as_ptr());
                     let fd = libc::open(host.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o644);
@@ -5773,7 +5782,7 @@ mod tests {
             })
             .count();
         crate::host::kill_child(crate::ids::HostPid::new(child).unwrap());
-        // SAFETY: reaping the child forked above.
+        // SAFETY: [ffi] reaping the child forked above.
         unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
         assert_eq!(failures, 0);
     }

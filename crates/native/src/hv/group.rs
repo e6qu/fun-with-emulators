@@ -186,14 +186,15 @@ pub fn share(changes: &[Change]) -> Result<(), i32> {
         .iter()
         .map(|f| {
             let mut p: Port = 0;
-            // SAFETY: a send right naming the file of a descriptor of ours.
+            // SAFETY: [ffi] a send right naming the file of a descriptor of
+            // ours.
             if unsafe { fileport_makeport(f.as_raw_fd(), &mut p) } == 0 { p } else { 0 }
         })
         .collect();
     let r = crate::mmgroup::share_vm(&ports, &bytes);
     for p in ports {
         if p != 0 {
-            // SAFETY: the send rights made above, each copied into the
+            // SAFETY: [ffi] the send rights made above, each copied into the
             // messages sent.
             unsafe { crate::mach::mach_port_deallocate(crate::mach::task(), p) };
         }
@@ -271,11 +272,12 @@ fn adopt_now(ports: &[Port], data: &[u8]) -> i32 {
             // Out of the guest's range before a guest call can close or
             // replace its number.
             let fd = fwe_kernel::fdtable::made_aside(|| {
-                // SAFETY: a descriptor made from a file port we were sent.
+                // SAFETY: [ffi] a descriptor made from a file port we were
+                // sent.
                 unsafe { fileport_makefd(p) }
             })
             .ok()?;
-            // SAFETY: a fresh descriptor of ours, owned from here.
+            // SAFETY: [ffi] a fresh descriptor of ours, owned from here.
             Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }))
         })
         .collect();

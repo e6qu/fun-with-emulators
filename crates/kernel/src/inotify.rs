@@ -375,7 +375,7 @@ use Sent::Gone;
 /// Send `ev` to instance `inst`'s socket.
 fn datagram(inst: &[u8], ev: &[u8]) -> Sent {
     let r = sender(|s| {
-        // SAFETY: a valid buffer and address of the lengths given.
+        // SAFETY: [ffi] a valid buffer and address of the lengths given.
         crate::net::at_unix_path(inst, |a, l| unsafe {
             libc::sendto(s, ev.as_ptr().cast(), ev.len(), libc::MSG_DONTWAIT, a, l) as i32
         })
@@ -499,7 +499,7 @@ fn through_overlay(mut s: Subject, dir: i32, name: &[u8], l: &crate::overlay::La
         crate::host::at_path(dir, &c, |p| {
             let ino = crate::overlay::origin_at(p).map(|(_, i)| i).or_else(|| {
                 let mut st: libc::stat = crate::host::sys::zeroed();
-                // SAFETY: a NUL-terminated path; a valid out-parameter.
+                // SAFETY: [ffi] a NUL-terminated path; a valid out-parameter.
                 (unsafe { libc::lstat(p.as_ptr(), &mut st) } == 0).then(|| identity(&st).1)
             })?;
             Some((dev, ino))
@@ -616,7 +616,8 @@ pub fn subject_of_fd(fd: i32) -> Option<Subject> {
         let parent = crate::fs::host_path_of(fd).and_then(|p| {
             let i = p.iter().rposition(|&b| b == b'/')?;
             let c = std::ffi::CString::new(&p[..i.max(1)]).ok()?;
-            // SAFETY: a NUL-terminated path; the descriptor is closed below.
+            // SAFETY: [ffi] a NUL-terminated path; the descriptor is closed
+            // below.
             let d = unsafe {
                 libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
             };
@@ -792,7 +793,8 @@ fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
                     break;
                 }
                 let mut ev = vec![0u8; n];
-                // SAFETY: a buffer of `n` bytes; the socket is the guest's.
+                // SAFETY: [ffi] a buffer of `n` bytes; the socket is the
+                // guest's.
                 let got = unsafe { libc::recv(fd, ev.as_mut_ptr().cast(), n, libc::MSG_DONTWAIT) };
                 if got <= 0 {
                     continue;
@@ -1373,14 +1375,15 @@ impl<P: Platform> Kernel<P> {
         if s < 0 {
             return fail(errno::EMFILE);
         }
-        // SAFETY: a valid address of the length given.
+        // SAFETY: [ffi] a valid address of the length given.
         if crate::net::at_unix_path(&path, |a, l| unsafe { libc::bind(s, a, l) }) != Ok(0) {
             crate::host::sys::close(s);
             return fail(errno::ENOMEM);
         }
         // Room for the queue's events.
         let room: libc::c_int = 8 << 20;
-        // SAFETY: a valid option value; plain host calls on the new socket.
+        // SAFETY: [ffi] a valid option value; plain host calls on the new
+        // socket.
         unsafe {
             libc::setsockopt(
                 s,

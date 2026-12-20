@@ -45,11 +45,11 @@ pub struct Driver {
     pub set_mtl_texture: Option<SetMtlTexture>,
 }
 
-// SAFETY: the driver's functions are callable from any thread (Vulkan's
+// SAFETY: [ffi] the driver's functions are callable from any thread (Vulkan's
 // rules on which objects calls can share are the program's to keep, as
 // they are with a loader's driver).
 unsafe impl Send for Driver {}
-// SAFETY: as above; nothing in `Driver` changes after loading.
+// SAFETY: [ffi] as above; nothing in `Driver` changes after loading.
 unsafe impl Sync for Driver {}
 
 static DRIVER: OnceLock<Result<Driver, String>> = OnceLock::new();
@@ -94,22 +94,22 @@ fn load() -> Result<Driver, String> {
     let portability = json_bool(&text, "is_portability_driver").unwrap_or(false);
     let c = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| format!("{}: a NUL in the library's path", manifest.display()))?;
-    // SAFETY: a NUL-terminated path. The library is never closed: its
+    // SAFETY: [ffi] a NUL-terminated path. The library is never closed: its
     // objects live as long as the process might use them.
     let lib = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     if lib.is_null() {
-        // SAFETY: `dlerror` returns the last error's text or NULL.
+        // SAFETY: [ffi] `dlerror` returns the last error's text or NULL.
         let why = unsafe { libc::dlerror() };
         let why = if why.is_null() {
             String::new()
         } else {
-            // SAFETY: a NUL-terminated string of the host's.
+            // SAFETY: [ptr] a NUL-terminated string of the host's.
             unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned()
         };
         return Err(format!("{}: {why}", path.display()));
     }
     let symbol = |name: &CStr| {
-        // SAFETY: `lib` is an open library and `name` NUL-terminated.
+        // SAFETY: [ffi] `lib` is an open library and `name` NUL-terminated.
         unsafe { libc::dlsym(lib, name.as_ptr()) }
     };
     let negotiate = symbol(c"vk_icdNegotiateLoaderICDInterfaceVersion");
@@ -120,11 +120,11 @@ fn load() -> Result<Driver, String> {
             path.display()
         ));
     }
-    // SAFETY: the symbol is the driver's negotiation function, of this type
-    // by the loader's interface.
+    // SAFETY: [ffi] the symbol is the driver's negotiation function, of this
+    // type by the loader's interface.
     let negotiate: Negotiate = unsafe { std::mem::transmute(negotiate) };
     let mut interface = INTERFACE;
-    // SAFETY: a valid out-parameter.
+    // SAFETY: [ffi] a valid out-parameter.
     let r = unsafe { negotiate(&mut interface) };
     if r != 0 || interface < 5 {
         return Err(format!(
@@ -133,15 +133,15 @@ fn load() -> Result<Driver, String> {
         ));
     }
     Ok(Driver {
-        // SAFETY: the driver's `vk_icdGetInstanceProcAddr`, of this type by
-        // the loader's interface.
+        // SAFETY: [ffi] the driver's `vk_icdGetInstanceProcAddr`, of this type
+        // by the loader's interface.
         get_instance_proc_addr: unsafe { std::mem::transmute::<*mut c_void, GetProcAddr>(gipa) },
         interface,
         portability,
         manifest,
         set_mtl_texture: {
             let f = symbol(c"vkSetMTLTextureMVK");
-            // SAFETY: MoltenVK's function of this name, of this type.
+            // SAFETY: [ffi] MoltenVK's function of this name, of this type.
             (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SetMtlTexture>(f) })
         },
     })

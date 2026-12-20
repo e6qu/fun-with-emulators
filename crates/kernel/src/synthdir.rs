@@ -90,7 +90,7 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
 /// given entries, returning a guest fd.
 pub fn open(path: Vec<u8>, fs_path: Vec<u8>, entries: Vec<(Vec<u8>, u8)>) -> i64 {
     // Reserve a real, unique descriptor number backed by /dev/null.
-    // SAFETY: a constant NUL-terminated path and plain open flags.
+    // SAFETY: [ffi] a constant NUL-terminated path and plain open flags.
     let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     if fd < 0 {
         return last_error();
@@ -249,7 +249,7 @@ mod tests {
         assert!(is_synth(fd));
 
         let mut buf = [0u8; 256];
-        // SAFETY: 256 writable bytes.
+        // SAFETY: [guest] 256 writable bytes.
         let n = unsafe { getdents64(fd, buf.as_mut_ptr() as u64, 256) }.unwrap();
         assert!(n > 0);
         // Parse the three records and check the names.
@@ -264,12 +264,12 @@ mod tests {
         assert_eq!(ino, crate::fs::synthetic_ino(b"/proc/cpuinfo"));
 
         // At EOF the next call returns 0.
-        // SAFETY: 256 writable bytes.
+        // SAFETY: [guest] 256 writable bytes.
         assert_eq!(unsafe { getdents64(fd, buf.as_mut_ptr() as u64, 256) }.unwrap(), 0);
 
         // Rewind re-reads from the start.
         assert_eq!(lseek(fd, 0, libc::SEEK_SET), Some(0));
-        // SAFETY: 256 writable bytes.
+        // SAFETY: [guest] 256 writable bytes.
         let n2 = unsafe { getdents64(fd, buf.as_mut_ptr() as u64, 256) }.unwrap();
         assert_eq!(n2, n);
 
@@ -282,7 +282,7 @@ mod tests {
         let fd =
             open(b"/proc".to_vec(), b"/proc".to_vec(), vec![(b"cpuinfo".to_vec(), DT_REG)]) as i32;
         let mut buf = [0u8; 8];
-        // SAFETY: buffer too small for one record.
+        // SAFETY: [guest] buffer too small for one record.
         assert_eq!(unsafe { getdents64(fd, buf.as_mut_ptr() as u64, 8) }, Some(err(errno::EINVAL)));
         try_close(fd);
     }

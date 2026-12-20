@@ -69,8 +69,8 @@ impl Mapping {
             return None;
         }
         let mut b = vec![0u8; len];
-        // SAFETY: inside the mapping, which lives as long as `self`; other
-        // processes can write it meanwhile, as they can Linux's map.
+        // SAFETY: [shared] inside the mapping, which lives as long as `self`;
+        // other processes can write it meanwhile, as they can Linux's map.
         unsafe {
             std::ptr::copy_nonoverlapping((self.map.addr() + at) as *const u8, b.as_mut_ptr(), len)
         };
@@ -82,7 +82,7 @@ impl Mapping {
         if at.checked_add(data.len())? > self.map.len() {
             return None;
         }
-        // SAFETY: as in `read`.
+        // SAFETY: [shared] as in `read`.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr(),
@@ -107,20 +107,20 @@ pub fn nameless(len: u64) -> Result<std::os::fd::OwnedFd, i32> {
     // (No `O_CLOEXEC`, which macOS 26 refuses: the descriptor moves into
     // fwe's range, close-on-exec, below.)
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
     if fd < 0 {
         return Err(last());
     }
     crate::host::sys::shm_unlink(&name);
-    // SAFETY: a descriptor just opened, owned from here on.
+    // SAFETY: [ffi] a descriptor just opened, owned from here on.
     let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
     use std::os::fd::AsRawFd;
     if crate::host::sys::ftruncate(fd.as_raw_fd(), len as libc::off_t) != 0 {
         return Err(last());
     }
     let moved = crate::fdtable::reserve(std::os::fd::IntoRawFd::into_raw_fd(fd))?;
-    // SAFETY: the descriptor `reserve` moved it to, owned from here on.
+    // SAFETY: [ffi] the descriptor `reserve` moved it to, owned from here on.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(moved) })
 }
 
@@ -178,13 +178,13 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
     })?;
     // `O_CLOEXEC` is set after: macOS 26 refuses it here.
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     let open = || unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
     let mut fd = open();
     // The identity is new (counted): an object with its name is one left
     // by a run whose records are gone, which keeps it while it maps it.
     if fd < 0 && crate::host::last_errno().raw() == libc::EEXIST {
-        // SAFETY: a NUL-terminated name.
+        // SAFETY: [ffi] a NUL-terminated name.
         unsafe { libc::shm_unlink(name.as_ptr()) };
         fd = open();
     }
@@ -198,8 +198,8 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
     match made {
         Ok(m) => Ok((fd, m)),
         Err(e) => {
-            // SAFETY: closing the descriptor opened above, and taking away
-            // the name of the object no one has.
+            // SAFETY: [ffi] closing the descriptor opened above, and taking
+            // away the name of the object no one has.
             unsafe {
                 libc::close(fd);
                 libc::shm_unlink(name.as_ptr());
@@ -214,7 +214,7 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
 #[cfg(target_os = "macos")]
 pub fn reopen(kind: u8, id: u64) -> Option<i32> {
     let name = name_of(kind, id).ok()?;
-    // SAFETY: a NUL-terminated name. (`O_CLOEXEC` is set after: macOS 26
+    // SAFETY: [ffi] a NUL-terminated name. (`O_CLOEXEC` is set after: macOS 26
     // refuses it here.)
     let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0) };
     if fd < 0 {
@@ -229,12 +229,12 @@ pub fn reopen(kind: u8, id: u64) -> Option<i32> {
 #[cfg(target_os = "macos")]
 pub fn open(kind: u8, id: u64) -> Option<(Mapping, usize)> {
     let name = name_of(kind, id).ok()?;
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0) };
     if fd < 0 {
         return None;
     }
-    // SAFETY: a descriptor just opened, closed once mapped.
+    // SAFETY: [ffi] a descriptor just opened, closed once mapped.
     let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
     let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
     let mut st: libc::stat = crate::host::sys::zeroed();
@@ -271,7 +271,7 @@ pub fn collect(kept: &std::collections::BTreeSet<u64>, uses: impl Fn(&Mapping) -
         listed.get().objects.iter().filter(|o| !live.contains(o)).copied().collect();
     for &(kind, id) in &gone {
         if let Ok(name) = name_of(kind, id) {
-            // SAFETY: a NUL-terminated name of fwe's own object.
+            // SAFETY: [ffi] a NUL-terminated name of fwe's own object.
             unsafe { libc::shm_unlink(name.as_ptr()) };
         }
     }
@@ -300,7 +300,7 @@ fn identify_in(host: crate::ids::HostPid, fd: i32) -> Option<(u8, u64, usize)> {
     const PROC_PIDFDPSHMINFO: libc::c_int = 5;
     const INFO: usize = 1192;
     let mut info = [0u8; INFO];
-    // SAFETY: a buffer of the size the call is given.
+    // SAFETY: [ffi] a buffer of the size the call is given.
     let n = unsafe {
         libc::proc_pidfdinfo(
             host.get(),

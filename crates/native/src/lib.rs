@@ -126,7 +126,7 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
             stacks::give(gate, alt);
         }
     }
-    // SAFETY: ends the calling host thread; the process keeps running.
+    // SAFETY: [ffi] ends the calling host thread; the process keeps running.
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
 
@@ -186,8 +186,8 @@ impl NativePlatform {
         known: Option<&[(u64, u64)]>,
         cache: Option<&[u8]>,
     ) -> Result<prepare::Prepared, prepare::NoStubSpace> {
-        // SAFETY: callers pass guest memory that was just made readable and
-        // writable and is not executing yet.
+        // SAFETY: [guest] callers pass guest memory that was just made readable
+        // and writable and is not executing yet.
         unsafe { prepare::prepare(addr, len, self.slots, self.page_size, arena, known, cache) }
     }
 }
@@ -203,13 +203,14 @@ impl Platform for NativePlatform {
 
     fn thread_pointer(&self) -> u64 {
         let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
-        // SAFETY: `key` is the process-wide key fwe allocated for the slot.
+        // SAFETY: [ffi] `key` is the process-wide key fwe allocated for the
+        // slot.
         unsafe { libc::pthread_getspecific(key) as u64 }
     }
 
     fn set_thread_pointer(&mut self, tp: u64) {
         let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         unsafe { libc::pthread_setspecific(key, tp as *const libc::c_void) };
     }
 
@@ -334,7 +335,7 @@ impl Platform for NativePlatform {
     }
 
     fn keep_image(&mut self, key: &[u8], addr: u64, len: u64) {
-        // SAFETY: the kernel's mapping, readable and just prepared.
+        // SAFETY: [guest] the kernel's mapping, readable and just prepared.
         unsafe { prepare::keep_image(key, addr, len) };
     }
 
@@ -362,7 +363,7 @@ impl Platform for NativePlatform {
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
-        // SAFETY: resetting the disposition, unblocking and raising `sig`
+        // SAFETY: [ffi] resetting the disposition, unblocking and raising `sig`
         // terminates the process with that signal.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
@@ -795,7 +796,7 @@ pub(crate) fn reexec(
     fwe_kernel::vulkan::device::before_exec(held);
     fwe_kernel::host::hand_over_for_exec();
     fwe_kernel::timing::mark("exec: host execve");
-    // SAFETY: NUL-terminated argument and environment arrays of C strings
+    // SAFETY: [ffi] NUL-terminated argument and environment arrays of C strings
     // that live across the call.
     unsafe { libc::execve(pargs[0], pargs.as_ptr(), penv.as_ptr()) };
     let e = fwe_kernel::host::last_error();
@@ -822,7 +823,7 @@ pub fn install_kill_relay() {
             // a fork child has the parent's of until `fork` returns in it.)
             fwe_kernel::procstore::kill_holding_nothing();
         }
-        // SAFETY: installing a handler that only ends the process.
+        // SAFETY: [ffi] installing a handler that only ends the process.
         unsafe { libc::signal(fwe_kernel::host::KILL_RELAY, die as *const () as usize) };
     }
 }
@@ -842,8 +843,8 @@ pub fn end_on_panic() {
         default_hook(info);
         fwe_kernel::trace::note_to_file(&format!("fwe panicked: {info}"));
         hv::on_panic();
-        // SAFETY: the default action of SIGABRT, which `abort` raises, ends
-        // the process; the guest's handler of it, if any, is not fwe's to
+        // SAFETY: [ffi] the default action of SIGABRT, which `abort` raises,
+        // ends the process; the guest's handler of it, if any, is not fwe's to
         // run.
         unsafe { libc::signal(libc::SIGABRT, libc::SIG_DFL) };
         std::process::abort()
@@ -902,7 +903,7 @@ pub(crate) fn adopt_slots(tp: u32, x18: u32, scratch: &[u32]) -> Result<(), Stri
     let mut got = 0;
     while got < want.len() {
         let mut key: libc::pthread_key_t = 0;
-        // SAFETY: creating a key without destructor.
+        // SAFETY: [ffi] creating a key without destructor.
         if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
             return Err("no thread-specific data key left".into());
         }
@@ -915,7 +916,7 @@ pub(crate) fn adopt_slots(tp: u32, x18: u32, scratch: &[u32]) -> Result<(), Stri
         }
     }
     for key in spare {
-        // SAFETY: a key made above and used by nothing.
+        // SAFETY: [ffi] a key made above and used by nothing.
         unsafe { libc::pthread_key_delete(key) };
     }
     let fresh =
@@ -928,11 +929,11 @@ pub(crate) fn adopt_slots(tp: u32, x18: u32, scratch: &[u32]) -> Result<(), Stri
 pub fn thread_pointer_slot() -> u32 {
     *TP_SLOT.get_or_init(|| {
         let mut key: libc::pthread_key_t = 0;
-        // SAFETY: creating a key without destructor; it lives forever.
+        // SAFETY: [ffi] creating a key without destructor; it lives forever.
         let r = unsafe { libc::pthread_key_create(&mut key, None) };
         assert_eq!(r, 0, "pthread_key_create failed");
         // On Linux the thread pointer starts out as zero.
-        // SAFETY: setting this thread's value for the key just created.
+        // SAFETY: [ffi] setting this thread's value for the key just created.
         unsafe { libc::pthread_setspecific(key, std::ptr::null()) };
         (key as u32) * 8
     })
@@ -944,7 +945,7 @@ pub fn thread_pointer_slot() -> u32 {
 pub fn x18_slot() -> u32 {
     *X18_SLOT.get_or_init(|| {
         let mut key: libc::pthread_key_t = 0;
-        // SAFETY: creating a key without destructor; it lives forever.
+        // SAFETY: [ffi] creating a key without destructor; it lives forever.
         let r = unsafe { libc::pthread_key_create(&mut key, None) };
         assert_eq!(r, 0, "pthread_key_create failed");
         (key as u32) * 8
@@ -959,7 +960,8 @@ pub fn parked_slots() -> (u32, u32) {
     *SLOTS.get_or_init(|| {
         let key = || {
             let mut key: libc::pthread_key_t = 0;
-            // SAFETY: creating a key without destructor; it lives forever.
+            // SAFETY: [ffi] creating a key without destructor; it lives
+            // forever.
             let r = unsafe { libc::pthread_key_create(&mut key, None) };
             assert_eq!(r, 0, "pthread_key_create failed");
             let off = (key as u32) * 8;
@@ -992,7 +994,8 @@ pub fn scratch_slots() -> [u32; rewrite::SCRATCH] {
     *SCRATCH_SLOTS.get_or_init(|| {
         std::array::from_fn(|_| {
             let mut key: libc::pthread_key_t = 0;
-            // SAFETY: creating a key without destructor; it lives forever.
+            // SAFETY: [ffi] creating a key without destructor; it lives
+            // forever.
             let r = unsafe { libc::pthread_key_create(&mut key, None) };
             assert_eq!(r, 0, "pthread_key_create failed");
             let off = (key as u32) * 8;
@@ -1012,7 +1015,7 @@ pub fn slots() -> rewrite::Slots {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) fn tsd_slot(off: u32) -> *mut u64 {
     let area: u64;
-    // SAFETY: reading this thread's TSD base.
+    // SAFETY: [asm] reading this thread's TSD base.
     unsafe { std::arch::asm!("mrs {}, tpidrro_el0", out(reg) area, options(nomem, nostack)) };
     ((area & !7) + u64::from(off)) as *mut u64
 }
@@ -1083,7 +1086,7 @@ impl X18Abi {
 
 #[cfg(target_os = "macos")]
 fn lookup_x18_abi() -> Option<X18Abi> {
-    // SAFETY: looking up symbols in the already-loaded system libraries.
+    // SAFETY: [ffi] looking up symbols in the already-loaded system libraries.
     let (set, get) = unsafe {
         (
             libc::dlsym(libc::RTLD_DEFAULT, c"os_set_custom_x18_abi_enabled".as_ptr()),
@@ -1093,7 +1096,7 @@ fn lookup_x18_abi() -> Option<X18Abi> {
     if set.is_null() || get.is_null() {
         return None;
     }
-    // SAFETY: the libSystem functions declared in <os/arch/arm64.h> as
+    // SAFETY: [ffi] the libSystem functions declared in <os/arch/arm64.h> as
     // `void os_set_custom_x18_abi_enabled(bool)` and
     // `bool os_custom_x18_abi_enabled(void)`.
     unsafe {
@@ -1133,8 +1136,8 @@ pub fn host_support() -> HostSupport {
 fn x18_survives(syscalls: bool) -> bool {
     let lost: u64;
     let rounds: u64 = 200;
-    // SAFETY: self-contained register test. x18 is reserved on macOS and not
-    // used by compiled code, so it is free to clobber; it is zeroed again
+    // SAFETY: [asm] self-contained register test. x18 is reserved on macOS and
+    // not used by compiled code, so it is free to clobber; it is zeroed again
     // afterwards. All other registers used are declared.
     unsafe {
         core::arch::asm!(
@@ -1176,7 +1179,7 @@ fn x18_survives(_syscalls: bool) -> bool {
 /// Write x18 and nothing else.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn write_x18(value: u64) {
-    // SAFETY: x18 is not used by compiled code on macOS.
+    // SAFETY: [asm] x18 is not used by compiled code on macOS.
     unsafe { core::arch::asm!("mov x18, {}", in(reg) value, options(nostack)) }
 }
 
@@ -1262,7 +1265,7 @@ const MOVZ_X8_139: u32 = 0xd280_1168;
 /// where the frame says), and the stub, 8-byte aligned for its literal.
 fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
     let at = fwe_kernel::room::TRAMPOLINE;
-    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS;
+    // SAFETY: [ffi] a fresh writable mapping, tagged as fwe's stubs on macOS;
     // the address is a hint, kept only if the host gives that place.
     let p = unsafe {
         libc::mmap(
@@ -1278,7 +1281,7 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
     }
     if p as u64 != at {
-        // SAFETY: the mapping just made, which nothing uses.
+        // SAFETY: [ptr] the mapping just made, which nothing uses.
         unsafe { fwe_kernel::room::unmap(p as u64, page) };
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::other(format!(
             "the signal return's trampoline's place {at:#x} is taken (the host gave {:#x})",
@@ -1287,14 +1290,14 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
     }
     let addr = p as u64;
     let words = sigreturn_trampoline(addr, syscall_gate(), slots());
-    // SAFETY: writing the trampoline's words into the fresh page, which
+    // SAFETY: [ptr] writing the trampoline's words into the fresh page, which
     // holds them (a page holds far more than these few).
     unsafe {
         for (i, w) in words.iter().enumerate() {
             ((addr + 4 * i as u64) as *mut u32).write(*w);
         }
     }
-    // SAFETY: making the trampoline executable and visible to fetch.
+    // SAFETY: [ffi] making the trampoline executable and visible to fetch.
     unsafe {
         libc::mprotect(p, page as usize, libc::PROT_READ | libc::PROT_EXEC);
         prepare::flush_icache(addr, 4 * words.len() as u64);
@@ -1357,7 +1360,7 @@ pub fn interactive() {
             fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32;
         }
         const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-        // SAFETY: changes only how the host schedules this thread.
+        // SAFETY: [ffi] changes only how the host schedules this thread.
         unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
     }
 }
@@ -1603,8 +1606,8 @@ pub fn load_image(
     // hint up), else where the host puts it.
     let (at, fixed) = fwe_kernel::room::place(hint, stack + page, fwe_kernel::mm::host_page_size())
         .map_or((hint, 0), |p| (p, libc::MAP_FIXED));
-    // SAFETY: a fresh mapping owned by the guest, over the place just taken
-    // from the room, or with the address only a hint.
+    // SAFETY: [guest] a fresh mapping owned by the guest, over the place just
+    // taken from the room, or with the address only a hint.
     let stack_base = unsafe {
         libc::mmap(
             at as *mut libc::c_void,
@@ -1619,7 +1622,7 @@ pub fn load_image(
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
     }
     fwe_kernel::mm::track(stack_base as u64, stack + page);
-    // SAFETY: protecting the lowest page of the mapping just made.
+    // SAFETY: [ffi] protecting the lowest page of the mapping just made.
     unsafe { libc::mprotect(stack_base, page as usize, libc::PROT_NONE) };
     let stack_top = stack_base as u64 + stack + page;
     fwe_kernel::maps::record().set_stack(stack_base as u64 + page, stack_top);
@@ -1632,7 +1635,7 @@ pub fn load_image(
     if stack_top - image.sp > stack / 2 {
         return Err(Error::Unsupported("argument list too long".into()));
     }
-    // SAFETY: the image fits in the stack mapping, ending at its top.
+    // SAFETY: [guest] the image fits in the stack mapping, ending at its top.
     unsafe {
         std::ptr::copy_nonoverlapping(image.bytes.as_ptr(), image.sp as *mut u8, image.bytes.len())
     };
@@ -1922,7 +1925,8 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
     let regs = traced.unwrap_or(fwe_kernel::Regs { sp, pc: entry, ..fwe_kernel::Regs::default() });
     trap::prepare_guest_entry(&regs);
     if traced_entry {
-        // SAFETY: the registers of the program's entry, as the tracer left them.
+        // SAFETY: [guest] the registers of the program's entry, as the tracer
+        // left them.
         unsafe { trap::enter_guest_full(&regs) }
     } else {
         trap::enter_guest(sp, entry)

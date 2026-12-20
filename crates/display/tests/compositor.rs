@@ -201,7 +201,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
             wl_keyboard::Event::Keymap { format, fd, size } => {
                 // The keymap is a whole XKB keymap the client can map.
                 let mut text = vec![0u8; size as usize];
-                // SAFETY: a read of the keymap's file into a buffer of its size.
+                // SAFETY: [ffi] a read of the keymap's file into a buffer of
+                // its size.
                 let n =
                     unsafe { libc::pread(fd.as_raw_fd(), text.as_mut_ptr().cast(), text.len(), 0) };
                 let whole = n == size as isize && text.starts_with(b"// fwe's keymap");
@@ -462,7 +463,7 @@ impl Compositor {
         let (from_ui, from_rx) = std::sync::mpsc::channel();
         let mut ends = [0; 2];
         assert_eq!(fwe_kernel::host::sys::pipe(&mut ends), 0);
-        // SAFETY: the pipe's ends, just made, owned from here on.
+        // SAFETY: [ffi] the pipe's ends, just made, owned from here on.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
         let link = UiLink {
             to_ui,
@@ -950,7 +951,7 @@ fn the_clipboard_is_the_macs() {
     let offer = client.offer.clone().expect("an offer");
     let mut ends = [0; 2];
     assert_eq!(fwe_kernel::host::sys::pipe(&mut ends), 0);
-    // SAFETY: the pipe's ends, just made, owned from here on.
+    // SAFETY: [ffi] the pipe's ends, just made, owned from here on.
     let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     offer.receive(text, w.as_fd());
     conn.flush().unwrap();
@@ -1081,7 +1082,7 @@ fn dma_bufs_of_the_render_node() {
     .unwrap();
     let (w, h, stride, offset) = (5u32, 2u32, 32u32, 64u32);
     let pixels: Vec<u8> = (0..stride * h).map(|k| k as u8).collect();
-    // SAFETY: the mapping just made, a page long.
+    // SAFETY: [ptr] the mapping just made, a page long.
     unsafe {
         std::ptr::copy_nonoverlapping(
             pixels.as_ptr(),

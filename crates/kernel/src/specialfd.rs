@@ -112,7 +112,8 @@ pub unsafe fn try_read(fd: i32, buf: u64, len: u64) -> Option<i64> {
         None
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: forwarded to the macOS implementation with the same contract.
+    // SAFETY: [guest] forwarded to the macOS implementation with the same
+    // contract.
     unsafe {
         imp::read(fd, buf, len)
     }
@@ -130,7 +131,8 @@ pub unsafe fn try_write(fd: i32, buf: u64, len: u64) -> Option<i64> {
         None
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: forwarded to the macOS implementation with the same contract.
+    // SAFETY: [guest] forwarded to the macOS implementation with the same
+    // contract.
     unsafe {
         imp::write(fd, buf, len)
     }
@@ -142,7 +144,7 @@ pub fn eventfd_signal(fd: i32) -> bool {
     #[cfg(target_os = "linux")]
     {
         let one = 1u64;
-        // SAFETY: an 8-byte buffer on the stack.
+        // SAFETY: [ffi] an 8-byte buffer on the stack.
         unsafe { libc::write(fd, (&one as *const u64).cast(), 8) == 8 }
     }
     #[cfg(not(target_os = "linux"))]
@@ -171,7 +173,7 @@ pub fn try_close(fd: i32) -> Option<i64> {
 /// No pointer arguments.
 pub unsafe fn eventfd2(initval: u64, flags: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: plain host syscall; flags carry only EFD_* bits.
+    // SAFETY: [ffi] plain host syscall; flags carry only EFD_* bits.
     unsafe {
         crate::host::ret(libc::syscall(
             libc::SYS_eventfd2,
@@ -180,7 +182,7 @@ pub unsafe fn eventfd2(initval: u64, flags: u64) -> i64 {
         ))
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: no pointers; sets up a pipe-backed counter.
+    // SAFETY: [guest] no pointers; sets up a pipe-backed counter.
     unsafe {
         imp::eventfd2(initval, flags)
     }
@@ -192,7 +194,7 @@ pub unsafe fn eventfd2(initval: u64, flags: u64) -> i64 {
 /// No pointer arguments.
 pub unsafe fn timerfd_create(clockid: u64, flags: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: plain host syscall.
+    // SAFETY: [ffi] plain host syscall.
     unsafe {
         crate::host::ret(libc::syscall(
             libc::SYS_timerfd_create,
@@ -201,7 +203,7 @@ pub unsafe fn timerfd_create(clockid: u64, flags: u64) -> i64 {
         ))
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: no pointers; sets up a kqueue timer.
+    // SAFETY: [guest] no pointers; sets up a kqueue timer.
     unsafe {
         imp::timerfd_create(clockid, flags)
     }
@@ -214,7 +216,7 @@ pub unsafe fn timerfd_create(clockid: u64, flags: u64) -> i64 {
 /// writable space for one.
 pub unsafe fn timerfd_settime(fd: u64, flags: u64, new_value: u64, old_value: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: the host validates the itimerspec pointers.
+    // SAFETY: [ffi] the host validates the itimerspec pointers.
     unsafe {
         crate::host::ret(libc::syscall(
             libc::SYS_timerfd_settime,
@@ -225,7 +227,7 @@ pub unsafe fn timerfd_settime(fd: u64, flags: u64, new_value: u64, old_value: u6
         ))
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: the caller guarantees the itimerspec pointers.
+    // SAFETY: [guest] the caller guarantees the itimerspec pointers.
     unsafe {
         imp::timerfd_settime(fd, flags, new_value, old_value)
     }
@@ -260,7 +262,7 @@ pub fn timer_ioctl(fd: i32, req: u64, arg: u64) -> Option<i64> {
 /// `curr_value` MUST point to writable space for an `itimerspec`.
 pub unsafe fn timerfd_gettime(fd: u64, curr_value: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: the host validates the itimerspec pointer.
+    // SAFETY: [ffi] the host validates the itimerspec pointer.
     unsafe {
         crate::host::ret(libc::syscall(
             libc::SYS_timerfd_gettime,
@@ -269,7 +271,7 @@ pub unsafe fn timerfd_gettime(fd: u64, curr_value: u64) -> i64 {
         ))
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: the caller guarantees the itimerspec pointer.
+    // SAFETY: [guest] the caller guarantees the itimerspec pointer.
     unsafe {
         imp::timerfd_gettime(fd, curr_value)
     }
@@ -419,7 +421,8 @@ mod imp {
         let fd = crate::memobj::nameless(std::mem::size_of::<Shared>() as u64)?;
         let at = map_shared(std::os::fd::AsRawFd::as_raw_fd(&fd))?;
         let fd = std::os::fd::IntoRawFd::into_raw_fd(fd);
-        // SAFETY: the memory just mapped, zeroed, large enough for a `Shared`.
+        // SAFETY: [shared] the memory just mapped, zeroed, large enough for a
+        // `Shared`.
         let sh = unsafe { &*(at as *const Shared) };
         sh.count.store(count, std::sync::atomic::Ordering::SeqCst);
         Ok((fd, at))
@@ -443,8 +446,8 @@ mod imp {
     /// process the eventfd is in).
     fn locked<R>(shared: usize, f: impl FnOnce(&mut u64) -> R) -> R {
         use std::sync::atomic::Ordering;
-        // SAFETY: the eventfd's own mapped `Shared`, mapped for as long as
-        // the descriptor is registered.
+        // SAFETY: [shared] the eventfd's own mapped `Shared`, mapped for as
+        // long as the descriptor is registered.
         let sh = unsafe { &*(shared as *const Shared) };
         // The holder's host pid: one that died holding it (killed) leaves
         // the count as it was, whole (it is stored once, at the end), and
@@ -530,7 +533,7 @@ mod imp {
                 ),
                 None => timer_kevent(libc::EV_DELETE, 0),
             };
-            // SAFETY: single-change kevent with no event list.
+            // SAFETY: [ffi] single-change kevent with no event list.
             let r =
                 unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
             // Deleting a timer that is not armed is no failure.
@@ -711,8 +714,8 @@ mod imp {
                 continue;
             }
             for &(other, ce) in &fds[1..] {
-                // SAFETY: plain host calls: the new kqueue, at a number the
-                // timer's descriptor had (a fork child's or a new
+                // SAFETY: [ffi] plain host calls: the new kqueue, at a number
+                // the timer's descriptor had (a fork child's or a new
                 // program's, empty of the host's own).
                 unsafe {
                     if libc::fcntl(other, libc::F_GETFD) < 0 && libc::dup2(fd, other) == other {
@@ -832,8 +835,8 @@ mod imp {
     /// is one.
     pub(super) fn writes(fd: i32) -> Option<u64> {
         with_reg(|m| match m.get(&fd) {
-            // SAFETY: the eventfd's own mapped `Shared`, mapped while it
-            // is registered (the registry is held).
+            // SAFETY: [shared] the eventfd's own mapped `Shared`, mapped while
+            // it is registered (the registry is held).
             Some(Special::Event(e)) => Some(unsafe {
                 (*(e.shared as *const Shared)).writes.load(std::sync::atomic::Ordering::SeqCst)
             }),
@@ -901,12 +904,13 @@ mod imp {
     /// Write/drain the single readiness byte on a pipe end.
     unsafe fn poke(wfd: i32) {
         let b = [0u8];
-        // SAFETY: the pipe holds at most one byte, so this never blocks.
+        // SAFETY: [ffi] the pipe holds at most one byte, so this never blocks.
         unsafe { libc::write(wfd, b.as_ptr() as *const _, 1) };
     }
     unsafe fn drain(rfd: i32) {
         let mut b = 0u8;
-        // SAFETY: a byte is present when we drain, so this does not block.
+        // SAFETY: [ffi] a byte is present when we drain, so this does not
+        // block.
         unsafe { libc::read(rfd, &mut b as *mut _ as *mut _, 1) };
     }
 
@@ -933,7 +937,7 @@ mod imp {
             set_cloexec(rfd);
         }
         if flags & EFD_NONBLOCK != 0 {
-            // SAFETY: plain host calls on the descriptor just made.
+            // SAFETY: [ffi] plain host calls on the descriptor just made.
             unsafe {
                 libc::fcntl(rfd, libc::F_SETFL, libc::fcntl(rfd, libc::F_GETFL) | libc::O_NONBLOCK)
             };
@@ -948,7 +952,7 @@ mod imp {
         };
         let ev = EventFd { rfd, wfd, mfd, shared, semaphore: flags & EFD_SEMAPHORE != 0 };
         if initval > 0 {
-            // SAFETY: fresh pipe write end.
+            // SAFETY: [ffi] fresh pipe write end.
             unsafe { poke(wfd) };
         }
         with_reg(|m| m.insert(rfd, Special::Event(ev)));
@@ -1171,8 +1175,8 @@ mod imp {
                             let v = if semaphore { 1 } else { *count };
                             *count -= v;
                             if *count == 0 {
-                                // SAFETY: a byte is present while the count is
-                                // not 0.
+                                // SAFETY: [ffi] a byte is present while the
+                                // count is not 0.
                                 unsafe { drain(rfd) };
                             }
                             Some(v)
@@ -1219,7 +1223,8 @@ mod imp {
                     }
                     let mut ev = empty_kevent();
                     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                    // SAFETY: event list holds one entry; `zero` is valid.
+                    // SAFETY: [ffi] event list holds one entry; `zero` is
+                    // valid.
                     let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, &zero) };
                     if n < 0 {
                         return Some(last_error());
@@ -1325,19 +1330,19 @@ mod imp {
                 }
                 let was_zero = *count == 0;
                 *count += add;
-                // SAFETY: the eventfd's own mapped `Shared`, mapped while
-                // it is registered (the registry is held).
+                // SAFETY: [shared] the eventfd's own mapped `Shared`, mapped
+                // while it is registered (the registry is held).
                 let sh = unsafe { &*(shared as *const Shared) };
                 sh.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if was_zero && *count > 0 {
-                    // SAFETY: the pipe holds at most one byte.
+                    // SAFETY: [ffi] the pipe holds at most one byte.
                     unsafe { poke(wfd) };
                 } else if *count > 0 {
                     // Readable still, and a new edge to Linux's waiters:
                     // a byte written fires the host's watchers, and one
                     // read back leaves the pipe its one byte (the
                     // counter's lock keeps readers out meanwhile).
-                    // SAFETY: the pipe holds one byte, so neither blocks.
+                    // SAFETY: [ffi] the pipe holds one byte, so neither blocks.
                     unsafe {
                         poke(wfd);
                         drain(rfd);
@@ -1350,7 +1355,8 @@ mod imp {
 
     pub fn close(fd: i32) -> Option<i64> {
         let s = REG.if_used()?.as_mut()?.remove(&fd)?;
-        // SAFETY: these descriptors were opened by this module and are ours.
+        // SAFETY: [ffi] these descriptors were opened by this module and are
+        // ours.
         unsafe {
             match s {
                 Special::Event(e) => {
@@ -1393,11 +1399,11 @@ mod tests {
     // eventfd/timerfd), so these tests check both paths.
     fn read_into(fd: i32, v: &mut u64) -> i64 {
         let p = v as *mut u64;
-        // SAFETY: `p` is 8 writable bytes.
+        // SAFETY: [guest] `p` is 8 writable bytes.
         match unsafe { try_read(fd, p as u64, 8) } {
             Some(r) => r,
             None => {
-                // SAFETY: host read into 8 writable bytes.
+                // SAFETY: [ffi] host read into 8 writable bytes.
                 crate::host::ret(unsafe { libc::read(fd, p as *mut _, 8) } as i64)
             }
         }
@@ -1409,11 +1415,11 @@ mod tests {
     fn write_u64(fd: i32, val: u64) -> i64 {
         let v = val;
         let p = &v as *const u64;
-        // SAFETY: `p` is 8 readable bytes.
+        // SAFETY: [guest] `p` is 8 readable bytes.
         match unsafe { try_write(fd, p as u64, 8) } {
             Some(r) => r,
             None => {
-                // SAFETY: host write from 8 readable bytes.
+                // SAFETY: [ffi] host write from 8 readable bytes.
                 crate::host::ret(unsafe { libc::write(fd, p as *const _, 8) } as i64)
             }
         }
@@ -1427,7 +1433,7 @@ mod tests {
 
     #[test]
     fn eventfd_counter() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(0, EFD_NONBLOCK) } as i32;
         assert!(fd >= 0);
         // Empty and non-blocking: EAGAIN.
@@ -1457,7 +1463,7 @@ mod tests {
         ) {
             return;
         }
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(0, EFD_NONBLOCK) } as i32;
         assert!(fd >= 0);
         assert_eq!(write_u64(fd, 7), 8);
@@ -1485,7 +1491,7 @@ mod tests {
     /// one is read from the other, after the first is closed too.
     #[test]
     fn a_duplicated_eventfd_is_the_same_one() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(0, EFD_NONBLOCK) } as i32;
         let other = dup(fd);
         assert_eq!(write_u64(other, 3), 8);
@@ -1507,12 +1513,12 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_duplicated_timerfd_shares_its_schedule() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(1, 0o4000) } as i32;
         let other = dup(fd);
         let soon: [i64; 4] = [0, 0, 0, 1_000_000];
         let set = |fd: i32| {
-            // SAFETY: a valid itimerspec; no old value.
+            // SAFETY: [guest] a valid itimerspec; no old value.
             unsafe { timerfd_settime(fd as u64, 0, soon.as_ptr() as u64, 0) }
         };
         assert_eq!(set(fd), 0);
@@ -1541,7 +1547,7 @@ mod tests {
         ) {
             return;
         }
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(1, 0o4000) } as i32;
         let other = dup(fd);
         let mut e = crate::snapshot::Enc::new();
@@ -1552,7 +1558,7 @@ mod tests {
         crate::host::sys::close(other);
         restore(&mut crate::snapshot::Dec::new(&state), crate::snapshot::Restoring::NewProcess);
         let soon: [i64; 4] = [0, 0, 0, 1_000_000];
-        // SAFETY: a valid itimerspec; no old value.
+        // SAFETY: [guest] a valid itimerspec; no old value.
         assert_eq!(unsafe { timerfd_settime(fd as u64, 0, soon.as_ptr() as u64, 0) }, 0);
         let mut p = libc::pollfd { fd: other, events: libc::POLLIN, revents: 0 };
         assert_eq!(
@@ -1571,7 +1577,7 @@ mod tests {
     /// read, or is `EAGAIN` when the descriptor does not block.
     #[test]
     fn eventfd_overflowing_write_waits_for_a_read() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(0, 0) } as i32;
         assert_eq!(write_u64(fd, u64::MAX - 2), 8);
         let reader = std::thread::spawn(move || {
@@ -1586,7 +1592,7 @@ mod tests {
         assert_eq!(read_into(fd, &mut v), 8);
         assert_eq!(v, 5);
         assert_eq!(close_fd(fd), 0);
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(0, EFD_NONBLOCK) } as i32;
         assert_eq!(write_u64(fd, u64::MAX - 2), 8);
         assert_eq!(write_u64(fd, 5), fwe_abi::err(fwe_abi::errno::EAGAIN));
@@ -1595,13 +1601,13 @@ mod tests {
 
     #[test]
     fn eventfd_flags_are_checked() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         assert_eq!(unsafe { eventfd2(0, 0o10) }, fwe_abi::err(fwe_abi::errno::EINVAL));
     }
 
     #[test]
     fn eventfd_semaphore() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { eventfd2(2, EFD_SEMAPHORE | EFD_NONBLOCK) } as i32;
         assert!(fd >= 0);
         let mut v: u64 = 0;
@@ -1620,7 +1626,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn timerfd_ticks_are_set() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(1, 0o4000) } as i32;
         assert!(fd >= 0);
         assert_eq!(read_u64(fd), fwe_abi::err(fwe_abi::errno::EAGAIN));
@@ -1642,17 +1648,17 @@ mod tests {
 
     #[test]
     fn timerfd_oneshot_fires() {
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(0, 0) } as i32;
         assert!(fd >= 0, "timerfd_create failed: {fd}");
         // Fire once after 40ms (it_interval = 0).
         let spec: [i64; 4] = [0, 0, 0, 40_000_000];
-        // SAFETY: `spec` is a valid itimerspec; no old_value.
+        // SAFETY: [guest] `spec` is a valid itimerspec; no old_value.
         let r = unsafe { timerfd_settime(fd as u64, 0, spec.as_ptr() as u64, 0) };
         assert_eq!(r, 0, "settime failed: {r}");
         // Some of its time is left, at most what it was set to.
         let mut cur = [0i64; 4];
-        // SAFETY: `cur` is a writable itimerspec.
+        // SAFETY: [guest] `cur` is a writable itimerspec.
         assert_eq!(unsafe { timerfd_gettime(fd as u64, cur.as_mut_ptr() as u64) }, 0);
         assert!(cur[2] == 0 && cur[3] > 0 && cur[3] <= 40_000_000, "{cur:?}");
         std::thread::sleep(std::time::Duration::from_millis(80));
@@ -1662,7 +1668,7 @@ mod tests {
         assert_eq!(n, 8);
         assert_eq!(v, 1, "expirations");
         // Expired: disarmed.
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { timerfd_gettime(fd as u64, cur.as_mut_ptr() as u64) }, 0);
         assert_eq!(cur, [0; 4]);
         assert_eq!(close_fd(fd), 0);
@@ -1681,18 +1687,18 @@ mod tests {
         use fwe_abi::clock::*;
         use fwe_abi::timerfd::*;
         for id in [CLOCK_MONOTONIC, CLOCK_BOOTTIME, CLOCK_REALTIME] {
-            // SAFETY: no pointers.
+            // SAFETY: [guest] no pointers.
             let fd = unsafe { timerfd_create(id, TFD_NONBLOCK) } as i32;
             assert!(fd >= 0);
             // Due 60 ms from now on its clock.
             let at = clock_ns(id) + 60_000_000;
             let spec: [i64; 4] = [0, 0, at / 1_000_000_000, at % 1_000_000_000];
-            // SAFETY: `spec` is a valid itimerspec; no old_value.
+            // SAFETY: [guest] `spec` is a valid itimerspec; no old_value.
             let r =
                 unsafe { timerfd_settime(fd as u64, TFD_TIMER_ABSTIME, spec.as_ptr() as u64, 0) };
             assert_eq!(r, 0);
             let mut cur = [0i64; 4];
-            // SAFETY: `cur` is a writable itimerspec.
+            // SAFETY: [guest] `cur` is a writable itimerspec.
             assert_eq!(unsafe { timerfd_gettime(fd as u64, cur.as_mut_ptr() as u64) }, 0);
             assert!(cur[2] == 0 && cur[3] > 30_000_000 && cur[3] <= 60_000_000, "{id}: {cur:?}");
             // Not due yet.
@@ -1709,13 +1715,13 @@ mod tests {
     fn timerfd_absolute_time_past_counts_its_periods() {
         use fwe_abi::clock::*;
         use fwe_abi::timerfd::*;
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK) } as i32;
         // First due 10.5 s ago, every second: 11 expiries at once, the
         // next half a second away (however slowly the test runs).
         let at = clock_ns(CLOCK_MONOTONIC) - 10_500_000_000;
         let spec: [i64; 4] = [1, 0, at / 1_000_000_000, at % 1_000_000_000];
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         let r = unsafe { timerfd_settime(fd as u64, TFD_TIMER_ABSTIME, spec.as_ptr() as u64, 0) };
         assert_eq!(r, 0);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1728,19 +1734,19 @@ mod tests {
     #[test]
     fn timerfd_periodic_first_expires_at_its_value() {
         use fwe_abi::timerfd::*;
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let fd = unsafe { timerfd_create(1, TFD_NONBLOCK) } as i32;
         // First after 30 ms, then every 400 ms.
         let spec: [i64; 4] = [0, 400_000_000, 0, 30_000_000];
         let set = std::time::Instant::now();
-        // SAFETY: as above.
+        // SAFETY: [guest] as above.
         assert_eq!(unsafe { timerfd_settime(fd as u64, 0, spec.as_ptr() as u64, 0) }, 0);
         std::thread::sleep(std::time::Duration::from_millis(80));
         let mut v = 0u64;
         assert_eq!(read_into(fd, &mut v), 8);
         let again = read_u64(fd);
         let mut cur = [0i64; 4];
-        // SAFETY: `cur` is a writable itimerspec.
+        // SAFETY: [guest] `cur` is a writable itimerspec.
         assert_eq!(unsafe { timerfd_gettime(fd as u64, cur.as_mut_ptr() as u64) }, 0);
         // A loaded host can sleep longer than asked: what is left is
         // measured against the time that passed.
@@ -1765,7 +1771,7 @@ mod tests {
     fn unknown_fd_is_not_special() {
         // A normal fd (stderr) is never one of ours, on any host.
         let mut v: u64 = 0;
-        // SAFETY: 8 writable bytes, though the fd is not special.
+        // SAFETY: [guest] 8 writable bytes, though the fd is not special.
         assert!(unsafe { try_read(2, &mut v as *mut _ as u64, 8) }.is_none());
         assert!(try_close(2).is_none());
     }

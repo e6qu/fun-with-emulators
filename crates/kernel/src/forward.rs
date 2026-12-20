@@ -135,7 +135,7 @@ fn release(keys: &[Vec<u8>]) {
 fn address(fd: i32, peer: bool) -> Option<Vec<u8>> {
     let mut hb = [0u8; 128];
     let mut hl = hb.len() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe {
         if peer {
             libc::getpeername(fd, hb.as_mut_ptr().cast(), &mut hl)
@@ -149,7 +149,7 @@ fn address(fd: i32, peer: bool) -> Option<Vec<u8>> {
 fn opt(fd: i32, name: libc::c_int) -> Option<libc::c_int> {
     let mut v: libc::c_int = 0;
     let mut l = 4 as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let r = unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, name, (&mut v as *mut i32).cast(), &mut l)
     };
@@ -304,7 +304,7 @@ fn watch(own: i32) -> bool {
         data: 0,
         udata: std::ptr::null_mut(),
     };
-    // SAFETY: one change, no events asked for.
+    // SAFETY: [ffi] one change, no events asked for.
     unsafe {
         libc::kevent(KQ.load(SeqCst), &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0
     }
@@ -339,8 +339,8 @@ fn forwarder(kq: i32) {
         let second = libc::timespec { tv_sec: 1, tv_nsec: 0 };
         let timeout = if waiting { &second as *const libc::timespec } else { std::ptr::null() };
         let mut ev: [libc::kevent; 8] = crate::host::sys::zeroed();
-        // SAFETY: room for 8 events; the timeout, if any, lives across the
-        // call.
+        // SAFETY: [ffi] room for 8 events; the timeout, if any, lives across
+        // the call.
         let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, ev.as_mut_ptr(), 8, timeout) };
         if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
             return;
@@ -370,7 +370,7 @@ fn accept_one(own: i32) {
         if crate::host::sys::poll(std::slice::from_mut(&mut p), 0) != 1 {
             return -1;
         }
-        // SAFETY: plain host call; no address asked for.
+        // SAFETY: [ffi] plain host call; no address asked for.
         unsafe { libc::accept(own, std::ptr::null_mut(), std::ptr::null_mut()) }
     });
     let Ok(c) = c else { return };
@@ -391,7 +391,7 @@ fn accept_one(own: i32) {
 /// guest thread, as this one blocks signals).
 fn plain(fd: i32) -> bool {
     let one: libc::c_int = 1;
-    // SAFETY: plain host calls on a socket of fwe's.
+    // SAFETY: [ffi] plain host calls on a socket of fwe's.
     unsafe {
         let fl = libc::fcntl(fd, libc::F_GETFL);
         fl >= 0
@@ -415,7 +415,7 @@ fn relay(c: i32) {
     };
     let reset = |fd: i32| {
         let none = libc::linger { l_onoff: 1, l_linger: 0 };
-        // SAFETY: a descriptor of this relay's; an option of its size.
+        // SAFETY: [ffi] a descriptor of this relay's; an option of its size.
         unsafe {
             libc::setsockopt(
                 fd,
@@ -458,7 +458,7 @@ fn relay(c: i32) {
         Some(None)
     } else {
         let (from, len) = crate::netns::host_address(v6, true);
-        // SAFETY: a valid address of the length given.
+        // SAFETY: [ffi] a valid address of the length given.
         let bound = unsafe { libc::bind(s, from.as_ptr().cast(), len as libc::socklen_t) } == 0;
         bound
             .then(|| address(s, false).map(|a| u16::from_be_bytes([a[2], a[3]])))
@@ -472,7 +472,7 @@ fn relay(c: i32) {
     if let Some(port) = own {
         crate::netlinks::set_path(t.key, port, &t.ns, t.path);
     }
-    // SAFETY: a valid address of the length given.
+    // SAFETY: [ffi] a valid address of the length given.
     if unsafe { libc::connect(s, t.to.as_ptr().cast(), t.len as libc::socklen_t) } != 0 {
         note(&format!(
             "connecting to {:?}: errno {}",
@@ -518,20 +518,20 @@ fn pump(from: i32, to: i32) {
         }
         let mut done = 0usize;
         while done < n as usize {
-            // SAFETY: the bytes just read.
+            // SAFETY: [ffi] the bytes just read.
             let w = unsafe { libc::write(to, buf[done..].as_ptr().cast(), n as usize - done) };
             if w < 0 && crate::host::last_errno().is(libc::EINTR) {
                 continue;
             }
             if w <= 0 {
-                // SAFETY: plain host call on a socket of this relay's.
+                // SAFETY: [ffi] plain host call on a socket of this relay's.
                 unsafe { libc::shutdown(from, libc::SHUT_RD) };
                 return;
             }
             done += w as usize;
         }
     }
-    // SAFETY: plain host call on a socket of this relay's.
+    // SAFETY: [ffi] plain host call on a socket of this relay's.
     unsafe { libc::shutdown(to, libc::SHUT_WR) };
 }
 

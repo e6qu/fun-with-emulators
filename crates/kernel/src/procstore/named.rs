@@ -442,8 +442,8 @@ impl Slot {
         let used = len % ROOM;
         let fits = if used == 0 { 0 } else { (ROOM - used).min(bytes.len()) };
         let (link, room) = s.block(tail);
-        // SAFETY: `fits` bytes into the last block's room past its `used`
-        // ones, within `ROOM`; a block of this record's, under its lock.
+        // SAFETY: [shared] `fits` bytes into the last block's room past its
+        // `used` ones, within `ROOM`; a block of this record's, under its lock.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room.add(used), fits) };
         if fits < bytes.len() {
             let (first, last) = s.write_chain_ends(&bytes[fits..]);

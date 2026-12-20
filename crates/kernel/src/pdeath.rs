@@ -149,7 +149,7 @@ fn watch_parent() -> Option<(i32, i32)> {
         Some(p) => crate::procreg::alive(p),
         None => crate::host::sys::getppid() == parent,
     };
-    // SAFETY: plain host calls on a kqueue of fwe's own, in its reserved
+    // SAFETY: [ffi] plain host calls on a kqueue of fwe's own, in its reserved
     // range, where the guest's closing of its descriptors (as a program
     // does before an `execve`) does not reach it.
     unsafe {
@@ -181,8 +181,8 @@ fn watch_parent() -> Option<(i32, i32)> {
 fn wait(kq: i32) {
     // Signals are for the guest's threads, never this one: it starts with
     // them all blocked ([`crate::host::with_signals_blocked`]).
-    // SAFETY: plain host calls on the kqueue the thread was given, which it
-    // closes.
+    // SAFETY: [ffi] plain host calls on the kqueue the thread was given, which
+    // it closes.
     unsafe {
         let mut out: libc::kevent = std::mem::zeroed();
         let n = loop {

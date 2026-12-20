@@ -63,7 +63,7 @@ impl Addon {
         d.push(b'/');
         d.extend_from_slice(self.dir);
         let c = std::ffi::CString::new(d.clone()).ok()?;
-        // SAFETY: a NUL-terminated path.
+        // SAFETY: [ffi] a NUL-terminated path.
         unsafe { libc::mkdir(c.as_ptr(), 0o700) };
         Some(d)
     }
@@ -90,15 +90,15 @@ impl Addon {
     /// the add-on holds it (it runs) or there is no lock file.
     fn take_lock(&self) -> Option<OwnedFd> {
         let path = std::ffi::CString::new(self.file(b"lock")?).ok()?;
-        // SAFETY: a NUL-terminated path. (Not close-on-exec: the add-on is
-        // handed it.)
+        // SAFETY: [ffi] a NUL-terminated path. (Not close-on-exec: the add-on
+        // is handed it.)
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600) };
         if fd < 0 {
             return None;
         }
-        // SAFETY: the descriptor just opened, owned from here on.
+        // SAFETY: [ffi] the descriptor just opened, owned from here on.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        // SAFETY: a plain host call on the descriptor.
+        // SAFETY: [ffi] a plain host call on the descriptor.
         let taken = unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
         taken.then_some(fd)
     }
@@ -126,7 +126,7 @@ impl Addon {
         let lock_arg = std::ffi::CString::new(format!("--lock-fd={}", lock.as_raw_fd()))
             .expect("no NUL in a number");
         let argv = [program.as_ptr(), lock_arg.as_ptr(), socket.as_ptr(), std::ptr::null()];
-        // SAFETY: a fork from the single-threaded fresh fwe; the first
+        // SAFETY: [ffi] a fork from the single-threaded fresh fwe; the first
         // child only forks and ends, and the second detaches and executes
         // the add-on, with everything it uses made before the fork.
         unsafe {
@@ -225,7 +225,8 @@ fn own_path() -> Option<std::path::PathBuf> {
     }
     let mut buf = [0u8; 1024];
     let mut size = buf.len() as u32;
-    // SAFETY: a buffer of the size given; the host NUL-terminates the path.
+    // SAFETY: [ffi] a buffer of the size given; the host NUL-terminates the
+    // path.
     if unsafe { _NSGetExecutablePath(buf.as_mut_ptr().cast(), &mut size) } != 0 {
         return None;
     }

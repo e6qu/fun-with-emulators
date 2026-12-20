@@ -26,12 +26,13 @@
 /// `arg` MUST point to a writable Linux `termios`.
 pub unsafe fn tcgetattr(fd: i32, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: guest and host `termios` share a layout; the host validates arg.
+    // SAFETY: [ffi] guest and host `termios` share a layout; the host validates
+    // arg.
     unsafe {
         crate::host::ret(libc::ioctl(fd, libc::TCGETS, arg as *mut libc::termios) as i64)
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: the caller guarantees a writable Linux termios at arg.
+    // SAFETY: [guest] the caller guarantees a writable Linux termios at arg.
     unsafe {
         imp::tcgetattr(fd, arg)
     }
@@ -43,12 +44,12 @@ pub unsafe fn tcgetattr(fd: i32, arg: u64) -> i64 {
 /// `arg` is a guest address, checked as it is written.
 pub unsafe fn tcgeta(fd: i32, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: the host validates arg.
+    // SAFETY: [ffi] the host validates arg.
     unsafe {
         crate::host::ret(libc::ioctl(fd, libc::TCGETA, arg as *mut libc::c_void) as i64)
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: as above.
+    // SAFETY: [guest] as above.
     unsafe {
         imp::tcgeta(fd, arg)
     }
@@ -61,7 +62,8 @@ pub unsafe fn tcgeta(fd: i32, arg: u64) -> i64 {
 /// `arg` MUST point to a readable Linux `termios`.
 pub unsafe fn tcsetattr(fd: i32, action: u64, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: guest and host `termios` share a layout; the host validates arg.
+    // SAFETY: [ffi] guest and host `termios` share a layout; the host validates
+    // arg.
     unsafe {
         use fwe_abi::ioctl;
         let req = match action {
@@ -73,7 +75,7 @@ pub unsafe fn tcsetattr(fd: i32, action: u64, arg: u64) -> i64 {
         crate::host::ret(libc::ioctl(fd, req, arg as *const libc::termios) as i64)
     }
     #[cfg(not(target_os = "linux"))]
-    // SAFETY: the caller guarantees a readable Linux termios at arg.
+    // SAFETY: [guest] the caller guarantees a readable Linux termios at arg.
     unsafe {
         imp::tcsetattr(fd, action, arg)
     }
@@ -83,7 +85,7 @@ pub unsafe fn tcsetattr(fd: i32, action: u64, arg: u64) -> i64 {
 /// for `TCSBRK` with a zero `arg` and for `TCSBRKP`.
 pub fn tcsbrk(fd: i32, req: u64, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: both take an integer argument.
+    // SAFETY: [ffi] both take an integer argument.
     unsafe {
         let req = if req == fwe_abi::ioctl::TCSBRK { libc::TCSBRK } else { libc::TCSBRKP };
         crate::host::ret(libc::ioctl(fd, req, arg as libc::c_ulong) as i64)
@@ -95,7 +97,7 @@ pub fn tcsbrk(fd: i32, req: u64, arg: u64) -> i64 {
 /// `TCXONC`: `tcflow` with Linux's action `arg`.
 pub fn tcxonc(fd: i32, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: an integer argument.
+    // SAFETY: [ffi] an integer argument.
     unsafe {
         crate::host::ret(libc::ioctl(fd, libc::TCXONC, arg as libc::c_ulong) as i64)
     }
@@ -106,7 +108,7 @@ pub fn tcxonc(fd: i32, arg: u64) -> i64 {
 /// `TCFLSH`: `tcflush` of Linux's queue `arg`.
 pub fn tcflsh(fd: i32, arg: u64) -> i64 {
     #[cfg(target_os = "linux")]
-    // SAFETY: an integer argument.
+    // SAFETY: [ffi] an integer argument.
     unsafe {
         crate::host::ret(libc::ioctl(fd, libc::TCFLSH, arg as libc::c_ulong) as i64)
     }
@@ -127,7 +129,7 @@ mod tests {
     fn raw_mode_round_trip() {
         let mut master = 0i32;
         let mut slave = 0i32;
-        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
         let r = unsafe {
             libc::openpty(
                 &mut master,
@@ -144,7 +146,7 @@ mod tests {
 
         let mut t = [0u8; TERMIOS_SIZE];
         let arg = t.as_mut_ptr() as u64;
-        // SAFETY: `t` is a writable Linux termios.
+        // SAFETY: [guest] `t` is a writable Linux termios.
         assert_eq!(unsafe { tcgetattr(slave, arg) }, 0);
 
         // A fresh pty is in cooked mode: ICANON and ECHO are set.
@@ -156,13 +158,13 @@ mod tests {
         t[12..16].copy_from_slice(&(lflag & !(ICANON | ECHO)).to_ne_bytes());
         t[17 + VMIN] = 1;
         t[17 + VTIME] = 0;
-        // SAFETY: `t` is a readable Linux termios (pointer re-derived after the
-        // edits so the writes above are observed).
+        // SAFETY: [guest] `t` is a readable Linux termios (pointer re-derived
+        // after the edits so the writes above are observed).
         assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
 
         // Read back and confirm the raw settings stuck.
         let mut t2 = [0u8; TERMIOS_SIZE];
-        // SAFETY: `t2` is a writable Linux termios.
+        // SAFETY: [guest] `t2` is a writable Linux termios.
         assert_eq!(unsafe { tcgetattr(slave, t2.as_mut_ptr() as u64) }, 0);
         let lflag2 = u32::from_ne_bytes(t2[12..16].try_into().unwrap());
         assert_eq!(lflag2 & (ICANON | ECHO), 0, "raw mode should clear ICANON/ECHO");
@@ -179,7 +181,7 @@ mod tests {
     #[test]
     fn a_ptys_drain_does_not_wait_for_its_reader() {
         let (mut master, mut slave) = (0i32, 0i32);
-        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
         let r = unsafe {
             libc::openpty(
                 &mut master,
@@ -193,13 +195,14 @@ mod tests {
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // Output the master never reads, and input the slave never reads.
-            // SAFETY: plain writes of a local buffer to the pty made here.
+            // SAFETY: [ffi] plain writes of a local buffer to the pty made
+            // here.
             unsafe {
                 assert_eq!(libc::write(slave, b"unread output".as_ptr().cast(), 13), 13);
                 assert_eq!(libc::write(master, b"typed\n".as_ptr().cast(), 6), 6);
             }
             let mut t = [0u8; TERMIOS_SIZE];
-            // SAFETY: `t` is a writable, then readable, Linux termios.
+            // SAFETY: [guest] `t` is a writable, then readable, Linux termios.
             unsafe {
                 assert_eq!(tcgetattr(slave, t.as_mut_ptr() as u64), 0);
                 assert_eq!(tcsetattr(slave, ioctl::TCSETSW, t.as_ptr() as u64), 0);
@@ -207,7 +210,7 @@ mod tests {
             assert_eq!(tcsbrk(slave, ioctl::TCSBRK, 1), 0);
             let queued = || {
                 let mut n = 0i32;
-                // SAFETY: FIONREAD writes the int it is given.
+                // SAFETY: [ffi] FIONREAD writes the int it is given.
                 assert_eq!(unsafe { libc::ioctl(slave, libc::FIONREAD, &mut n) }, 0);
                 n
             };
@@ -215,7 +218,7 @@ mod tests {
             let mut p = libc::pollfd { fd: slave, events: libc::POLLIN, revents: 0 };
             assert_eq!(crate::host::sys::poll(std::slice::from_mut(&mut p), 5000), 1);
             assert_eq!(queued(), 6, "the typed line waits for the slave");
-            // SAFETY: one pollfd, as the count says.
+            // SAFETY: [guest] one pollfd, as the count says.
             assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETSF, t.as_ptr() as u64) }, 0);
             assert_eq!(queued(), 0, "TCSETSF throws queued input away");
             done.send(()).unwrap();
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn a_disabled_control_character_is_the_hosts() {
         let (mut master, mut slave) = (0i32, 0i32);
-        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
         let r = unsafe {
             libc::openpty(
                 &mut master,
@@ -252,19 +255,19 @@ mod tests {
         };
         assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
         let mut t = [0u8; TERMIOS_SIZE];
-        // SAFETY: `t` is a writable Linux termios.
+        // SAFETY: [guest] `t` is a writable Linux termios.
         assert_eq!(unsafe { tcgetattr(slave, t.as_mut_ptr() as u64) }, 0);
         t[17 + VLNEXT] = 0;
         t[17 + VMIN] = 0;
-        // SAFETY: `t` is a readable Linux termios.
+        // SAFETY: [guest] `t` is a readable Linux termios.
         assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
         let mut host: libc::termios = crate::host::sys::zeroed();
-        // SAFETY: plain host call on the pty made here.
+        // SAFETY: [ffi] plain host call on the pty made here.
         assert_eq!(unsafe { libc::tcgetattr(slave, &mut host) }, 0);
         assert_eq!(host.c_cc[libc::VLNEXT], libc::_POSIX_VDISABLE as libc::cc_t);
         assert_eq!(host.c_cc[libc::VMIN], 0);
         let mut back = [0xaau8; TERMIOS_SIZE];
-        // SAFETY: `back` is a writable Linux termios.
+        // SAFETY: [guest] `back` is a writable Linux termios.
         assert_eq!(unsafe { tcgetattr(slave, back.as_mut_ptr() as u64) }, 0);
         assert_eq!((back[17 + VLNEXT], back[17 + VMIN]), (0, 0));
         crate::host::sys::close(master);
@@ -445,7 +448,7 @@ mod imp {
     /// The terminal's settings as a Linux `termios`.
     fn linux_termios(fd: i32) -> Result<[u8; TERMIOS_SIZE], i64> {
         let mut t: libc::termios = crate::host::sys::zeroed();
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         if unsafe { libc::tcgetattr(fd, &mut t) } < 0 {
             return Err(tty_error());
         }
@@ -482,11 +485,11 @@ mod imp {
             return true;
         }
         let mut name = [0 as libc::c_char; 128];
-        // SAFETY: ttyname_r writes at most the buffer's length.
+        // SAFETY: [ffi] ttyname_r writes at most the buffer's length.
         if unsafe { libc::ttyname_r(fd, name.as_mut_ptr(), name.len()) } != 0 {
             return false;
         }
-        // SAFETY: ttyname_r wrote a NUL-terminated name.
+        // SAFETY: [ffi] ttyname_r wrote a NUL-terminated name.
         let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
         name.to_bytes().starts_with(b"/dev/ttys")
     }
@@ -494,7 +497,7 @@ mod imp {
     /// Whether `fd` is a terminal, as `tty_error` tells it if not.
     fn terminal(fd: i32) -> Result<(), i64> {
         let mut t: libc::termios = crate::host::sys::zeroed();
-        // SAFETY: tcgetattr writes the termios it is given.
+        // SAFETY: [ffi] tcgetattr writes the termios it is given.
         if unsafe { libc::tcgetattr(fd, &mut t) } < 0 { Err(tty_error()) } else { Ok(()) }
     }
 
@@ -507,10 +510,10 @@ mod imp {
             return 0;
         }
         let r = if req == ioctl::TCSBRK && arg != 0 {
-            // SAFETY: a descriptor.
+            // SAFETY: [ffi] a descriptor.
             unsafe { libc::tcdrain(fd) }
         } else {
-            // SAFETY: a descriptor.
+            // SAFETY: [ffi] a descriptor.
             unsafe { libc::tcsendbreak(fd, 0) }
         };
         if r < 0 { tty_error() } else { 0 }
@@ -524,7 +527,7 @@ mod imp {
             TCION => libc::TCION,
             _ => return err(errno::EINVAL),
         };
-        // SAFETY: a descriptor and an action.
+        // SAFETY: [ffi] a descriptor and an action.
         if unsafe { libc::tcflow(fd, action) } < 0 { tty_error() } else { 0 }
     }
 
@@ -535,7 +538,7 @@ mod imp {
             TCIOFLUSH => libc::TCIOFLUSH,
             _ => return err(errno::EINVAL),
         };
-        // SAFETY: a descriptor and a queue.
+        // SAFETY: [ffi] a descriptor and a queue.
         if unsafe { libc::tcflush(fd, queue) } < 0 { tty_error() } else { 0 }
     }
 
@@ -548,7 +551,7 @@ mod imp {
             ioctl::TCSETSW if pty => libc::TCSANOW,
             ioctl::TCSETSW => libc::TCSADRAIN,
             ioctl::TCSETSF if pty => {
-                // SAFETY: a descriptor and a queue.
+                // SAFETY: [ffi] a descriptor and a queue.
                 if unsafe { libc::tcflush(fd, libc::TCIFLUSH) } < 0 {
                     return tty_error();
                 }
@@ -574,7 +577,7 @@ mod imp {
         t.c_cc[libc::VDSUSP] = libc::_POSIX_VDISABLE as libc::cc_t;
         t.c_ispeed = 38400;
         t.c_ospeed = 38400;
-        // SAFETY: `t` is a fully initialized termios.
+        // SAFETY: [ffi] `t` is a fully initialized termios.
         if unsafe { libc::tcsetattr(fd, act, &t) } < 0 {
             return tty_error();
         }

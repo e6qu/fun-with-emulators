@@ -110,7 +110,7 @@ fn key() -> libc::pthread_key_t {
     static KEY: std::sync::OnceLock<libc::pthread_key_t> = std::sync::OnceLock::new();
     *KEY.get_or_init(|| {
         let mut key: libc::pthread_key_t = 0;
-        // SAFETY: creating a key without destructor; it lives forever.
+        // SAFETY: [ffi] creating a key without destructor; it lives forever.
         let r = unsafe { libc::pthread_key_create(&mut key, None) };
         assert_eq!(r, 0, "pthread_key_create failed");
         FWE_GATE_SLOT.store(key as u64 * 8, SeqCst);
@@ -130,9 +130,9 @@ fn key() -> libc::pthread_key_t {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn block() -> Option<&'static Block> {
-    // SAFETY: reading this thread's value of fwe's key.
+    // SAFETY: [ffi] reading this thread's value of fwe's key.
     let p = unsafe { libc::pthread_getspecific(key()) } as *const Block;
-    // SAFETY: a block is never freed while its thread runs guest code.
+    // SAFETY: [ptr] a block is never freed while its thread runs guest code.
     (!p.is_null()).then(|| unsafe { &*p })
 }
 
@@ -169,7 +169,7 @@ pub fn ensure_block() {
         fwe_kernel::host::map_stack(STACK_SIZE + page).expect("allocating the gate stack failed");
     let p = (low + STACK_SIZE) as u64;
     BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(p);
-    // SAFETY: the block, at the start of its page of the new mapping, for
+    // SAFETY: [ffi] the block, at the start of its page of the new mapping, for
     // the life of the thread, as its signal stack is.
     unsafe {
         let b = p as *mut Block;
@@ -181,7 +181,7 @@ pub fn ensure_block() {
 /// Give this thread the block and gate stack at `p` (a mapping an ended
 /// thread gave back, [`crate::stacks`]), fresh.
 pub fn adopt_block(p: u64) {
-    // SAFETY: the mapping is this thread's alone now; the block is its
+    // SAFETY: [ffi] the mapping is this thread's alone now; the block is its
     // last page, the stack below it.
     unsafe {
         std::ptr::write_bytes(p as *mut Block, 0, 1);
@@ -258,7 +258,7 @@ pub fn address() -> u64 {
 /// The system-call site whose stub returns to `ret`
 /// ([`crate::rewrite::syscall_site_of`]).
 pub fn site_of(ret: u64) -> u64 {
-    // SAFETY: `ret` is in a stub fwe wrote, which is mapped.
+    // SAFETY: [ptr] `ret` is in a stub fwe wrote, which is mapped.
     crate::rewrite::syscall_site_of(|a| unsafe { (a as *const u32).read() }, ret)
 }
 

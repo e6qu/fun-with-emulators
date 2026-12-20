@@ -34,11 +34,11 @@ pub fn take() -> Option<(u64, u64)> {
     let mut spares = SPARES.lock().unwrap_or_else(|e| e.into_inner());
     let i = spares.iter().position(|s| {
         let mut t = 0;
-        // SAFETY: asking the type of a port name this task holds.
+        // SAFETY: [ffi] asking the type of a port name this task holds.
         unsafe { mach_port_type(mach_task_self_, s.port, &mut t) == 0 && t & DEAD_NAME != 0 }
     })?;
     let s = spares.swap_remove(i);
-    // SAFETY: the dead name's reference, no longer needed.
+    // SAFETY: [ffi] the dead name's reference, no longer needed.
     unsafe { mach_port_deallocate(mach_task_self_, s.port) };
     Some((s.gate, s.alt))
 }
@@ -46,7 +46,7 @@ pub fn take() -> Option<(u64, u64)> {
 /// The calling thread is ending: its stacks are for a later thread once it
 /// has gone.
 pub fn give(gate: u64, alt: u64) {
-    // SAFETY: a send right to this thread's own port, kept until the pair
+    // SAFETY: [ffi] a send right to this thread's own port, kept until the pair
     // is taken (its name goes dead when the thread ends).
     let port = unsafe { mach_thread_self() };
     SPARES.lock().unwrap_or_else(|e| e.into_inner()).push(Spare { gate, alt, port });

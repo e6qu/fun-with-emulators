@@ -128,7 +128,7 @@ fn make(driver: &Driver, pd: u64) -> Helper {
     let none = Helper { instance: objects::parent(pd), device: 0, requirements: 0, destroy: 0 };
     let call = |index: usize, args: &[u64]| -> Option<u64> {
         let f = objects::function(driver, index, pd)?;
-        // SAFETY: the driver's function for `pd`, with arguments of its
+        // SAFETY: [ffi] the driver's function for `pd`, with arguments of its
         // type that fwe made.
         Some(unsafe { generated::call(index, f, &words(args)) })
     };
@@ -142,7 +142,7 @@ fn make(driver: &Driver, pd: u64) -> Helper {
         return none;
     };
     let extensions = super::host_extensions(|count, props| {
-        // SAFETY: the driver's function, with valid out-parameters.
+        // SAFETY: [ffi] the driver's function, with valid out-parameters.
         unsafe {
             generated::call(
                 cmd::vkEnumerateDeviceExtensionProperties,
@@ -210,7 +210,7 @@ fn drop_helper(helper: &Helper) {
         return;
     }
     type Destroy = unsafe extern "C" fn(u64, *const c_void);
-    // SAFETY: the driver's `vkDestroyDevice` for fwe's own device, which
+    // SAFETY: [ffi] the driver's `vkDestroyDevice` for fwe's own device, which
     // nothing else has.
     unsafe {
         std::mem::transmute::<usize, Destroy>(helper.destroy)(helper.device, std::ptr::null())
@@ -315,7 +315,7 @@ impl Helper {
         let mut got = super::Structure::<40>::zeroed();
         got[..4].copy_from_slice(&REQUIREMENTS2.to_ne_bytes());
         type Requirements = unsafe extern "C" fn(u64, *const u8, *mut u8);
-        // SAFETY: the driver's `vkGetDeviceImageMemoryRequirements` for
+        // SAFETY: [ffi] the driver's `vkGetDeviceImageMemoryRequirements` for
         // fwe's device, with structures fwe made.
         unsafe {
             std::mem::transmute::<usize, Requirements>(self.requirements)(
@@ -383,7 +383,7 @@ mod tests {
     /// attachment (`0x20`) only the private type (bit 0), host transfer
     /// never that type.
     unsafe extern "C" fn moltenvk(_device: u64, asked: *const u8, got: *mut u8) {
-        // SAFETY: the structures `Helper::types` made.
+        // SAFETY: [ptr] the structures `Helper::types` made.
         unsafe {
             let info = *(asked.add(16) as *const *const u8);
             let usage = *(info.add(56) as *const u32);

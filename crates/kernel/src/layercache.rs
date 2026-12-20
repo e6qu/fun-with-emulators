@@ -330,7 +330,7 @@ fn kept_dirs() -> Vec<Vec<u8>> {
 fn aside(open: impl FnOnce() -> Result<OwnedFd, i32>) -> Result<OwnedFd, i32> {
     let fd = open()?.into_raw_fd();
     let high = crate::fdtable::reserve(fd)?;
-    // SAFETY: the descriptor `reserve` made, ours alone.
+    // SAFETY: [ffi] the descriptor `reserve` made, ours alone.
     Ok(unsafe { OwnedFd::from_raw_fd(high) })
 }
 
