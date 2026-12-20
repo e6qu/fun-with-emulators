@@ -3,12 +3,13 @@
 instruction the model has, run from random registers and memory.
 
     tools/arm-cosim.py gen DIR       write DIR/cases.S and DIR/main.c
-    tools/arm-cosim.py lean DIR      write verify/arm/Cases.lean from DIR/out.txt
+    tools/arm-cosim.py lean DIR      write DIR/cases.data from DIR/out.txt
 
 Between the two, on an arm64 Mac: `clang -O1 -o DIR/cosim DIR/main.c DIR/cases.S`
-and `DIR/cosim > DIR/out.txt`; after, `lake exe cosim` in verify/arm runs the
-model from each case's registers and memory and fails on any that ends
-other than the hardware did (tools/check-lean.sh cosim does it all).
+and `DIR/cosim > DIR/out.txt`; after, `lake exe cosim DIR/cases.data` in
+verify/arm runs the model from each case's registers and memory and fails
+on any that ends other than the hardware did (tools/check-lean.sh cosim
+does it all).
 
 Each case runs one instruction (two for `adrp` and a load at a symbol's
 page offset) in a routine of cases.S that sets every general register but
@@ -183,9 +184,10 @@ def gen(d):
 
 
 def lean(d):
-    """Cases.lean: each case's instructions, the state it began in (the
-    context as main.c filled it, with the flags, FPSR and FPCR as the
-    hardware took them) and the one it ended in."""
+    """cases.data: a line for each case, of its instructions, its memory's
+    address, the context it began in (as main.c filled it, with the flags,
+    FPSR and FPCR as the hardware took them) and the one it ended in, and
+    its text, apart by tabs."""
     d = pathlib.Path(d)
     texts = (d / "cases.txt").read_text().splitlines()
     lines = (d / "out.txt").read_text().splitlines()
@@ -215,14 +217,7 @@ def lean(d):
 
     cs = cases(random.Random(20261220))
     words = SIZE // 8
-    out = ["import Arm", "", "/-! Made by tools/arm-cosim.py from a run on the hardware. -/", "",
-           "set_option maxRecDepth 100000", "",
-           "namespace Cosim", "open Arm", "",
-           f"def static : Word := {static:#x}#64", "",
-           "structure Case where",
-           "  text : String", "  insns : List Insn", "  mem : Word",
-           "  before : Array Word", "  after : Array Word", ""]
-    chunks = []
+    out = [f"static {static:x}"]
     for (num, body, insns, mem, after), c in zip(entries, cs):
         before = [rnd() for _ in range(words)]
         if c[1] is not None:
@@ -236,24 +231,17 @@ def lean(d):
             before[field // 8] = after[eff // 8]
         before[SP // 8] = after[REALSP // 8]
         before[TPIDRRO // 8] = after[TPIDRRO // 8]
-        def arr(ws):
-            return "#[" + ", ".join(f"{w:#x}#64" for w in ws) + "]"
-        text = " ; ".join(body).replace('"', "")
-        chunks.append(f'  {{ text := "{text}", insns := [{", ".join("(" + i + ")" for i in insns)}], '
-                      f"mem := {mem:#x}#64,\n    before := {arr(before)},\n    after := {arr(after)} }}")
-    per = 8
-    names = []
-    for j in range(0, len(chunks), per):
-        name = f"cases{j // per}"
-        names.append(name)
-        out.append(f"def {name} : Array Case := #[")
-        out.append(",\n".join(chunks[j:j + per]))
-        out.append("]")
-        out.append("")
-    out.append("def all : Array Case := " + " ++ ".join(names))
-    out.append("")
-    out.append("end Cosim")
-    (ROOT / "verify" / "arm" / "Cases.lean").write_text("\n".join(out) + "\n")
+        terms = ";".join(plain(i) for i in insns)
+        out.append("\t".join([terms, f"{mem:x}", " ".join(f"{w:x}" for w in before),
+                               " ".join(f"{w:x}" for w in after), " ; ".join(body)]))
+    (d / "cases.data").write_text("\n".join(out) + "\n")
+
+
+def plain(term):
+    """An instruction's Lean term as `cosim` reads it: its constructor's name
+    and its fields, each a number or a name, apart by spaces."""
+    t = term.replace(".", "").replace("#64", "")
+    return " ".join(str(int(w, 0)) if re.fullmatch(r"(0x[0-9a-f]+|\d+)", w) else w for w in t.split())
 
 
 if __name__ == "__main__":

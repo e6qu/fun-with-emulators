@@ -65,7 +65,7 @@ if [ "${1:-}" = cosim ]; then
         echo "the model and the cases could not be built" >&2
         exit 1
     fi
-    exec lake exe cosim
+    exec lake exe cosim "$work/cases.data"
 fi
 python3 "$root/tools/lean-pins.py" check
 cd "$lean"

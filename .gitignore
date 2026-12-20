@@ -3,4 +3,3 @@
 __pycache__/
 /verify/lean/.lake
 /verify/arm/.lake
-/verify/arm/Cases.lean
