@@ -47,7 +47,7 @@ VARIABLES
 
 vars == <<st, owner, alive, pc, at, clobber>>
 
-Gone(o) == o = Old \/ ~alive[o]
+Gone(o) == IF o = Old THEN TRUE ELSE ~alive[o]
 
 Init ==
     /\ st = [s \in Slots |-> "free"]
