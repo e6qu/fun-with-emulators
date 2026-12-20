@@ -21,7 +21,10 @@ theorem outside the model files takes as a hypothesis:
 what the proofs assume of code they do not see (an index, a pool). Each law
 MUST have a model, a definition of a `*Model.lean` file whose type is the
 law, so that the laws are shown to hold together: `check` fails on a law
-with none.
+with none. A proposition (a structure `: Prop`: an invariant, or what fwe's
+other code or the machine leaves) a theorem takes as a hypothesis MUST be
+shown to hold, or to follow, by some theorem that has it but as a
+hypothesis: `check` fails on one no theorem does.
 
 `query` writes, for every theorem of a proof file, its statement (`#check`)
 and its axioms (`#print axioms`), and for every definition and structure of
@@ -152,6 +155,25 @@ def check():
                          models, re.M):
             bad.append(f"{f.relative_to(ROOT)}: law {law} has no model (a definition of a "
                        f"*Model.lean file whose type is {law})")
+    # The propositions a theorem takes as a hypothesis: each shown to hold,
+    # or to follow, somewhere (in a theorem that has it but as a binder).
+    statements = []
+    for f in proof_files():
+        code = code_only(f.read_text())
+        statements += re.findall(r"^" + MODIFIERS + r"(?:theorem|lemma)\s+\S+(.*?):=", code, re.M | re.S)
+    props = {}
+    for f in proof_files():
+        for m in re.finditer(r"^structure\s+(\S+)([^\n]*)", code_only(f.read_text()), re.M):
+            if re.search(r":\s*Prop\b", m.group(2)):
+                props[m.group(1)] = f
+    for name, f in sorted(props.items()):
+        word = r"(?<![\w.])" + re.escape(name) + r"\b"
+        binder = r"[({]\s*[\w\u0080-\uffff]+\s*:\s*" + re.escape(name) + r"\b"
+        used = sum(len(re.findall(binder, t)) for t in statements)
+        said = sum(len(re.findall(word, t)) for t in statements)
+        if used and said == used:
+            bad.append(f"{f.relative_to(ROOT)}: {name} is taken as a hypothesis, and no theorem "
+                       f"shows it holds or follows")
     for b in bad:
         print(b)
     if bad:
