@@ -270,8 +270,12 @@ impl<P: Platform> Kernel<P> {
             }
         }
         let fd = self.store_descriptor(r, file, flags, false);
-        // Held from here on: one gone before its descriptor held it is
-        // looked up again.
+        // Held from here on: one gone before its descriptor held it (its
+        // open finds no file, or the file is gone once it is open) is
+        // looked up again, as Linux's open holds what it found.
+        if fd == err(errno::ENOENT) {
+            return self.store_open(r, d, flags, mode, slash);
+        }
         if fd >= 0 && d.fs.lock().and_then(|t| t.stat(ino)).is_err() {
             let _ = self.syscall(fwe_abi::nr::CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
             return self.store_open(r, d, flags, mode, slash);
@@ -426,7 +430,14 @@ impl<P: Platform> Kernel<P> {
             }
             Err(e) => return err(e),
         };
-        self.store_descriptor(r, File { fs: d.fs.id, ino }, flags, true)
+        match self.store_descriptor(r, File { fs: d.fs.id, ino }, flags, true) {
+            // Removed by another before its descriptor held it: looked up
+            // (and made) again.
+            fd if fd == err(errno::ENOENT) && flags & fcntl::O_EXCL == 0 => {
+                self.store_open(r, d, flags, mode, slash)
+            }
+            fd => fd,
+        }
     }
 
     /// `O_TMPFILE` in directory `d` of fwe's store (what was resolved, `.`
