@@ -375,7 +375,16 @@ impl PiPlace {
 /// Whether thread `tid` (as the calling thread names threads) still runs,
 /// in this process or another.
 fn thread_alive(tid: u32) -> bool {
-    crate::thread::host_thread(tid as i32).is_some() || crate::thread::named(tid as i32).is_some()
+    let n = tid as i32;
+    crate::thread::host_thread(n).is_some()
+        || crate::thread::named(n).is_some()
+        // Another process's main thread, whose id is its pid: the process
+        // that pid names, unless it has ended (a zombie's threads have).
+        || crate::pidns::host_arg(n)
+            .ok()
+            .and_then(crate::ids::HostPid::new)
+            .and_then(crate::procreg::host_info)
+            .is_some_and(|(_, _, zombie)| !zombie)
 }
 
 /// Whether a waiter other than `mine` waits for the priority-inheritance
