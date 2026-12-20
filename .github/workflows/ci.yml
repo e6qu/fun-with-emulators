@@ -207,6 +207,22 @@ jobs:
         run: |
           tools/many-runs.sh 16 queued_signals_are_bounded_by_rlimit_sigpending \
             a_stop_halts_every_thread_and_is_told_to_the_parent
+      # The steps of the specs of verify/tla as a run took them, each trace
+      # checked by TLC to be a behaviour of its spec (tools/check-tla.sh
+      # traces): the test alone, so that no other process changes the
+      # shared futex table meanwhile.
+      - uses: actions/setup-java@v4
+        if: ${{ !cancelled() }}
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Traces of the specs' steps, checked against the specs
+        if: ${{ !cancelled() }}
+        run: |
+          rm -rf target/spec-traces
+          FWE_SPEC_TRACES=$PWD/target/spec-traces cargo test --test guests -- \
+            --exact the_shared_futex_table_takes_its_specs_steps
+          tools/check-tla.sh traces target/spec-traces
       # Why the host killed a process outright (a lock misused in a signal
       # handler, a guard violation), for a guest that died of SIGKILL.
       - if: failure()

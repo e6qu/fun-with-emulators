@@ -1,5 +1,7 @@
 #!/bin/sh
-# Model-check the TLA+ specs of verify/tla with TLC: tools/check-tla.sh.
+# Model-check the TLA+ specs of verify/tla with TLC: tools/check-tla.sh
+# (and `tools/check-tla.sh traces DIR`, below: runs' traces checked against
+# them).
 # Each NAME.cfg (or NAME_CASE.cfg) checks module NAME and MUST find no
 # error; each NAME_CASE.fails.cfg sets a protocol the code no longer
 # follows and MUST find its invariant violated, which shows the spec tells
@@ -22,12 +24,41 @@ echo "$digest  $jar" | shasum -a 256 -c - > /dev/null
 meta=$(mktemp -d)
 trap 'rm -rf "$meta"' EXIT
 status=0
+tlc() {
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -noGenerateSpecTE -workers auto "$@" 2>&1
+}
+# `tools/check-tla.sh traces DIR`: each DIR/SPEC.trace, a run's trace of its
+# steps of SPEC (`--strace-file`), MUST be a behaviour of verify/tla's
+# SPEC.tla: verify/tla/trace/SPECTrace.tla takes each thread's steps, as
+# tools/spec-trace.py lists them, as the spec's actions, and TLC finds an
+# order of them that is one, which violates its `NotDone`.
+if [ "${1:-}" = traces ]; then
+    dir=$(cd "$2" && pwd)
+    set -- "$dir"/*.trace
+    [ -f "$1" ] || { echo "no trace in $dir" >&2; exit 1; }
+    for trace in "$@"; do
+        spec=$(basename "$trace" .trace)
+        work=$meta/$spec
+        mkdir -p "$work"
+        cp "$root/verify/tla/$spec.tla" "$root/verify/tla/trace/${spec}Trace.tla" \
+            "$root/verify/tla/trace/${spec}Trace.cfg" "$work/"
+        python3 "$root/tools/spec-trace.py" "$trace" "$spec" > "$work/${spec}Log.tla"
+        out=$(cd "$work" && tlc -config "${spec}Trace.cfg" -metadir "$work/meta" "${spec}Trace.tla") || true
+        if echo "$out" | grep -q "Invariant NotDone is violated"; then
+            echo "$trace: a behaviour of $spec.tla ($(sed -n 2p "$work/${spec}Log.tla"))"
+        else
+            echo "$out"
+            echo "$trace: no order of its steps is a behaviour of $spec.tla" >&2
+            status=1
+        fi
+    done
+    exit "$status"
+fi
 cd "$root/verify/tla"
 for cfg in *.cfg; do
     module=${cfg%%.*}
     module=${module%%_*}
-    out=$(java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -noGenerateSpecTE -config "$cfg" -workers auto \
-        -coverage 60 -metadir "$meta/${cfg%.cfg}" "$module.tla" 2>&1) && ok=1 || ok=0
+    out=$(tlc -config "$cfg" -coverage 60 -metadir "$meta/${cfg%.cfg}" "$module.tla") && ok=1 || ok=0
     case $cfg in
     *.fails.cfg)
         if echo "$out" | grep -q "is violated"; then

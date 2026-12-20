@@ -3014,6 +3014,37 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
     );
 }
 
+/// The shared futex table's steps as processes take them: waiters woken,
+/// moved to another word and woken there, a wait that times out, a
+/// priority-inheritance lock handed over (`guests/c/futexspec.c`). With
+/// `FWE_SPEC_TRACES` set to a directory, the run traces its steps of the
+/// table to `FutexTable.trace` there, which `tools/check-tla.sh traces`
+/// checks against `verify/tla/FutexTable.tla` (CI runs it alone, so that
+/// no other process changes the table meanwhile).
+#[test]
+fn the_shared_futex_table_takes_its_specs_steps() {
+    let prog = build_c_dynamic("futexspec", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "musl-futexspec");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    if let Some(dir) = std::env::var_os("FWE_SPEC_TRACES") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trace = dir.join("FutexTable.trace");
+        let _ = std::fs::remove_file(&trace);
+        cmd.arg(format!("--strace-file={}", trace.display()));
+    }
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "woken 1, moved 3, then woken 3, waiters woken 4; timed out 1; the PI lock handed over 1\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
 /// as gVisor's sandbox lays out its `/proc`: a file opens, the link reads
 /// as itself, a program runs through its descriptor's link there, and proc's

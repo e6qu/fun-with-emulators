@@ -112,6 +112,44 @@ pub fn note_raw(parts: &[(&str, i64)]) {
     }
 }
 
+/// A step `step` of the TLA+ spec `spec` of verify/tla that the code took,
+/// with what it read and wrote (`fields`, each a name and a number), told
+/// to the trace file when the run traces to one, as a line
+/// `spec SPEC STEP NAME=N ...` after the process, the time and the thread:
+/// what tools/spec-trace.py makes a trace for TLC to check against the
+/// spec of. Async-signal-safe.
+pub fn spec_step(spec: &str, step: &str, fields: &[(&str, i64)]) {
+    if FILE.get().is_none() {
+        return;
+    }
+    let mut line = Line { buf: [0; 256], len: 0 };
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid `timespec` to fill.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+    let day = now.tv_sec.rem_euclid(86_400);
+    line.padded(day / 3600, 2);
+    line.put(b":");
+    line.padded(day / 60 % 60, 2);
+    line.put(b":");
+    line.padded(day % 60, 2);
+    line.put(b".");
+    line.padded(now.tv_nsec / 1000, 6);
+    line.put(b" t");
+    line.number(i64::from(crate::thread::tid()));
+    line.put(b" spec ");
+    line.put(spec.as_bytes());
+    line.put(b" ");
+    line.put(step.as_bytes());
+    for &(name, n) in fields {
+        line.put(b" ");
+        line.put(name.as_bytes());
+        line.put(b"=");
+        line.number(n);
+    }
+    line.put(b"\n");
+    write_raw(&line.buf[..line.len]);
+}
+
 /// A line made without allocating ([`note_raw`]): what does not fit is
 /// cut.
 struct Line {

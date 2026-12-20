@@ -18,3 +18,8 @@ SignalSlotReuse|crates/kernel/src/thread.rs|code: slot.code.load(Ordering::Relax
 SignalSlotReuse|crates/kernel/src/thread.rs|state.store(EMPTY, Ordering::SeqCst);
 SignalSlotReuse|crates/kernel/src/thread.rs|.compare_exchange(EMPTY, WRITING, Ordering::SeqCst, Ordering::SeqCst)
 SignalSlotReuse|crates/kernel/src/thread.rs|slot.code.store(info.code, Ordering::Relaxed);
+SignalHoldPool|crates/kernel/src/thread.rs|HELD.store(true, Ordering::SeqCst);
+SignalHoldPool|crates/kernel/src/thread.rs|&& POOL_USED.load(Ordering::SeqCst) + extra < QUEUE_MAX as u64
+SignalHoldPool|crates/kernel/src/thread.rs|POOL_USED.fetch_sub(1, Ordering::Relaxed);
+SignalHoldPool|crates/kernel/src/thread.rs|COUNT.fetch_sub(n, Ordering::SeqCst);
+SignalHoldPool|crates/kernel/src/thread.rs|if HELD.swap(false, Ordering::SeqCst) {
