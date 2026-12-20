@@ -78,8 +78,7 @@ pub fn get(fd: i32) -> State {
 pub fn io_signal() -> Option<(i32, u32, Option<i32>)> {
     let states = STATES.lock().unwrap_or_else(|e| e.into_inner());
     states.iter().find_map(|(&fd, s)| {
-        // SAFETY: F_GETFL only queries the descriptor.
-        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         (s.sig != 0 && fl >= 0 && fl & libc::O_ASYNC != 0).then_some((fd, s.sig, s.owner_tid))
     })
 }
@@ -87,8 +86,7 @@ pub fn io_signal() -> Option<(i32, u32, Option<i32>)> {
 /// Whether any of this process's descriptors is set to signal (`O_ASYNC`).
 pub fn any_async() -> bool {
     crate::fdtable::open_fds().into_iter().any(|fd| {
-        // SAFETY: F_GETFL only queries the descriptor.
-        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         fl >= 0 && fl & libc::O_ASYNC != 0
     })
 }
@@ -242,10 +240,8 @@ fn capped(fd: i32) -> Option<(PipeId, u64, u64)> {
     if !CAPPED.load(Ordering::Relaxed) {
         return None;
     }
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO {
         return None;
     }
     let id = (crate::host::dev_of(&st), st.st_ino);
@@ -281,16 +277,14 @@ pub fn capped_write(fd: i32, len: u64, mut write: impl FnMut(u64, u64) -> i64) -
     if len == 0 || capped(fd).is_none() {
         return None;
     }
-    // SAFETY: F_GETFL only queries the descriptor.
-    let nonblock = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let nonblock = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0;
     let mut done = 0;
     loop {
         let left = len - done;
         let room = with_buffers(fd, |b, page, slots| b.room(left, page, slots)).unwrap_or(left);
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one valid pollfd; no wait.
         let hung_up = room == 0
-            && unsafe { libc::poll(&mut p, 1, 0) } == 1
+            && crate::host::sys::poll(std::slice::from_mut(&mut p), 0) == 1
             && p.revents & (libc::POLLHUP | libc::POLLERR) != 0;
         if room > 0 || hung_up {
             let r = write(done, if hung_up { left } else { room });

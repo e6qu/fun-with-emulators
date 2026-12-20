@@ -312,9 +312,8 @@ fn frozen(t: &Target) -> bool {
     if let Some(file) = stored(t) {
         return in_store(file, |s| s.stat(file.ino)).is_ok_and(|st| st.flags & FROZEN_FLAGS != 0);
     }
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid path or descriptor, and the out-parameter above.
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    // SAFETY: [ffi] a valid path or descriptor, and the out-parameter above.
     let r = unsafe {
         match t {
             Target::Path(p) => libc::lstat(p.as_ptr(), &mut st),
@@ -363,7 +362,7 @@ pub fn set(t: &Target, name: &[u8], value: &[u8], flags: u64) -> Result<(), i32>
     }
     let n = host_name(name)?;
     let (v, len) = (value.as_ptr().cast(), value.len());
-    // SAFETY: valid name and value buffers.
+    // SAFETY: [ffi] valid name and value buffers.
     let raw = || unsafe {
         match t {
             #[cfg(target_os = "macos")]
@@ -415,7 +414,7 @@ pub fn remove(t: &Target, name: &[u8]) -> Result<(), i32> {
         return in_store(file, |s| s.set_xattr(file.ino, name, None));
     }
     let n = host_name(name)?;
-    // SAFETY: a valid name.
+    // SAFETY: [ffi] a valid name.
     let raw = || unsafe {
         match t {
             #[cfg(target_os = "macos")]
@@ -487,7 +486,7 @@ fn list_raw(t: &Target) -> Result<Vec<u8>, i32> {
 }
 
 fn raw_get(t: &Target, n: &CStr, buf: *mut u8, len: usize) -> isize {
-    // SAFETY: `buf` is null with `len` 0, or valid for `len` bytes.
+    // SAFETY: [ffi] `buf` is null with `len` 0, or valid for `len` bytes.
     unsafe {
         match t {
             #[cfg(target_os = "macos")]
@@ -538,7 +537,7 @@ pub fn list_host(fd: i32) -> Result<Vec<u8>, i32> {
 }
 
 fn raw_list(t: &Target, buf: *mut u8, len: usize) -> isize {
-    // SAFETY: `buf` is null with `len` 0, or valid for `len` bytes.
+    // SAFETY: [ffi] `buf` is null with `len` 0, or valid for `len` bytes.
     unsafe {
         match t {
             #[cfg(target_os = "macos")]

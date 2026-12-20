@@ -148,8 +148,8 @@ fn server() -> Option<&'static [u8]> {
                 return Some(named.to_vec());
             }
             let mut host = [0u8; 256];
-            // SAFETY: a buffer of its length; the host NUL-terminates what
-            // fits.
+            // SAFETY: [ffi] a buffer of its length; the host NUL-terminates
+            // what fits.
             if unsafe { libc::gethostname(host.as_mut_ptr().cast(), host.len()) } != 0 {
                 return None;
             }
@@ -261,7 +261,7 @@ pub fn gone(n: u32) {
 fn byte_of(iov: &[libc::iovec], mut k: usize) -> u8 {
     for v in iov {
         if k < v.iov_len {
-            // SAFETY: `k` is within this buffer, a checked host one.
+            // SAFETY: [ptr] `k` is within this buffer, a checked host one.
             return unsafe { *(v.iov_base as *const u8).add(k) };
         }
         k -= v.iov_len;

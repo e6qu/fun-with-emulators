@@ -398,7 +398,7 @@ fn native(driver: &Driver, pd: u64) -> bool {
     let mut f2 = [0u64; 30];
     f2[0] = u64::from(FEATURES2);
     f2[1] = rb2.as_mut_ptr() as u64;
-    // SAFETY: the driver's function for `pd`, given a features structure
+    // SAFETY: [ffi] the driver's function for `pd`, given a features structure
     // and a robustness2 one of fwe's, chained.
     unsafe { generated::call(index, f, &words(&[pd, f2.as_mut_ptr() as u64])) };
     (rb2[3] & 0xffff_ffff) != 0
@@ -414,7 +414,7 @@ pub(super) fn device_wants(driver: &Driver, pd: u64, chain: u64) -> bool {
         if at == 0 {
             return false;
         }
-        // SAFETY: `at` is a structure of fwe's copy of the chain, each of
+        // SAFETY: [ptr] `at` is a structure of fwe's copy of the chain, each of
         // them at least a header and as long as its type's structure.
         unsafe {
             let p = at as *mut u8;
@@ -440,7 +440,7 @@ pub(super) fn device_call(
     args: &[u64],
 ) -> Result<u64, i32> {
     let f = objects::function(driver, index, device).ok_or(errno::EINVAL)?;
-    // SAFETY: the driver's function for the device, with arguments of
+    // SAFETY: [ffi] the driver's function for the device, with arguments of
     // fwe's own built for it.
     Ok(unsafe { generated::call(index, f, &words(args)) })
 }
@@ -556,9 +556,9 @@ pub(super) fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i3
 /// index.
 pub(super) fn memory_types(driver: &Driver, pd: u64) -> Option<Vec<u32>> {
     let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)?;
-    // SAFETY: zeroed bytes are a valid `MemoryProperties`.
+    // SAFETY: [ptr] zeroed bytes are a valid `MemoryProperties`.
     let mut props: MemoryProperties = unsafe { std::mem::zeroed() };
-    // SAFETY: the driver's function for `pd`, with an out-parameter of
+    // SAFETY: [ffi] the driver's function for `pd`, with an out-parameter of
     // fwe's of its structure's layout.
     unsafe {
         generated::call(
@@ -597,7 +597,8 @@ fn zeroed_memory(driver: &Driver, device: u64, pd: u64, req: &Requirements) -> R
         let _ = device_call(driver, device, cmd::vkFreeMemory, &[device, memory, 0]);
         return Err(errno::ENOMEM);
     }
-    // SAFETY: the driver mapped `req.size` bytes of the memory at `at`.
+    // SAFETY: [shared] the driver mapped `req.size` bytes of the memory at
+    // `at`.
     unsafe { std::ptr::write_bytes(at as *mut u8, 0, req.size as usize) };
     let _ = device_call(driver, device, cmd::vkUnmapMemory, &[device, memory]);
     Ok(memory)
@@ -672,7 +673,7 @@ fn make(driver: &Driver, device: u64, pd: u64, d: &mut Dummies) -> Result<(), i3
     let f = objects::function(driver, cmd::vkGetPhysicalDeviceFormatProperties, pd)
         .ok_or(errno::EINVAL)?;
     let mut props = [0u32; 3];
-    // SAFETY: the driver's function for `pd`, with a `VkFormatProperties`
+    // SAFETY: [ffi] the driver's function for `pd`, with a `VkFormatProperties`
     // out-parameter of fwe's.
     unsafe {
         generated::call(

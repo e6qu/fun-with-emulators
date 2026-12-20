@@ -76,8 +76,8 @@ unsafe extern "C" {
 #[cfg_attr(not(target_os = "macos"), allow(clippy::disallowed_methods))]
 fn wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
     #[cfg(target_os = "macos")]
-    // SAFETY: a shared word of the store's; the host sleeps while its low
-    // half still reads `seen`'s.
+    // SAFETY: [shared] a shared word of the store's; the host sleeps while its
+    // low half still reads `seen`'s.
     unsafe {
         __ulock_wait2(
             UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO,
@@ -97,7 +97,7 @@ fn wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
 /// Wake every process waiting for the word to change.
 fn wake_all(word: &AtomicU64) {
     #[cfg(target_os = "macos")]
-    // SAFETY: wakes waiters on the address; reads nothing.
+    // SAFETY: [shared] wakes waiters on the address; reads nothing.
     unsafe {
         __ulock_wake(
             UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO | ULF_WAKE_ALL,
@@ -176,14 +176,13 @@ fn fresh_name(kind: &str) -> String {
 pub fn lock_exclusive(fd: i32) {
     let now = || {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid out-parameter.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
         t.tv_sec * 1_000_000_000 + t.tv_nsec
     };
     // (The caller's `errno`, as a signal handler that calls this needs.)
     let saved = crate::host::last_errno();
     let start = now();
-    // SAFETY: plain host calls on the caller's descriptor.
+    // SAFETY: [ffi] plain host calls on the caller's descriptor.
     unsafe {
         while libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) != 0 {
             match crate::host::last_errno().raw() {
@@ -652,7 +651,7 @@ pub fn collect() {
     // does not wait for it, its program never sees it as a child (its
     // parent, gone at once, leaves it to the host), and it is in no group
     // of the program's.
-    // SAFETY: plain host calls; the process is single-threaded here (a
+    // SAFETY: [ffi] plain host calls; the process is single-threaded here (a
     // fresh start, before the guest runs), and each child only collects
     // and ends.
     unsafe {
@@ -695,11 +694,11 @@ pub(crate) fn detach_descriptors_keeping(keep: i32) {
         .filter(|&fd| fd != keep)
         .collect();
     for fd in fds {
-        // SAFETY: closing a descriptor this process inherited (the one the
-        // listing used is closed already, harmlessly closed again).
-        unsafe { libc::close(fd) };
+        // A descriptor this process inherited (the one the listing used is
+        // closed already, harmlessly closed again).
+        crate::host::sys::close(fd);
     }
-    // SAFETY: opening `/dev/null`, which takes the lowest number (0), and
+    // SAFETY: [ffi] opening `/dev/null`, which takes the lowest number (0), and
     // making 1 and 2 copies of it.
     unsafe {
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);

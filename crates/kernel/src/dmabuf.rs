@@ -43,14 +43,12 @@ pub fn create(len: u64) -> Result<i32, i32> {
 /// closed on exec: the lowest free number (`EMFILE` past the limit).
 pub fn export(held: i32) -> Result<i32, i32> {
     let _numbers = crate::fdtable::numbers_held();
-    // SAFETY: plain host call on fwe's descriptor.
-    let fd = unsafe { libc::fcntl(held, libc::F_DUPFD_CLOEXEC, 0) };
+    let fd = crate::host::sys::fcntl(held, libc::F_DUPFD_CLOEXEC, 0);
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     if !crate::fdtable::guest_visible(fd) || crate::fdtable::over_limit(&[fd]) {
-        // SAFETY: the duplicate just made, not yet the guest's.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         return Err(errno::EMFILE);
     }
     crate::fdmarks::duplicated(held, fd);

@@ -219,7 +219,7 @@ mod mach {
         let flags =
             VM_FLAGS_FIXED | if overwrite { VM_FLAGS_OVERWRITE } else { 0 } | (tag << 24) as i32;
         let mut addr = at;
-        // SAFETY: new anonymous memory in this task, at an address the
+        // SAFETY: [ffi] new anonymous memory in this task, at an address the
         // caller owns (with `overwrite`) or where nothing is.
         let kr = unsafe {
             mach_vm_map(
@@ -246,7 +246,7 @@ mod mach {
         const RW: i32 = 3;
         let flags = VM_FLAGS_FIXED | ((crate::hostmap::OWN_TAG as u32) << 24) as i32;
         let mut addr = at;
-        // SAFETY: new anonymous memory in this task, where nothing is.
+        // SAFETY: [ffi] new anonymous memory in this task, where nothing is.
         let kr = unsafe {
             mach_vm_map(
                 mach_task_self_,
@@ -390,8 +390,8 @@ pub fn hold() {
 #[cfg(target_os = "macos")]
 fn settle_allocator_hint() {
     const LARGE: usize = 4 << 30;
-    // SAFETY: a block of the host's allocator, never touched, freed by the
-    // same allocator; the volatile load reads a local the line before set.
+    // SAFETY: [ffi] a block of the host's allocator, never touched, freed by
+    // the same allocator; the volatile load reads a local the line before set.
     unsafe {
         // Its address read back by a volatile load: the compiler removes a
         // `malloc` and `free` of a block nothing else uses (LLVM knows
@@ -408,7 +408,7 @@ fn settle_allocator_hint() {
 /// the host makes the anchor's entry only as the page is first touched.
 #[cfg(target_os = "macos")]
 fn touch_anchor() {
-    // SAFETY: the anchor is mapped readable while the room is held, which
+    // SAFETY: [ptr] the anchor is mapped readable while the room is held, which
     // the callers checked.
     unsafe { std::ptr::read_volatile(ANCHOR as *const u8) };
 }
@@ -423,7 +423,7 @@ fn highest_end(start: u64, end: u64) -> u64 {
     while no - ok > page {
         let mid = (ok + (no - ok) / 2).next_multiple_of(page).min(no - page).max(ok + page);
         if mach::reserve(start, mid - start, TAG, mach::VM_PROT_NONE, false) {
-            // SAFETY: the trial reservation just made, nothing else.
+            // SAFETY: [ffi] the trial reservation just made, nothing else.
             #[expect(clippy::disallowed_methods, reason = "a trial reservation of the room's")]
             unsafe {
                 libc::munmap(start as *mut libc::c_void, (mid - start) as usize)
@@ -442,14 +442,14 @@ fn highest_end(start: u64, end: u64) -> u64 {
 pub fn release() {
     HELD.store(false, SeqCst);
     CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
-    // SAFETY: the anchor, which only the room's places used.
+    // SAFETY: [ffi] the anchor, which only the room's places used.
     #[expect(clippy::disallowed_methods, reason = "the room's anchor, let go")]
     unsafe {
         libc::munmap(ANCHOR as *mut libc::c_void, ANCHOR_LEN as usize)
     };
     let top = crate::mm::task_size();
     for (s, e) in room_in(floor(), top - floor()) {
-        // SAFETY: the room's own reservations, which nothing uses.
+        // SAFETY: [ffi] the room's own reservations, which nothing uses.
         #[expect(clippy::disallowed_methods, reason = "the room itself, let go")]
         unsafe {
             libc::munmap(s as *mut libc::c_void, (e - s) as usize)
@@ -460,7 +460,7 @@ pub fn release() {
 /// The parts of `[host, host + len)` that are the room.
 #[cfg(target_os = "macos")]
 fn room_in(host: u64, len: u64) -> Vec<(u64, u64)> {
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach::mach_task_self_ };
     crate::mm::region::tags_of(task, host, len)
         .into_iter()
@@ -473,7 +473,7 @@ fn room_in(host: u64, len: u64) -> Vec<(u64, u64)> {
 /// `(start, end, tag)`.
 #[cfg(target_os = "macos")]
 pub fn others_in(host: u64, len: u64) -> Vec<(u64, u64, u32)> {
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach::mach_task_self_ };
     crate::mm::region::tags_of(task, host, len)
         .into_iter()
@@ -484,7 +484,7 @@ pub fn others_in(host: u64, len: u64) -> Vec<(u64, u64, u32)> {
 /// Whether any of `[host, host + len)` is mapped by anything but the room.
 #[cfg(target_os = "macos")]
 pub fn taken(host: u64, len: u64) -> bool {
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach::mach_task_self_ };
     crate::mm::region::tags_of(task, host, len).iter().any(|&(.., tag)| tag != TAG)
 }
@@ -664,7 +664,7 @@ pub fn place(_hint: u64, _len: u64, _align: u64) -> Option<u64> {
 pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     let len = len.next_multiple_of(crate::mm::host_page_size());
     let end = host.saturating_add(len);
-    // SAFETY: the caller's to let go, outside the room (or with none).
+    // SAFETY: [ffi] the caller's to let go, outside the room (or with none).
     #[expect(clippy::disallowed_methods, reason = "memory outside the room")]
     let outside =
         |s: u64, e: u64| unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) };
@@ -687,7 +687,7 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
         if mach::reserve(s, e - s, TAG, mach::VM_PROT_ALL, true) {
             note_free(&mut *free, s, e);
         } else {
-            // SAFETY: errno is this thread's.
+            // SAFETY: [ffi] errno is this thread's.
             unsafe { *libc::__error() = libc::EINVAL };
             r = -1;
         }
@@ -702,7 +702,7 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
 /// As for the macOS [`unmap`].
 #[cfg(not(target_os = "macos"))]
 pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
-    // SAFETY: the caller's to let go.
+    // SAFETY: [ffi] the caller's to let go.
     #[expect(clippy::disallowed_methods, reason = "no room on this host")]
     unsafe {
         libc::munmap(host as *mut libc::c_void, len as usize)
@@ -720,7 +720,8 @@ mod tests {
     use super::*;
 
     fn anywhere(len: u64) -> u64 {
-        // SAFETY: a fresh inaccessible mapping wherever the host finds room.
+        // SAFETY: [ffi] a fresh inaccessible mapping wherever the host finds
+        // room.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -752,7 +753,7 @@ mod tests {
             let len = 1u64 << 30;
             let p = anywhere(len);
             assert!(TOP <= p && p + len <= HOST_END, "the host placed {p:#x} outside its window");
-            // SAFETY: the mapping just made, in the host's window.
+            // SAFETY: [ptr] the mapping just made, in the host's window.
             unsafe { unmap(p, len) };
             assert!(!all_room(p, len), "the host's window is not the room");
             let k = kept(crate::mm::mmap_min_addr());
@@ -764,7 +765,7 @@ mod tests {
             assert!(crate::mm::host_mapped(ANCHOR, ANCHOR_LEN), "the anchor mapped");
             let page = crate::mm::host_page_size();
             assert_eq!(take(HOST_END, page, page, |_, _| Vec::new()), Some(HOST_END));
-            // SAFETY: the place just taken, nothing else.
+            // SAFETY: [ptr] the place just taken, nothing else.
             assert_eq!(unsafe { unmap(HOST_END, page) }, 0);
             // Far above the window, the room: a place fwe takes there for
             // the guest is the room again once let go.
@@ -774,9 +775,9 @@ mod tests {
             assert!(taken(q, len) && !all_room(q, len));
             let r = place(HOST_END, len, 1 << 21);
             assert!(r.is_some() && r != Some(q), "placed twice");
-            // SAFETY: the second place, nothing else.
+            // SAFETY: [ptr] the second place, nothing else.
             assert_eq!(unsafe { unmap(r.unwrap_or(0), len) }, 0);
-            // SAFETY: the place just taken, nothing else.
+            // SAFETY: [ptr] the place just taken, nothing else.
             assert_eq!(unsafe { unmap(q, len) }, 0);
             assert!(all_room(q, len), "the room again");
             // Taken from the index alone: the host has the room there
@@ -797,7 +798,7 @@ mod tests {
             let v = take(t + len, 4 * page, page, |_, _| Vec::new());
             assert_eq!(v, Some(t + len), "the rest of the place passed by is free");
             for (at, n) in [(t, len), (u, len), (t + len, 4 * page)] {
-                // SAFETY: places just taken, nothing else.
+                // SAFETY: [ptr] places just taken, nothing else.
                 assert_eq!(unsafe { unmap(at, n) }, 0);
             }
             // The band macOS's allocator would take is the room: this
@@ -811,7 +812,7 @@ mod tests {
             assert!(claim(at, len));
             assert!(taken(at, len));
             assert!(!claim(at, len), "claimed twice");
-            // SAFETY: this task's own port.
+            // SAFETY: [ffi] this task's own port.
             let task = unsafe { mach::mach_task_self_ };
             let pieces = crate::mm::region::tags_of(task, at, len);
             assert!(
@@ -821,7 +822,7 @@ mod tests {
                     && pieces.iter().all(|&(.., tag)| tag == PLACE_TAG),
                 "a held place, known as one: {pieces:x?}"
             );
-            // SAFETY: the claimed place, mapped over and written.
+            // SAFETY: [ffi] the claimed place, mapped over and written.
             unsafe {
                 let m = libc::mmap(
                     at as *mut libc::c_void,

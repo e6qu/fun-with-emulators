@@ -27,7 +27,7 @@ mod host {
 pub fn wake_all(w: &AtomicU32) {
     let addr = w.as_ptr().cast::<libc::c_void>();
     #[cfg(target_os = "macos")]
-    // SAFETY: a word of shared memory the caller keeps mapped.
+    // SAFETY: [shared] a word of shared memory the caller keeps mapped.
     unsafe {
         host::__ulock_wake(
             host::UL_COMPARE_AND_WAIT_SHARED | host::ULF_WAKE_ALL | host::ULF_NO_ERRNO,
@@ -36,7 +36,7 @@ pub fn wake_all(w: &AtomicU32) {
         );
     }
     #[cfg(not(target_os = "macos"))]
-    // SAFETY: a word of shared memory the caller keeps mapped.
+    // SAFETY: [shared] a word of shared memory the caller keeps mapped.
     unsafe {
         libc::syscall(libc::SYS_futex, addr, libc::FUTEX_WAKE, i32::MAX);
     }
@@ -50,8 +50,8 @@ pub fn wait(w: &AtomicU32, seen: u32, slice: Duration) {
     }
     let addr = w.as_ptr().cast::<libc::c_void>();
     #[cfg(target_os = "macos")]
-    // SAFETY: a word of shared memory the caller keeps mapped; the host
-    // sleeps while it reads `seen`.
+    // SAFETY: [shared] a word of shared memory the caller keeps mapped; the
+    // host sleeps while it reads `seen`.
     unsafe {
         host::__ulock_wait2(
             host::UL_COMPARE_AND_WAIT_SHARED | host::ULF_NO_ERRNO,
@@ -67,7 +67,7 @@ pub fn wait(w: &AtomicU32, seen: u32, slice: Duration) {
             tv_sec: slice.as_secs() as libc::time_t,
             tv_nsec: slice.subsec_nanos() as libc::c_long,
         };
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         unsafe {
             libc::syscall(libc::SYS_futex, addr, libc::FUTEX_WAIT, seen, &ts);
         }

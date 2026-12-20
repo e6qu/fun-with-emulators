@@ -668,7 +668,7 @@ pub(super) fn create_from(
 ) -> Result<u64, i32> {
     let mut copies = Copies::default();
     let info = copies.structure(w[1], MODULE_INFO_SIZE)?;
-    // SAFETY: `info` is fwe's copy of a `VkShaderModuleCreateInfo`;
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkShaderModuleCreateInfo`;
     // `words` outlive the call.
     unsafe {
         info.add(24).cast::<u64>().write((words.len() * 4) as u64);
@@ -719,9 +719,10 @@ pub(super) fn inline_modules(
     let mut any = false;
     for i in 0..count {
         if graphics {
-            // SAFETY: `infos` holds `count` copies of graphics create infos.
+            // SAFETY: [ptr] `infos` holds `count` copies of graphics create
+            // infos.
             let info = unsafe { infos.add(i * GRAPHICS_INFO) };
-            // SAFETY: as above.
+            // SAFETY: [ptr] as above.
             let (n, list) = unsafe {
                 (
                     info.add(20).cast::<u32>().read().min(16) as usize,
@@ -734,17 +735,18 @@ pub(super) fn inline_modules(
             let stages = copies.structure(list, STAGE_INFO * n)?;
             let mut changed = false;
             for k in 0..n {
-                // SAFETY: `stages` holds `n` copies of stage create infos.
+                // SAFETY: [ptr] `stages` holds `n` copies of stage create
+                // infos.
                 changed |= inline_module(unsafe { stages.add(k * STAGE_INFO) }, copies)?;
             }
             if changed {
-                // SAFETY: as above.
+                // SAFETY: [ptr] as above.
                 unsafe { info.add(24).cast::<u64>().write(stages as u64) };
                 any = true;
             }
         } else {
-            // SAFETY: `infos` holds `count` copies of compute create infos,
-            // each with its stage at 24.
+            // SAFETY: [ptr] `infos` holds `count` copies of compute create
+            // infos, each with its stage at 24.
             any |= inline_module(unsafe { infos.add(i * COMPUTE_INFO + 24) }, copies)?;
         }
     }
@@ -754,7 +756,7 @@ pub(super) fn inline_modules(
 /// Stage create info `stage` (fwe's copy): its inline module rewritten, in
 /// a copy of its chain, where it needs it.
 fn inline_module(stage: *mut u8, copies: &mut Copies) -> Result<bool, i32> {
-    // SAFETY: `stage` is fwe's copy of a stage create info.
+    // SAFETY: [ptr] `stage` is fwe's copy of a stage create info.
     let (next, module) =
         unsafe { (stage.add(8).cast::<u64>().read(), stage.add(24).cast::<u64>().read()) };
     if module != 0 || next == 0 {
@@ -784,8 +786,8 @@ fn inline_module(stage: *mut u8, copies: &mut Copies) -> Result<bool, i32> {
     let Some(info) = provoking::find_copy(chain, MODULE_INFO) else { return Ok(false) };
     let fixed: Vec<u8> = fixed.iter().flat_map(|w| w.to_ne_bytes()).collect();
     let kept = copies.bytes(&fixed);
-    // SAFETY: `info` is fwe's copy of the module's create info, `stage` of
-    // the stage's; `kept` lives as long as `copies`.
+    // SAFETY: [ptr] `info` is fwe's copy of the module's create info, `stage`
+    // of the stage's; `kept` lives as long as `copies`.
     unsafe {
         info.add(24).cast::<u64>().write(fixed.len() as u64);
         info.add(32).cast::<u64>().write(kept as u64);

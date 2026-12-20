@@ -63,7 +63,7 @@ impl<T: Send + 'static> ForkLock for crate::firstlock::Mutex<T> {
 /// same data, the copy of the parent's left as it was.
 pub(crate) struct ForkRwLock<T>(UnsafeCell<RwLock<T>>);
 
-// SAFETY: the inner lock is only ever replaced by the child of a fork,
+// SAFETY: [ptr] the inner lock is only ever replaced by the child of a fork,
 // whose only thread holds it for writing (`hold`); otherwise it is shared
 // as a `RwLock`, which is `Sync` for these `T`.
 unsafe impl<T: Send + Sync> Sync for ForkRwLock<T> {}
@@ -78,7 +78,7 @@ impl<T> std::ops::Deref for ForkRwLock<T> {
     type Target = RwLock<T>;
 
     fn deref(&self) -> &RwLock<T> {
-        // SAFETY: replaced only as `release_in_child` says, with no other
+        // SAFETY: [ptr] replaced only as `release_in_child` says, with no other
         // reference to it alive.
         unsafe { &*self.0.get() }
     }
@@ -98,7 +98,7 @@ impl<T: Send + Sync + 'static> ForkLock for ForkRwLock<T> {
         let Ok(guard) = taken.downcast::<RwLockWriteGuard<'static, T>>() else {
             return;
         };
-        // SAFETY: the guard is the write lock of this lock, held by the
+        // SAFETY: [ptr] the guard is the write lock of this lock, held by the
         // child's only thread, so nothing else refers to the lock or its
         // data. The data is moved out and the guard forgotten (its unlock
         // would walk the parent's waiters), then the lock is overwritten

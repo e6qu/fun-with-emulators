@@ -733,8 +733,7 @@ fn others_end(others: Vec<i32>, status: i32) {
 #[inline(never)]
 fn traced_ends(status: i32) {
     let tracer = tracer();
-    // SAFETY: getppid cannot fail.
-    let parent = unsafe { libc::getppid() };
+    let parent = crate::host::sys::getppid();
     // A tracer that is not the parent learns of the end from the
     // mailbox (the parent from the host's `wait`).
     if (tracer != parent || self_id() != me()) && my_tracer_alive() {

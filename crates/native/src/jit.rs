@@ -253,7 +253,7 @@ pub(crate) fn reserve_table() {
     }
     for at in [TABLE, RETS, NEAR] {
         let mut table = at;
-        // SAFETY: fresh memory in this task, at the table's fixed place.
+        // SAFETY: [ffi] fresh memory in this task, at the table's fixed place.
         unsafe {
             assert_eq!(
                 mach::mach_vm_allocate(
@@ -309,11 +309,11 @@ fn restore_words() -> [u32; RESTORE_WORDS] {
 fn parked() -> (u64, u64) {
     let (s16, s17) = crate::parked_slots();
     let area: u64;
-    // SAFETY: reading this thread's TSD base, which the host keeps in
+    // SAFETY: [asm] reading this thread's TSD base, which the host keeps in
     // `tpidrro_el0` (its low bits the processor's number).
     unsafe { std::arch::asm!("mrs {}, tpidrro_el0", out(reg) area, options(nomem, nostack)) };
     let area = area & !7;
-    // SAFETY: this thread's own TSD slots.
+    // SAFETY: [ptr] this thread's own TSD slots.
     unsafe {
         (
             ((area + u64::from(s16)) as *const u64).read(),
@@ -328,10 +328,10 @@ fn parked() -> (u64, u64) {
 fn park((x16, x17): (u64, u64)) {
     let (s16, s17) = crate::parked_slots();
     let area: u64;
-    // SAFETY: as [`parked`].
+    // SAFETY: [asm] as [`parked`].
     unsafe { std::arch::asm!("mrs {}, tpidrro_el0", out(reg) area, options(nomem, nostack)) };
     let area = area & !7;
-    // SAFETY: this thread's own TSD slots.
+    // SAFETY: [ptr] this thread's own TSD slots.
     unsafe {
         ((area + u64::from(s16)) as *mut u64).write(x16);
         ((area + u64::from(s17)) as *mut u64).write(x17);
@@ -1154,7 +1154,7 @@ fn write_map_to(dir: &std::ffi::OsStr) {
     let s = state();
     let mut text = String::new();
     for b in &s.blocks {
-        // SAFETY: a word of the block's translation, in the cache.
+        // SAFETY: [ptr] a word of the block's translation, in the cache.
         let insn = |k: usize| unsafe { (b.addr(k) as *const u32).read() };
         // The words of each restore, a run of them.
         let restore = restore_words();
@@ -1466,8 +1466,8 @@ fn entry(g: u64) -> u64 {
 /// has).
 fn read_entry(e: u64) -> (u64, u64) {
     let (k, v): (u64, u64);
-    // SAFETY: an entry of the table, mapped for the process's life once the
-    // code cache exists, 16 bytes aligned.
+    // SAFETY: [asm] an entry of the table, mapped for the process's life once
+    // the code cache exists, 16 bytes aligned.
     unsafe {
         std::arch::asm!("ldp {k}, {v}, [{e}]", e = in(reg) e, k = out(reg) k,
             v = out(reg) v, options(nostack, readonly, preserves_flags));
@@ -1478,7 +1478,7 @@ fn read_entry(e: u64) -> (u64, u64) {
 /// Make entry `e` say `(key, value)` at once, after everything written
 /// before (the translation it leads to).
 fn write_entry(e: u64, key: u64, value: u64) {
-    // SAFETY: as [`read_entry`]; a lookup reads the pair with one `ldp`.
+    // SAFETY: [asm] as [`read_entry`]; a lookup reads the pair with one `ldp`.
     unsafe {
         std::arch::asm!("dmb ish", "stp {k}, {v}, [{e}]", e = in(reg) e, k = in(reg) key,
             v = in(reg) value, options(nostack, preserves_flags));
@@ -1557,7 +1557,7 @@ impl State {
         let c = self.cache.as_ref().expect("a code cache");
         let k =
             c.chunks.iter().find(|k| (k.rx..k.rx + chunk_size()).contains(&at)).expect("a chunk");
-        // SAFETY: a word of the cache, through its writable view.
+        // SAFETY: [ptr] a word of the cache, through its writable view.
         unsafe { ((at - k.rx + k.rw) as *mut u32).write_volatile(w) };
         self.patched.borrow_mut().push(at);
     }
@@ -1572,7 +1572,7 @@ impl State {
         if patched.is_empty() {
             return;
         }
-        // SAFETY: cache maintenance of words of the cache, mapped (in the
+        // SAFETY: [asm] cache maintenance of words of the cache, mapped (in the
         // executable view); it changes no memory.
         unsafe {
             for &at in patched.iter() {
@@ -1600,7 +1600,7 @@ impl State {
         let Some(b) = rewrite::branch(at, into) else { return false };
         self.patch(at, b);
         if let Some(c) = conditional(&self.blocks[from], at) {
-            // SAFETY: words of fwe's code cache, readable.
+            // SAFETY: [ptr] words of fwe's code cache, readable.
             let (w, entry) =
                 unsafe { ((c as *const u32).read(), ((into - 4) as *const u32).read()) };
             if is_call(w) {
@@ -1624,7 +1624,7 @@ impl State {
         };
         self.patch(at, if saved { OUT } else { SAVE });
         if let Some(c) = conditional(from, at) {
-            // SAFETY: a word of fwe's code cache, readable.
+            // SAFETY: [ptr] a word of fwe's code cache, readable.
             let w = unsafe { (c as *const u32).read() };
             if is_call(w) {
                 // To its words out of line again, which set `x30` as a
@@ -1779,7 +1779,7 @@ pub fn code_changed(addr: u64, len: u64) {
 /// debugger's breakpoint, through `ptrace` or `/proc/pid/mem`): as Linux
 /// syncs the instruction cache there, the blocks made from it go.
 fn code_written(addr: u64, len: u64) {
-    // SAFETY: memory fwe just wrote, mapped.
+    // SAFETY: [ffi] memory fwe just wrote, mapped.
     unsafe { crate::prepare::flush_icache(addr, len) };
     if fwe_kernel::mmgroup::group() != 0 {
         crate::mmgroup::flush(addr, len);
@@ -1946,7 +1946,7 @@ pub fn forked(s: &mut State) {
     for k in &c.chunks {
         let mut rx = k.rx;
         let (mut cur, mut max) = (0, 0);
-        // SAFETY: fwe's own code cache in this process: a chunk's
+        // SAFETY: [ffi] fwe's own code cache in this process: a chunk's
         // executable view replaced by a second mapping of its writable one,
         // at the same place.
         unsafe {
@@ -2210,7 +2210,7 @@ fn link_call_site(s: &mut State, site: u64, call: CallSite) -> bool {
         CallSite::Direct(to) => 0x9400_0000 | ((to.wrapping_sub(site) as u32 >> 2) & 0x3ff_ffff),
     };
     crate::prepare::note_call_site(site, own);
-    // SAFETY: a page of the program's code, no other thread running; it
+    // SAFETY: [guest] a page of the program's code, no other thread running; it
     // gets its protections back.
     unsafe {
         if libc::mprotect(page as *mut libc::c_void, page_size() as usize, writable) != 0 {
@@ -2444,7 +2444,8 @@ fn exit_now(regs: &mut Regs) -> bool {
 /// translation returns past `site` (as [`crate::gate::site_of`] gives it):
 /// kept in the two words before it, read without the translator's lock.
 pub fn syscall_site(site: u64) -> u64 {
-    // SAFETY: the words of a translation's system-call stub, in the cache.
+    // SAFETY: [ptr] the words of a translation's system-call stub, in the
+    // cache.
     unsafe { ((site - 4) as *const u64).read_unaligned() }
 }
 
@@ -2594,10 +2595,10 @@ fn x18_branch_site(pc: u64) -> Option<(u64, u64)> {
 /// The program's `x18` as its slot holds it, on this thread.
 fn program_x18() -> u64 {
     let area: u64;
-    // SAFETY: reading this thread's TSD base, which the host keeps in
+    // SAFETY: [asm] reading this thread's TSD base, which the host keeps in
     // `tpidrro_el0` (its low bits the processor's number).
     unsafe { std::arch::asm!("mrs {}, tpidrro_el0", out(reg) area, options(nomem, nostack)) };
-    // SAFETY: this thread's own TSD slot.
+    // SAFETY: [ptr] this thread's own TSD slot.
     unsafe { (((area & !7) + u64::from(crate::x18_slot())) as *const u64).read() }
 }
 
@@ -2659,10 +2660,11 @@ fn index_parts(by_t: &mut BTreeMap<u64, usize>, b: &Block, i: usize) {
 /// ([`rewrite::undo`]).
 fn undo(regs: &mut Regs, start: u64) {
     let n = ((regs.pc - start) / 4) as usize;
-    // SAFETY: words of fwe's code cache from the expansion's start, readable.
+    // SAFETY: [ptr] words of fwe's code cache from the expansion's start,
+    // readable.
     let words = unsafe { std::slice::from_raw_parts(start as *const u32, n) };
     let scratch = crate::scratch_slots();
-    // SAFETY: this thread's own TSD slots.
+    // SAFETY: [ptr] this thread's own TSD slots.
     rewrite::undo(words, &scratch, |off| unsafe { crate::tsd_slot(off).read() }, &mut regs.x);
 }
 
@@ -2674,11 +2676,11 @@ fn finish(regs: &mut Regs, ours: impl Fn(u64) -> bool) {
     let tsd = crate::tsd_slot(0) as u64;
     let x18 = crate::x18_slot();
     while ours(regs.pc) {
-        // SAFETY: a word of fwe's code cache, readable.
+        // SAFETY: [ptr] a word of fwe's code cache, readable.
         let w = unsafe { (regs.pc as *const u32).read() };
-        // SAFETY: the thread's own TSD slots, which the words address.
+        // SAFETY: [ptr] the thread's own TSD slots, which the words address.
         let read = |a: u64| unsafe { (a as *const u64).read() };
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         let write = |a: u64, v: u64| unsafe { (a as *mut u64).write(v) };
         if rewrite::step(w, regs.pc, tsd, x18, &mut regs.x, read, write) != rewrite::Step::Next {
             return;
@@ -3094,7 +3096,7 @@ fn link_site(s: &mut State, from: usize, at: u64, j: usize) {
 /// Whether way out `at` still leads into fwe (its first word as made: not
 /// linked, or unlinked again).
 fn unlinked(at: u64) -> bool {
-    // SAFETY: a word of fwe's code cache, readable.
+    // SAFETY: [ptr] a word of fwe's code cache, readable.
     matches!(unsafe { (at as *const u32).read() }, SAVE | OUT)
 }
 
@@ -3239,7 +3241,7 @@ mod mach {
 fn new_chunk() -> Chunk {
     let (mut rw, mut rx) = (0u64, 0u64);
     let (mut cur, mut max) = (0, 0);
-    // SAFETY: fresh memory in this task, mapped twice.
+    // SAFETY: [ffi] fresh memory in this task, mapped twice.
     unsafe {
         let task = mach::mach_task_self_;
         assert_eq!(mach::mach_vm_allocate(task, &mut rw, chunk_size(), mach::VM_FLAGS_ANYWHERE), 0);
@@ -3283,11 +3285,11 @@ fn exit_stub(rw: u64, rx: u64) {
     let gate = crate::gate::exit_address();
     let words = [0x5800_0000 | (2 << 5) | 17, GO, gate as u32, (gate >> 32) as u32];
     for (k, w) in words.into_iter().chain(tail().0.iter().copied()).enumerate() {
-        // SAFETY: the start of the chunk's writable view, fresh, within
+        // SAFETY: [ptr] the start of the chunk's writable view, fresh, within
         // its prefix.
         unsafe { ((rw + 4 * k as u64) as *mut u32).write(w) };
     }
-    // SAFETY: the chunk's executable view, mapped.
+    // SAFETY: [ffi] the chunk's executable view, mapped.
     unsafe { crate::prepare::flush_icache(rx, PREFIX) };
 }
 
@@ -3497,7 +3499,7 @@ fn scan(from: u64, len: u64, buf: &mut [u64], mark: &mut impl FnMut(u64)) {
     while at < end {
         let n = ((at / piece + 1) * piece).min(end) - at;
         let mut out = 0u64;
-        // SAFETY: copying `n` bytes (at most `piece`) into `buf`.
+        // SAFETY: [ffi] copying `n` bytes (at most `piece`) into `buf`.
         let r = unsafe {
             mach::mach_vm_read_overwrite(
                 mach::mach_task_self_,
@@ -3525,7 +3527,7 @@ fn write(c: &mut Cache, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     let (at, at_cold, end) = k.fit(h, cl).expect("a block placed where cache_next made room");
     for (off, words) in [(at, hot), (at_cold, cold)] {
         for (i, &w) in words.iter().enumerate() {
-            // SAFETY: inside the chunk's writable view.
+            // SAFETY: [ptr] inside the chunk's writable view.
             unsafe { ((k.rw + off + 4 * i as u64) as *mut u32).write(w) };
         }
     }
@@ -3575,7 +3577,7 @@ fn read(g: u64) -> u32 {
     if g >= base && g < base + 4 * n as u64 {
         let k = ((g - base) / 4) as usize;
         FURTHEST.with(|f| f.set(f.get().max(k + 1)));
-        // SAFETY: inside the words `with_snapshot` keeps alive while it
+        // SAFETY: [ptr] inside the words `with_snapshot` keeps alive while it
         // runs.
         return unsafe { words.add(k).read() };
     }
@@ -5169,7 +5171,7 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         for g in [0x0200_1976_c000u64, 0x0200_1976_c0c8, 0x5555_5555_8a14, 0x7fff_ffff_fffc] {
             let e: u64;
-            // SAFETY: arithmetic on registers alone (the words of
+            // SAFETY: [asm] arithmetic on registers alone (the words of
             // `near_look(9)`).
             unsafe {
                 std::arch::asm!(
@@ -5181,7 +5183,7 @@ mod tests {
             }
             assert_eq!(e, near_entry(g), "{g:#x}");
             let e: u64;
-            // SAFETY: as above (`near_look_x16()`).
+            // SAFETY: [asm] as above (`near_look_x16()`).
             unsafe {
                 std::arch::asm!(
                     ".inst {a}", ".inst {b}", ".inst {c}", ".inst {d}",

@@ -129,7 +129,7 @@ fn create(
     let mut copies = Copies::default();
     // `VkSemaphoreCreateInfo`: its type, its chain, its flags.
     let copy = copies.structure(info, 24)?;
-    // SAFETY: `copy` is fwe's copy of the 24-byte structure.
+    // SAFETY: [ptr] `copy` is fwe's copy of the 24-byte structure.
     unsafe {
         let chain = *copy.add(8).cast::<u64>();
         let kept = copies.chain(chain, |t| t != EXPORT_SEMAPHORE_CREATE_INFO)?;

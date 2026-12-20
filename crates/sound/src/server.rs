@@ -2436,7 +2436,7 @@ fn record_attr(
 
 /// The Mac user's name.
 fn user_name() -> String {
-    // SAFETY: getpwuid's record, read at once, on the server's only
+    // SAFETY: [ffi] getpwuid's record, read at once, on the server's only
     // thread that asks.
     unsafe {
         let pw = libc::getpwuid(libc::getuid());
@@ -2450,7 +2450,7 @@ fn user_name() -> String {
 /// The Mac's host name.
 fn host_name() -> String {
     let mut buf = [0u8; 256];
-    // SAFETY: a buffer of its length; the host NUL-terminates what fits.
+    // SAFETY: [ffi] a buffer of its length; the host NUL-terminates what fits.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
         return "localhost".into();
     }
@@ -2462,19 +2462,19 @@ fn host_name() -> String {
 fn recv(fd: i32, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut control = [0u64; 64];
     let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
-    // SAFETY: zeroed bytes are a valid `msghdr`.
+    // SAFETY: [ptr] zeroed bytes are a valid `msghdr`.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
     msg.msg_controllen = std::mem::size_of_val(&control) as _;
-    // SAFETY: a message header of a buffer and a control buffer of the
+    // SAFETY: [ffi] a message header of a buffer and a control buffer of the
     // lengths given.
     let n = unsafe { libc::recvmsg(fd, &mut msg, 0) };
     if n < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: the control messages the host wrote into the buffer, walked
+    // SAFETY: [ffi] the control messages the host wrote into the buffer, walked
     // with the host's own macros.
     unsafe {
         let mut cm = libc::CMSG_FIRSTHDR(&msg);
@@ -2541,7 +2541,7 @@ pub fn run(
             None if idle => IDLE_CHECK.as_millis() as i32,
             None => -1,
         };
-        // SAFETY: as many pollfds as the count says.
+        // SAFETY: [ffi] as many pollfds as the count says.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if n < 0 {
             let e = std::io::Error::last_os_error();

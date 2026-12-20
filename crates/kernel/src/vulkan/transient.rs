@@ -276,7 +276,7 @@ mod tests {
     /// Device-local, host-visible and coherent, device-local and lazily
     /// allocated.
     extern "C" fn memory_properties(_: *mut c_void, props: *mut u32) {
-        // SAFETY: `props` is a `VkPhysicalDeviceMemoryProperties`.
+        // SAFETY: [ptr] `props` is a `VkPhysicalDeviceMemoryProperties`.
         unsafe {
             props.write(3);
             for (i, flags) in [0x1, 0x7, 0x11].into_iter().enumerate() {
@@ -292,7 +292,7 @@ mod tests {
         _: *const c_void,
         out: *mut u64,
     ) -> i32 {
-        // SAFETY: `info` is a `VkImageCreateInfo`, `out` an image handle.
+        // SAFETY: [ptr] `info` is a `VkImageCreateInfo`, `out` an image handle.
         unsafe {
             let input = info.add(USAGE as usize / 4).read() & 0x80 != 0;
             out.write(if input { INPUT } else { PLAIN });
@@ -303,7 +303,7 @@ mod tests {
     extern "C" fn requirements(_: *mut c_void, image: u64, req: *mut Requirements) {
         // MoltenVK's: no memoryless type for an input attachment.
         let types = if image == INPUT { 0b011 } else { 0b111 };
-        // SAFETY: `req` is a `VkMemoryRequirements`.
+        // SAFETY: [ptr] `req` is a `VkMemoryRequirements`.
         unsafe { req.write(Requirements { size: 8192, alignment: 256, type_bits: types }) };
     }
 
@@ -313,10 +313,10 @@ mod tests {
         _: *const c_void,
         out: *mut u64,
     ) -> i32 {
-        // SAFETY: `info` is a `VkMemoryAllocateInfo`, `out` a handle.
+        // SAFETY: [ptr] `info` is a `VkMemoryAllocateInfo`, `out` a handle.
         let (t, size) = unsafe { ((*info).type_index, (*info).size) };
         ALLOCATED.lock().unwrap().push((t, size));
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         unsafe {
             out.write(
                 0x7200_0000_0000 + u64::from(t) * 0x100 + ALLOCATED.lock().unwrap().len() as u64,
@@ -332,7 +332,7 @@ mod tests {
 
     extern "C" fn bind2(_: *mut c_void, count: u32, infos: *const u8) -> i32 {
         for k in 0..count as usize {
-            // SAFETY: `infos` holds `count` `VkBindImageMemoryInfo`s.
+            // SAFETY: [ptr] `infos` holds `count` `VkBindImageMemoryInfo`s.
             let f =
                 |at: usize| unsafe { infos.add(k * BIND_INFO + at).cast::<u64>().read_unaligned() };
             BOUND.lock().unwrap().push((f(16), f(24), f(32)));
@@ -366,7 +366,8 @@ mod tests {
         let driver = driver();
         call(driver, index, &words, |w| {
             let f = objects::function(driver, index, w[0]).ok_or(errno::EINVAL)?;
-            // SAFETY: the mock's function for the command, with its words.
+            // SAFETY: [ffi] the mock's function for the command, with its
+            // words.
             Ok(unsafe { generated::call(index, f, w) })
         })
         .unwrap()

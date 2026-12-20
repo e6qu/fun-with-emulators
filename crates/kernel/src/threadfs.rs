@@ -149,7 +149,7 @@ pub fn take(fs: Fs, shares: bool) {
 
 /// This thread's own namespaces, if it has its own view.
 fn current_ns() -> Option<crate::ns::Namespaces> {
-    // SAFETY: this thread's own view, live while it is in `OWNERS`.
+    // SAFETY: [ptr] this thread's own view, live while it is in `OWNERS`.
     current().map(|p| unsafe { (*p).ns.clone() })
 }
 
@@ -170,7 +170,7 @@ pub fn release() {
 /// again, goes; otherwise its sockets and IPC act in its namespaces.
 pub fn namespaces_changed(process: &Fs) {
     let Some(p) = current() else { return };
-    // SAFETY: this thread's own view, live while it is in `OWNERS`.
+    // SAFETY: [ptr] this thread's own view, live while it is in `OWNERS`.
     let own = unsafe { &*p };
     if shares() && own.ns_dirs() == process.ns_dirs() {
         release();
@@ -230,7 +230,7 @@ pub fn any() -> bool {
 /// thread's own view, if it has one, as the new thread's.
 pub fn started(tid: i32) {
     let Some(p) = current() else { return };
-    // SAFETY: this thread's own view, live while it is in `OWNERS`.
+    // SAFETY: [ptr] this thread's own view, live while it is in `OWNERS`.
     let Ok(copy) = (unsafe { (*p).copy() }) else { return };
     let shares = shares();
     owners(|o| o.insert(tid, Own { fs: Box::new(copy), shares }));

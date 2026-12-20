@@ -85,7 +85,7 @@ pub struct InShared {
     channels: usize,
 }
 
-// SAFETY: `buf` is touched only by the input callback, which CoreAudio
+// SAFETY: [ptr] `buf` is touched only by the input callback, which CoreAudio
 // calls on one thread at a time; the rest is atomic or the ring's.
 unsafe impl Sync for InShared {}
 
@@ -249,7 +249,7 @@ mod mac {
         };
         let mut device = 0u32;
         let mut size = 4u32;
-        // SAFETY: a property of the system object, read into a u32 of the
+        // SAFETY: [ffi] a property of the system object, read into a u32 of the
         // size given.
         let status = unsafe {
             AudioObjectGetPropertyData(
@@ -290,14 +290,14 @@ mod mac {
                 component_flags: 0,
                 component_flags_mask: 0,
             };
-            // SAFETY: a description of the plain struct's layout; a null
+            // SAFETY: [ffi] a description of the plain struct's layout; a null
             // component starts the search.
             let component = unsafe { AudioComponentFindNext(std::ptr::null_mut(), &desc) };
             if component.is_null() {
                 return Err("no output audio unit".into());
             }
             let mut unit = std::ptr::null_mut();
-            // SAFETY: the component found, and a place for the instance.
+            // SAFETY: [ffi] the component found, and a place for the instance.
             check("AudioComponentInstanceNew", unsafe {
                 AudioComponentInstanceNew(component, &mut unit)
             })?;
@@ -305,8 +305,8 @@ mod mac {
         }
 
         fn set<T>(&self, id: u32, scope: u32, element: u32, value: &T) -> Result<(), String> {
-            // SAFETY: the unit made, and a value of the property's type and
-            // size.
+            // SAFETY: [ffi] the unit made, and a value of the property's type
+            // and size.
             check(&format!("property {id}"), unsafe {
                 AudioUnitSetProperty(
                     self.unit,
@@ -321,8 +321,8 @@ mod mac {
 
         fn get<T>(&self, id: u32, scope: u32, element: u32, value: &mut T) -> Result<(), String> {
             let mut size = std::mem::size_of::<T>() as u32;
-            // SAFETY: the unit made, and room for a value of the property's
-            // type, whose size is given.
+            // SAFETY: [ffi] the unit made, and room for a value of the
+            // property's type, whose size is given.
             check(&format!("property {id}"), unsafe {
                 AudioUnitGetProperty(
                     self.unit,
@@ -336,12 +336,12 @@ mod mac {
         }
 
         fn start(&mut self) -> Result<(), String> {
-            // SAFETY: the unit made, with its formats and callback set.
+            // SAFETY: [ffi] the unit made, with its formats and callback set.
             check("AudioUnitInitialize", unsafe { AudioUnitInitialize(self.unit) })?;
-            // SAFETY: as above, initialized.
+            // SAFETY: [ffi] as above, initialized.
             let started = unsafe { AudioOutputUnitStart(self.unit) };
             if let Err(e) = check("AudioOutputUnitStart", started) {
-                // SAFETY: initialized just now.
+                // SAFETY: [ffi] initialized just now.
                 unsafe { AudioUnitUninitialize(self.unit) };
                 return Err(e);
             }
@@ -352,8 +352,8 @@ mod mac {
 
     impl Drop for Unit {
         fn drop(&mut self) {
-            // SAFETY: the unit made; stopping returns once its callback no
-            // longer runs, before what it shares goes.
+            // SAFETY: [ffi] the unit made; stopping returns once its callback
+            // no longer runs, before what it shares goes.
             unsafe {
                 if self.started {
                     AudioOutputUnitStop(self.unit);
@@ -394,8 +394,8 @@ mod mac {
         frames: u32,
         data: *mut AudioBufferList,
     ) -> OSStatus {
-        // SAFETY: the output's shared state, which outlives its unit, and
-        // the buffer list CoreAudio gives: one interleaved buffer of the
+        // SAFETY: [shared] the output's shared state, which outlives its unit,
+        // and the buffer list CoreAudio gives: one interleaved buffer of the
         // format set, `frames` frames.
         unsafe {
             let shared = &*(ref_con as *const OutShared);
@@ -447,8 +447,8 @@ mod mac {
         frames: u32,
         _data: *mut AudioBufferList,
     ) -> OSStatus {
-        // SAFETY: the input's shared state, which outlives its unit; its
-        // buffer, this callback's alone, holds the most frames a call
+        // SAFETY: [shared] the input's shared state, which outlives its unit;
+        // its buffer, this callback's alone, holds the most frames a call
         // brings.
         unsafe {
             let shared = &*(ref_con as *const InShared);

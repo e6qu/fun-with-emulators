@@ -41,8 +41,8 @@ fn run_anew(program: Option<std::path::PathBuf>) -> std::io::Error {
         .collect();
     let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
     argv.push(std::ptr::null());
-    // SAFETY: a NUL-terminated array of NUL-terminated strings that outlive
-    // the call.
+    // SAFETY: [ffi] a NUL-terminated array of NUL-terminated strings that
+    // outlive the call.
     unsafe { libc::execv(argv[0], argv.as_ptr()) };
     std::io::Error::last_os_error()
 }
@@ -53,7 +53,8 @@ fn main() {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str().and_then(|a| a.strip_prefix("--lock-fd=")) {
             Some(n) => match n.parse::<i32>() {
-                // SAFETY: the descriptor fwe handed over, held from here on.
+                // SAFETY: [ffi] the descriptor fwe handed over, held from here
+                // on.
                 Ok(fd) if fd > 2 => lock = Some(unsafe { OwnedFd::from_raw_fd(fd) }),
                 _ => {
                     eprintln!("{USAGE}");
@@ -85,12 +86,11 @@ fn main() {
     let (to_ui, ui_rx) = std::sync::mpsc::channel();
     let (from_ui, from_rx) = std::sync::mpsc::channel();
     let mut ends = [0; 2];
-    // SAFETY: pipe writes the two descriptors it makes.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::pipe(&mut ends) != 0 {
         eprintln!("fwe-display: pipe: {}", std::io::Error::last_os_error());
         std::process::exit(1);
     }
-    // SAFETY: the pipe's ends, just made, owned from here on.
+    // SAFETY: [ffi] the pipe's ends, just made, owned from here on.
     let (read_end, write_end) =
         unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     let link = wayland::UiLink {

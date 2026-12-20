@@ -294,7 +294,7 @@ fn request_once<R>(
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let name = crate::signote::mem_name(crate::host::pid().get(), reply.token);
-    // SAFETY: a NUL-terminated name; plain host calls.
+    // SAFETY: [ffi] a NUL-terminated name; plain host calls.
     let fd = unsafe {
         libc::shm_open(
             name.as_ptr().cast(),
@@ -309,16 +309,15 @@ fn request_once<R>(
     let fd = match crate::fdtable::reserve(fd) {
         Ok(fd) => fd,
         Err(e) => {
-            // SAFETY: a NUL-terminated name.
+            // SAFETY: [ffi] a NUL-terminated name.
             unsafe { libc::shm_unlink(name.as_ptr().cast()) };
             return Err(e);
         }
     };
-    // SAFETY: a descriptor just made, owned here.
+    // SAFETY: [ffi] a descriptor just made, owned here.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let result = (|| {
-        // SAFETY: a plain host call on the object just made.
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) } != 0 {
+        if crate::host::sys::ftruncate(fd.as_raw_fd(), size as libc::off_t) != 0 {
             return Err(errno::ENOMEM);
         }
         let mut map = crate::hostmap::HostMap::file(
@@ -329,7 +328,7 @@ fn request_once<R>(
             true,
         )
         .map_err(|_| errno::ENOMEM)?;
-        // SAFETY: the mapping just made, readable and writable, this
+        // SAFETY: [shared] the mapping just made, readable and writable, this
         // thread's alone; the other process writes it only as it answers.
         let m = unsafe { map.bytes_mut() };
         fill(m);
@@ -343,7 +342,7 @@ fn request_once<R>(
             // Its answer, while it lives and can give one.
             loop {
                 let mut fds = [libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 }];
-                // SAFETY: one valid pollfd.
+                // SAFETY: [ffi] one valid pollfd.
                 let r = unsafe { libc::poll(fds.as_mut_ptr(), 1, SLICE_MS) };
                 if r > 0 {
                     break;
@@ -368,7 +367,7 @@ fn request_once<R>(
         }
         Err(errno::EAGAIN)
     })();
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     unsafe { libc::shm_unlink(name.as_ptr().cast()) };
     result
 }

@@ -687,7 +687,7 @@ pub fn lookup(path: &[u8], info: &ProcInfo) -> Option<Entry> {
 /// 128 random bits.
 fn random_128() -> u128 {
     let mut b = [0u8; 16];
-    // SAFETY: `b` is a valid buffer of its length (at most 256 bytes).
+    // SAFETY: [ffi] `b` is a valid buffer of its length (at most 256 bytes).
     unsafe { libc::getentropy(b.as_mut_ptr().cast(), b.len()) };
     u128::from_ne_bytes(b)
 }
@@ -878,8 +878,7 @@ fn stat(ncpu: u32) -> Vec<u8> {
 
 /// The online CPUs.
 pub fn ncpu_hint() -> u32 {
-    // SAFETY: plain host call.
-    (unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }).max(1) as u32
+    crate::host::sys::sysconf(libc::_SC_NPROCESSORS_ONLN).max(1) as u32
 }
 
 #[cfg(test)]

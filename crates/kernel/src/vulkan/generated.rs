@@ -3601,7 +3601,7 @@ pub fn index(name: &str) -> Option<usize> {
 /// `f` is the driver's function for command `index`, and `a` holds that
 /// command's arguments as the guest's stub packed them.
 pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 {
-    // SAFETY: the caller's: `f` has the type of command `index`.
+    // SAFETY: [ffi] the caller's: `f` has the type of command `index`.
     unsafe {
         match index {
             0 => {

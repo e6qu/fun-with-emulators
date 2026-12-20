@@ -14,11 +14,10 @@ use fwe_abi::{err, errno};
 /// A new such descriptor, close-on-exec if `cloexec`.
 pub fn new(cloexec: bool) -> Result<i32, i32> {
     let mut fds = [0i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+    if crate::host::sys::pipe(&mut fds) != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    // SAFETY: closing the write end just made, and setting the read end's
+    // SAFETY: [ffi] closing the write end just made, and setting the read end's
     // flag.
     unsafe {
         libc::close(fds[1]);

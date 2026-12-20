@@ -54,7 +54,7 @@ fn default_of(res: u64) -> (u64, u64) {
     if let Some(h) = host {
         // The host's, as the first process found it.
         let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        // SAFETY: a valid out-parameter.
+        // SAFETY: [ffi] a valid out-parameter.
         unsafe { libc::getrlimit(h, &mut l) };
         return (crate::host::rlim_to_linux(l.rlim_cur), crate::host::rlim_to_linux(l.rlim_max));
     }
@@ -138,7 +138,7 @@ pub fn host_core_off() {
     let (soft, hard) = get(r::RLIMIT_CPU);
     cpu_to_host(soft, hard);
     let off = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: a valid limit; lowering one needs no privilege.
+    // SAFETY: [ffi] a valid limit; lowering one needs no privilege.
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &off) };
 }
 
@@ -230,7 +230,7 @@ fn cpu_to_host(soft: u64, hard: u64) {
     CPU[0].store(soft, SeqCst);
     CPU[1].store(hard, SeqCst);
     let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: valid limit structures.
+    // SAFETY: [ffi] valid limit structures.
     unsafe {
         libc::getrlimit(libc::RLIMIT_CPU, &mut l);
         l.rlim_cur = crate::host::rlim_to_host(soft).min(l.rlim_max);
@@ -245,9 +245,8 @@ fn cpu_to_host(soft: u64, hard: u64) {
 pub fn cpu_signal() -> bool {
     use std::sync::atomic::Ordering::SeqCst;
     let hard = CPU[1].load(SeqCst);
-    // SAFETY: an all-zero rusage is a valid out-parameter.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: plain host call.
+    let mut u: libc::rusage = crate::host::sys::zeroed();
+    // SAFETY: [ffi] plain host call.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
     let used = (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as u64;
     if hard != r::RLIM_INFINITY && used >= hard {
@@ -257,7 +256,7 @@ pub fn cpu_signal() -> bool {
         return false;
     }
     let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: valid limit structures.
+    // SAFETY: [ffi] valid limit structures.
     unsafe {
         libc::getrlimit(libc::RLIMIT_CPU, &mut l);
         l.rlim_cur = crate::host::rlim_to_host(used + 1).min(l.rlim_max);

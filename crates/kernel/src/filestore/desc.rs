@@ -157,14 +157,13 @@ pub fn new_id(flags: u64) -> u64 {
 /// `flags` (its access mode, `O_APPEND`, `O_NONBLOCK`, `O_CLOEXEC`): its
 /// descriptor, the lowest free (`EMFILE` past the limit).
 pub fn open(file: File, flags: u64, id: u64) -> Result<i32, i32> {
-    // SAFETY: a NUL-terminated path; the descriptor is this call's.
+    // SAFETY: [ffi] a NUL-terminated path; the descriptor is this call's.
     let fd = unsafe { libc::open(c"/dev/null".as_ptr(), host_flags(flags)) };
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     if crate::fdtable::over_limit(&[fd]) {
-        // SAFETY: the descriptor opened above.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         return Err(errno::EMFILE);
     }
     adopt(fd, file, id, flags & fwe_abi::fcntl::O_PATH != 0);
@@ -177,7 +176,7 @@ pub fn open(file: File, flags: u64, id: u64) -> Result<i32, i32> {
 /// (a dma-buf's, while the GPU's memory of it lives).
 pub fn open_aside(file: File, flags: u64, id: u64) -> Result<i32, i32> {
     let flags = flags | fwe_abi::fcntl::O_CLOEXEC;
-    // SAFETY: a NUL-terminated path; the descriptor is this call's.
+    // SAFETY: [ffi] a NUL-terminated path; the descriptor is this call's.
     let fd = unsafe { libc::open(c"/dev/null".as_ptr(), host_flags(flags)) };
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
@@ -574,8 +573,7 @@ mod tests {
                 lost += 1;
             }
             fdmarks::closed(fd);
-            // SAFETY: the descriptor opened above.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
         stop.store(true, Ordering::Relaxed);
         counter.join().unwrap();
@@ -609,8 +607,7 @@ mod tests {
                 gone += 1;
             }
             fdmarks::closed(fd);
-            // SAFETY: the memfd made above.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             sync(&[]);
         }
         stop.store(true, Ordering::Relaxed);

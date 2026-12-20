@@ -321,7 +321,7 @@ pub fn noatime_at(dir: i32, name: &CStr, st: &libc::stat) -> bool {
 #[cfg(target_os = "macos")]
 pub fn set_flag_fd(fd: i32, flag: Flag, on: bool) -> Result<(), i32> {
     let attr = flag.attr();
-    // SAFETY: plain host calls on an open descriptor with a valid buffer.
+    // SAFETY: [ffi] plain host calls on an open descriptor with a valid buffer.
     unsafe {
         if on {
             if libc::fsetxattr(fd, attr.as_ptr(), [1u8].as_ptr().cast(), 1, 0, 0) != 0 {
@@ -340,7 +340,8 @@ pub fn set_flag_fd(fd: i32, flag: Flag, on: bool) -> Result<(), i32> {
 #[cfg(target_os = "macos")]
 pub fn set_flag_path(path: &CStr, flag: Flag, on: bool) -> Result<(), i32> {
     let (attr, nofollow) = (flag.attr(), libc::XATTR_NOFOLLOW);
-    // SAFETY: plain host calls on a NUL-terminated path with a valid buffer.
+    // SAFETY: [ffi] plain host calls on a NUL-terminated path with a valid
+    // buffer.
     unsafe {
         if on {
             let one = [1u8].as_ptr().cast();
@@ -383,14 +384,14 @@ pub fn flags_set_path(path: &CStr) -> bool {
 
 #[cfg(target_os = "macos")]
 fn flag_attr_fd(fd: i32, flag: Flag) -> Option<()> {
-    // SAFETY: a size query of an attribute, with no buffer.
+    // SAFETY: [ffi] a size query of an attribute, with no buffer.
     let n = unsafe { libc::fgetxattr(fd, flag.attr().as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
     (n >= 0).then_some(())
 }
 
 #[cfg(target_os = "macos")]
 fn flag_attr_path(path: &CStr, flag: Flag) -> Option<()> {
-    // SAFETY: a size query of an attribute, with no buffer; not followed.
+    // SAFETY: [ffi] a size query of an attribute, with no buffer; not followed.
     let n = unsafe {
         libc::getxattr(
             path.as_ptr(),
@@ -475,7 +476,7 @@ pub fn keep_fd(fd: i32, perm: u32) -> Result<(), i32> {
     }
     let dir = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
     let host = host_perm(perm, dir);
-    // SAFETY: plain host call on an open descriptor.
+    // SAFETY: [ffi] plain host call on an open descriptor.
     if unsafe { libc::fchmod(fd, host as libc::mode_t) } != 0 {
         return Err(last());
     }
@@ -505,7 +506,7 @@ pub fn own_path(path: &CStr) -> Result<(), i32> {
     if kind == libc::S_IFLNK || host == perm {
         return Err(fwe_abi::errno::EACCES);
     }
-    // SAFETY: a NUL-terminated path, not followed.
+    // SAFETY: [ffi] a NUL-terminated path, not followed.
     let r = unsafe {
         libc::fchmodat(
             libc::AT_FDCWD,
@@ -529,7 +530,7 @@ pub fn keep_at(dir: i32, name: &CStr, perm: u32) -> Result<(), i32> {
         return Err(fwe_abi::errno::EOPNOTSUPP);
     }
     let host = host_perm(perm, kind == libc::S_IFDIR);
-    // SAFETY: `name` NUL-terminated; `dir` live.
+    // SAFETY: [ffi] `name` NUL-terminated; `dir` live.
     let r = unsafe {
         libc::fchmodat(dir, name.as_ptr(), host as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW)
     };
@@ -551,17 +552,13 @@ fn last() -> i32 {
 }
 
 fn fstat(fd: i32) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 { Err(last()) } else { Ok(st) }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 { Err(last()) } else { Ok(st) }
 }
 
 fn fstatat(dir: i32, name: &CStr) -> Result<libc::stat, i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` NUL-terminated; `dir` live; a valid out-parameter.
-    let r = unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let r = crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW);
     if r != 0 { Err(last()) } else { Ok(st) }
 }
 
@@ -573,7 +570,7 @@ fn decode(buf: &[u8], n: isize) -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn read_fd(fd: i32) -> Option<u32> {
     let mut buf = [0u8; 2];
-    // SAFETY: a valid buffer of 2 bytes.
+    // SAFETY: [ffi] a valid buffer of 2 bytes.
     let n = unsafe { libc::fgetxattr(fd, ATTR.as_ptr(), buf.as_mut_ptr().cast(), 2, 0, 0) };
     decode(&buf, n)
 }
@@ -581,7 +578,7 @@ fn read_fd(fd: i32) -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn read_path(path: &CStr) -> Option<u32> {
     let mut buf = [0u8; 2];
-    // SAFETY: a valid buffer of 2 bytes.
+    // SAFETY: [ffi] a valid buffer of 2 bytes.
     let n = unsafe {
         libc::getxattr(
             path.as_ptr(),
@@ -599,7 +596,7 @@ fn read_path(path: &CStr) -> Option<u32> {
 /// `None`), whose metadata was `st`.
 #[cfg(target_os = "macos")]
 fn mark_fd(fd: i32, st: &libc::stat, perm: Option<u32>) -> Result<(), i32> {
-    // SAFETY: plain host calls on an open descriptor with valid buffers.
+    // SAFETY: [ffi] plain host calls on an open descriptor with valid buffers.
     unsafe {
         match perm {
             Some(p) => {
@@ -629,7 +626,8 @@ fn mark_fd(fd: i32, st: &libc::stat, perm: Option<u32>) -> Result<(), i32> {
 /// [`mark_fd`] by path.
 #[cfg(target_os = "macos")]
 fn mark_path(path: &CStr, st: &libc::stat, perm: Option<u32>) -> Result<(), i32> {
-    // SAFETY: plain host calls on a NUL-terminated path with valid buffers.
+    // SAFETY: [ffi] plain host calls on a NUL-terminated path with valid
+    // buffers.
     unsafe {
         match perm {
             Some(p) => {
@@ -674,7 +672,7 @@ pub fn kept_path(path: &CStr) -> bool {
 #[cfg(target_os = "macos")]
 pub fn set_mark_fd(fd: i32, st: &libc::stat, on: bool) {
     let flags = if on { st.st_flags | MARK } else { st.st_flags & !MARK };
-    // SAFETY: plain host call on an open descriptor.
+    // SAFETY: [ffi] plain host call on an open descriptor.
     unsafe { libc::fchflags(fd, flags) };
 }
 
@@ -682,7 +680,7 @@ pub fn set_mark_fd(fd: i32, st: &libc::stat, on: bool) {
 #[cfg(target_os = "macos")]
 pub fn set_mark_path(path: &CStr, st: &libc::stat, on: bool) {
     let flags = if on { st.st_flags | MARK } else { st.st_flags & !MARK };
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     unsafe { libc::lchflags(path.as_ptr(), flags) };
 }
 

@@ -83,7 +83,8 @@ pub(super) mod framework {
             }
 
             fn load() -> Table {
-                // SAFETY: loading a system framework by its absolute path.
+                // SAFETY: [ffi] loading a system framework by its absolute
+                // path.
                 let h = unsafe {
                     libc::dlopen(
                         c"/System/Library/Frameworks/Hypervisor.framework/Hypervisor".as_ptr(),
@@ -94,20 +95,23 @@ pub(super) mod framework {
                     if h.is_null() {
                         return std::ptr::null_mut();
                     }
-                    // SAFETY: looking up a symbol in the handle just opened.
+                    // SAFETY: [ffi] looking up a symbol in the handle just
+                    // opened.
                     unsafe { libc::dlsym(h, name.as_ptr()) }
                 };
                 Table {
                     $(
-                        // SAFETY: the symbol of this name has this signature
-                        // (Hypervisor.framework's headers); null is None.
+                        // SAFETY: [ffi] the symbol of this name has this
+                        // signature (Hypervisor.framework's headers); null is
+                        // None.
                         $name: unsafe {
                             std::mem::transmute::<*mut c_void, Option<unsafe extern "C" fn($($ty),*) -> $ret>>(
                                 sym(&std::ffi::CString::new(stringify!($name)).unwrap()),
                             )
                         },
                     )*
-                    // SAFETY: as above; called only through `set_simd_fp_reg`.
+                    // SAFETY: [ffi] as above; called only through
+                    // `set_simd_fp_reg`.
                     hv_vcpu_set_simd_fp_reg: unsafe {
                         std::mem::transmute::<*mut c_void, Option<unsafe extern "C" fn()>>(
                             sym(c"hv_vcpu_set_simd_fp_reg"),
@@ -121,7 +125,8 @@ pub(super) mod framework {
                 /// As for the framework call of this name.
                 pub unsafe fn $name($($arg: $ty),*) -> $ret {
                     match table().$name {
-                        // SAFETY: the caller keeps the framework's contract.
+                        // SAFETY: [ffi] the caller keeps the framework's
+                        // contract.
                         Some(f) => unsafe { f($($arg),*) },
                         None => $fail,
                     }
@@ -176,7 +181,7 @@ pub(super) mod framework {
     /// thread's vCPU.
     pub unsafe fn set_simd_fp_reg(vcpu: hv_vcpu_t, reg: u32, value: *const u128) -> hv_return_t {
         let Some(f) = table().hv_vcpu_set_simd_fp_reg else { return HV_ERROR };
-        // SAFETY: the caller's guarantees; `f` is the framework's entry.
+        // SAFETY: [ffi] the caller's guarantees; `f` is the framework's entry.
         unsafe { with_q0(vcpu, reg, value, f) }
     }
 
@@ -208,7 +213,7 @@ macro_rules! calls {
             let rc = if super::standin::active() {
                 super::standin::$standin($($arg),*)
             } else {
-                // SAFETY: the caller keeps the framework's contract.
+                // SAFETY: [ffi] the caller keeps the framework's contract.
                 unsafe { framework::$name($($arg),*) }
             };
             calls!(@after $kind $name rc);
@@ -268,7 +273,7 @@ pub unsafe fn hv_vm_config_create() -> hv_vm_config_t {
     if super::standin::active() {
         super::standin::vm_config_create()
     } else {
-        // SAFETY: no arguments.
+        // SAFETY: [ffi] no arguments.
         unsafe { framework::hv_vm_config_create() }
     }
 }

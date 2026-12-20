@@ -260,7 +260,7 @@ fn made_dir(cell: &'static std::sync::OnceLock<Vec<u8>>, name: &str) -> Option<V
     }
     let mut d = crate::fs::shm::user_dir().ok()?;
     d.extend_from_slice(format!("/v{}-{name}", crate::shared::FORMAT).as_bytes());
-    // SAFETY: a NUL-terminated path in fwe's private directory.
+    // SAFETY: [ffi] a NUL-terminated path in fwe's private directory.
     unsafe { libc::mkdir(std::ffi::CString::new(d.clone()).ok()?.as_ptr(), 0o700) };
     Some(cell.get_or_init(|| d).clone())
 }
@@ -381,7 +381,7 @@ fn kept_line() -> Option<(&'static [Proc], Option<Proc>, bool)> {
     let lineage: &'static [Proc] = if len == 0 {
         &[]
     } else {
-        // SAFETY: `keep_line` stored a vector's elements and length, and
+        // SAFETY: [ptr] `keep_line` stored a vector's elements and length, and
         // never lets that memory go.
         unsafe { std::slice::from_raw_parts(at, len) }
     };
@@ -912,8 +912,7 @@ fn parent_autoreaps(lineage: &[Proc]) -> bool {
 
 /// Host process `pid` (this one or a child) has changed process group.
 pub fn record_pgid(pid: HostPid) {
-    // SAFETY: plain host call.
-    let pgid = unsafe { libc::getpgid(pid.get()) };
+    let pgid = crate::host::sys::getpgid(pid.get());
     if read(pid).is_some_and(|r| r.pgid != pgid) {
         let _ = change(pid, |r| r.pgid = pgid);
     }
@@ -984,8 +983,7 @@ fn fresh(pid: HostPid, start: u64) -> ProcRecord {
         subreaper: false,
         declined: Vec::new(),
         kept: Vec::new(),
-        // SAFETY: plain host call.
-        pgid: unsafe { libc::getpgid(pid.get()) },
+        pgid: crate::host::sys::getpgid(pid.get()),
         autoreap: false,
         oom_score_adj: 0,
         oom_score_adj_min: 0,
@@ -1709,8 +1707,7 @@ impl Prepared {
             declined: &[],
             kept: &[],
             // Its process group is this process's, which it inherits.
-            // SAFETY: plain host call.
-            pgid: unsafe { libc::getpgid(me().get()) },
+            pgid: crate::host::sys::getpgid(me().get()),
             autoreap: from.autoreap,
             oom_score_adj: inherit.oom.0,
             oom_score_adj_min: inherit.oom.1,
@@ -1804,10 +1801,9 @@ pub fn own_foster() -> bool {
 fn host_stopped_by(pid: HostPid) -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`, which the call fills.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -1827,7 +1823,7 @@ fn host_stopped_by(pid: HostPid) -> Option<i32> {
         let mut buf = [0u8; SIZE];
         let mut len = SIZE;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
-        // SAFETY: a valid name and out-buffer of `len` bytes.
+        // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
         let r = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -1884,7 +1880,7 @@ pub fn kinfo(pid: HostPid) -> Option<Kinfo> {
     let mut buf = [0u8; SIZE];
     let mut len = SIZE;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
-    // SAFETY: a valid name and out-buffer of `len` bytes.
+    // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
     let r = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -1935,7 +1931,7 @@ pub fn is_zombie(pid: HostPid) -> bool {
         let mut len = SIZE;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
         let saved = crate::host::last_errno();
-        // SAFETY: a valid name and out-buffer of `len` bytes.
+        // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
         let r = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -1979,10 +1975,9 @@ pub fn alive_kept((pid, start): (i32, u64)) -> bool {
 pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`, which the call fills.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut info: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -2021,8 +2016,7 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
                 return None;
             }
             if tries < 8 {
-                // SAFETY: a plain host call.
-                unsafe { libc::sched_yield() };
+                crate::host::sys::sched_yield();
             } else {
                 crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
             }
@@ -2274,8 +2268,7 @@ fn write_end(
         pid: me,
         start,
         status,
-        // SAFETY: plain host call.
-        pgid: unsafe { libc::getpgrp() },
+        pgid: crate::host::sys::getpgrp(),
         numbers: crate::pidns::current()
             .iter()
             .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))

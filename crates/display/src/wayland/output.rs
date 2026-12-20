@@ -47,7 +47,8 @@ impl Screen {
     /// The Mac's main display, as it is now.
     #[cfg(target_os = "macos")]
     pub(super) fn main() -> Screen {
-        // SAFETY: plain CoreGraphics queries; the mode copied is released.
+        // SAFETY: [ffi] plain CoreGraphics queries; the mode copied is
+        // released.
         unsafe {
             let display = cg::CGMainDisplayID();
             let bounds = cg::CGDisplayBounds(display);

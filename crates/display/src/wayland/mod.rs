@@ -875,8 +875,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
             None if idle => IDLE_CHECK_MS,
             None => -1,
         };
-        // SAFETY: as many pollfds as the count says.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        let n = fwe_kernel::host::sys::poll(&mut fds, timeout);
         let woke = std::time::Instant::now();
         let mut parts = Parts::from(woke);
         if n < 0 {
@@ -919,8 +918,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         parts.mark("new clients");
         if fds[2].revents != 0 {
             let mut buf = [0u8; 64];
-            // SAFETY: a read into a buffer of its length.
-            unsafe { libc::read(ui.wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            fwe_kernel::host::sys::read(ui.wake.as_raw_fd(), &mut buf);
             while let Ok(event) = ui.from_ui.try_recv() {
                 state.input(event);
             }

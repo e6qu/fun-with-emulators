@@ -296,9 +296,8 @@ impl Mount {
             _ => None,
         };
         let st = dir.and_then(|p| std::ffi::CString::new(p).ok()).and_then(|c| {
-            // SAFETY: zeroed bytes are a valid `stat`; `stat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a NUL-terminated path and a valid out-parameter.
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            // SAFETY: [ffi] a NUL-terminated path and a valid out-parameter.
             (unsafe { libc::stat(c.as_ptr(), &mut st) } == 0).then_some(st)
         });
         #[allow(clippy::unnecessary_cast)] // `st_dev` is narrower on macOS

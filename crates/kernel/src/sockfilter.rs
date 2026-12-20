@@ -471,13 +471,13 @@ pub fn sending(fd: i32, to: Option<&[u8]>, data: &[u8]) -> Option<u64> {
 fn family_and_type(fd: i32) -> Option<(i32, i32)> {
     let mut ty = 0i32;
     let mut l = 4 as libc::socklen_t;
-    // SAFETY: valid out-parameters of their length.
+    // SAFETY: [ffi] valid out-parameters of their length.
     let ok = unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut ty).cast(), &mut l) == 0
     };
     let mut hb = [0u8; 128];
     let mut len = hb.len() as libc::socklen_t;
-    // SAFETY: a buffer of its length.
+    // SAFETY: [ffi] a buffer of its length.
     if !ok || unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut len) } != 0 {
         return None;
     }
@@ -693,13 +693,13 @@ pub fn addr_key(hb: &[u8], stream: bool) -> Option<Vec<u8>> {
 fn addr_key_of(fd: i32) -> Vec<u8> {
     let mut hb = [0u8; 128];
     let mut len = hb.len() as libc::socklen_t;
-    // SAFETY: a buffer of its length.
+    // SAFETY: [ffi] a buffer of its length.
     if unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut len) } != 0 {
         return Vec::new();
     }
     let mut ty = 0i32;
     let mut tl = 4 as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut ty).cast(), &mut tl) };
     let key = addr_key(&hb[..len as usize], ty == libc::SOCK_STREAM).unwrap_or_default();
     // A port of 0 is none.

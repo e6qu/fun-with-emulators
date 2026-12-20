@@ -105,9 +105,10 @@ pub fn default_inodes() -> u64 {
 
 /// The host's memory, in bytes.
 fn memory_bytes() -> u64 {
-    // SAFETY: plain host calls.
-    let (pages, page) =
-        unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    let (pages, page) = (
+        crate::host::sys::sysconf(libc::_SC_PHYS_PAGES),
+        crate::host::sys::sysconf(libc::_SC_PAGESIZE),
+    );
     (pages.max(0) as u64).saturating_mul(page.max(0) as u64)
 }
 

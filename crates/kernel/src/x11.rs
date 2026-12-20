@@ -163,7 +163,7 @@ fn cookie_in(file: &[u8], number: u32, hostname: &[u8]) -> Option<(Vec<u8>, Vec<
 /// This host's name, as X's library names a local display's host.
 fn hostname() -> Vec<u8> {
     let mut name = [0u8; 256];
-    // SAFETY: a buffer of its length; the host NUL-terminates what fits.
+    // SAFETY: [ffi] a buffer of its length; the host NUL-terminates what fits.
     if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
         return Vec::new();
     }
@@ -432,7 +432,7 @@ pub fn gone(n: u32) {
 fn byte_of(iov: &[libc::iovec], mut k: u64) -> u8 {
     for v in iov {
         if k < v.iov_len as u64 {
-            // SAFETY: `k` is within this buffer, a checked host one.
+            // SAFETY: [ptr] `k` is within this buffer, a checked host one.
             return unsafe { *(v.iov_base as *const u8).add(k as usize) };
         }
         k -= v.iov_len as u64;
@@ -552,18 +552,17 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
         let mut iov = libc::iovec { iov_base: data[at..].as_ptr() as *mut _, iov_len: len };
         // Room for one descriptor's control message, aligned for cmsghdr.
         let mut control = [0u64; 4];
-        // SAFETY: an all-zero msghdr is valid; its fields are set below.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut msg: libc::msghdr = crate::host::sys::zeroed();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         if at == 0
             && let Some(pass) = pass
         {
-            // SAFETY: CMSG_SPACE only computes a size.
+            // SAFETY: [ffi] CMSG_SPACE only computes a size.
             let space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) };
             msg.msg_control = control.as_mut_ptr().cast();
             msg.msg_controllen = space as _;
-            // SAFETY: the control buffer holds one cmsghdr and an int.
+            // SAFETY: [ffi] the control buffer holds one cmsghdr and an int.
             unsafe {
                 let c = libc::CMSG_FIRSTHDR(&msg);
                 (*c).cmsg_level = libc::SOL_SOCKET;
@@ -575,7 +574,7 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
         let r = if crate::inject::failed(false) {
             -1
         } else {
-            // SAFETY: a valid message over live buffers.
+            // SAFETY: [ffi] a valid message over live buffers.
             unsafe { libc::sendmsg(fd, &msg, 0) }
         };
         if r > 0 {
@@ -585,8 +584,7 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
         let e = crate::host::last_errno();
         if r < 0 && (e.is(libc::EAGAIN) || e.is(libc::EINTR)) {
             let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-            // SAFETY: one valid pollfd.
-            unsafe { libc::poll(&mut p, 1, -1) };
+            crate::host::sys::poll(std::slice::from_mut(&mut p), -1);
             continue;
         }
         return at > 0;

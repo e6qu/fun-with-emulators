@@ -134,15 +134,12 @@ fn fd_identity(fd: i32) -> Option<(libc::stat, (u64, u64))> {
         let st = st.ok()?;
         return Some((st, identity(&st)));
     }
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then(|| (st, identity(&st)))
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::fstat(fd, &mut st) == 0).then(|| (st, identity(&st)))
 }
 
 fn ruleset_of(fd: i32) -> Result<Ruleset, i32> {
-    // SAFETY: F_GETFD only queries the descriptor.
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+    if crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
         return Err(errno::EBADF);
     }
     let k = ruleset_key(fd).ok_or(errno::EBADFD)?;
@@ -387,11 +384,8 @@ pub fn ancestry(path: &[u8]) -> Ids {
     let mut p = path.to_vec();
     loop {
         if let Ok(c) = std::ffi::CString::new(p.clone()) {
-            // SAFETY: an all-zero `stat` is a valid out-parameter; a
-            // NUL-terminated path.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            if unsafe { libc::stat(c.as_ptr(), &mut st) } == 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::stat(&c, &mut st) == 0 {
                 out.push(identity(&st));
             }
         }
@@ -629,15 +623,13 @@ mod tests {
         let (a, b) = (open(), open());
         use std::os::fd::AsRawFd;
         opened(a.as_raw_fd(), Withheld { truncate: true, ioctl: true });
-        // SAFETY: duplicating a descriptor of this test's.
-        let dup = unsafe { libc::dup(a.as_raw_fd()) };
+        let dup = crate::host::sys::dup(a.as_raw_fd());
         assert_eq!(may_ftruncate(a.as_raw_fd()), Err(errno::EACCES));
         assert_eq!(may_ftruncate(dup), Err(errno::EACCES));
         assert_eq!(may_ftruncate(b.as_raw_fd()), Ok(()));
         // A regular file's mark is not a device's.
         assert_eq!(may_ioctl(a.as_raw_fd(), 0x541b), Ok(()));
-        // SAFETY: closing the duplicate.
-        unsafe { libc::close(dup) };
+        crate::host::sys::close(dup);
         let _ = std::fs::remove_file(&path);
     }
 }

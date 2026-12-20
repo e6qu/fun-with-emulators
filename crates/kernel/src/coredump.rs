@@ -144,7 +144,7 @@ fn core_name(pattern: &str, sig: u64, uid: u32, gid: u32, comm: &[u8], exe: &[u8
             }
             Some(b'h') => {
                 let mut name = [0u8; 256];
-                // SAFETY: a valid buffer of its length.
+                // SAFETY: [ffi] a valid buffer of its length.
                 if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0 {
                     let n = name.iter().position(|&b| b == 0).unwrap_or(name.len());
                     out.extend_from_slice(&name[..n]);
@@ -241,7 +241,7 @@ impl Out {
         let (data, cut) = if data.len() > room { (&data[..room], true) } else { (data, false) };
         let mut done = 0;
         while done < data.len() {
-            // SAFETY: a valid buffer; fwe's descriptor of the core.
+            // SAFETY: [ffi] a valid buffer; fwe's descriptor of the core.
             let n = unsafe {
                 libc::pwrite(
                     self.fd,
@@ -307,8 +307,7 @@ impl<P: Platform> Kernel<P> {
         // As a close of the guest's (the process ends right after).
         crate::inotify::closed(fd);
         crate::fdmarks::closed(fd);
-        // SAFETY: the descriptor opened above.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         if ok {
             DUMPED.store(true, Ordering::SeqCst);
         }
@@ -318,8 +317,8 @@ impl<P: Platform> Kernel<P> {
     fn write_core(&self, fd: i32, sig: u64, regs: Option<&Regs>, comm: &[u8], limit: u64) -> bool {
         let segs = segments();
         let phnum = segs.len() + 1;
-        // SAFETY: plain host calls.
-        let (ppid, pgrp, sid) = unsafe { (libc::getppid(), libc::getpgrp(), libc::getsid(0)) };
+        let (ppid, pgrp, sid) =
+            (crate::host::sys::getppid(), crate::host::sys::getpgrp(), crate::host::sys::getsid(0));
         let guest = |h: i32| crate::pidns::guest_ret(i64::from(h)) as i32;
         let pid = crate::thread::tgid();
 
@@ -424,8 +423,7 @@ impl<P: Platform> Kernel<P> {
             }
         }
         // The file is as long as its last segment, holes and all.
-        // SAFETY: fwe's descriptor of the core.
-        unsafe { libc::ftruncate(fd, out.pos as libc::off_t) == 0 }
+        crate::host::sys::ftruncate(fd, out.pos as libc::off_t) == 0
     }
 }
 

@@ -693,8 +693,7 @@ fn skb_helper(
 ) -> Option<Val> {
     let now = |clock| {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid out-parameter.
-        unsafe { libc::clock_gettime(clock, &mut ts) };
+        crate::host::sys::clock_gettime(clock, &mut ts);
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
     };
     Some(Val::Scalar(match which {
@@ -904,8 +903,7 @@ fn prog_get(fd: i32) -> Result<Loaded, i32> {
 /// The error for `fd`, which is not the object asked for: `closed` if it
 /// is not an open descriptor of the guest's, `EINVAL` if it is.
 pub(crate) fn not_bpf(fd: i32, closed: i32) -> i32 {
-    // SAFETY: plain host call on a descriptor number.
-    let open = unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+    let open = crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0;
     if open && crate::fdtable::guest_visible(fd) { errno::EINVAL } else { closed }
 }
 
@@ -970,8 +968,7 @@ fn license_at(addr: u64) -> Result<Vec<u8>, i32> {
 /// monotonic clock counts sleep too).
 fn boot_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 

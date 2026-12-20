@@ -101,8 +101,8 @@ fn spawn_host_thread(spawn: Box<Spawn>) -> Option<libc::pthread_t> {
         Err(spawn) => spawn,
     };
     let arg = Box::into_raw(spawn).cast::<libc::c_void>();
-    // SAFETY: a detached pthread with the default stack; `child_main` takes
-    // ownership of the boxed `Spawn` passed as its argument.
+    // SAFETY: [ffi] a detached pthread with the default stack; `child_main`
+    // takes ownership of the boxed `Spawn` passed as its argument.
     unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
         libc::pthread_attr_init(&mut attr);
@@ -122,7 +122,7 @@ fn spawn_host_thread(spawn: Box<Spawn>) -> Option<libc::pthread_t> {
 }
 
 extern "C" fn child_main(arg: *mut libc::c_void) -> *mut libc::c_void {
-    // SAFETY: `arg` is the `Spawn` box handed to `pthread_create`.
+    // SAFETY: [ptr] `arg` is the `Spawn` box handed to `pthread_create`.
     let spawn = unsafe { Box::from_raw(arg.cast::<Spawn>()) };
 
     // Stacks an ended thread gave back, or fresh ones.
@@ -155,14 +155,13 @@ pub(crate) fn wait_for_next() {
 fn run(spawn: Box<Spawn>) -> ! {
     thread::set_tid(spawn.tid);
     let (fpcr, fpsr) = spawn.fp;
-    // SAFETY: the guest's floating-point controls, which fwe's own code
+    // SAFETY: [asm] the guest's floating-point controls, which fwe's own code
     // runs under too (the system-call gate leaves them as they are).
     unsafe { core::arch::asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) fpcr, in(reg) fpsr) };
     thread::adopt(&spawn.pending);
     // Its host thread named at once, by itself: a signal for the process
     // posted from here wakes it too, not only once its maker names it.
-    // SAFETY: pthread_self cannot fail.
-    thread::set_host_thread(&spawn.pending, unsafe { libc::pthread_self() });
+    thread::set_host_thread(&spawn.pending, fwe_kernel::host::sys::pthread_self());
     thread::set_mask(spawn.sigmask);
     thread::set_clear_child_tid(spawn.clear_child_tid);
     set_thread_pointer(spawn.tls);
@@ -179,7 +178,8 @@ fn run(spawn: Box<Spawn>) -> ! {
     // The thread started with every signal blocked (`spawn_host_thread`):
     // switch to the guest mask (and the x18 ABI) for guest code.
     trap::prepare_guest_entry(&regs);
-    // SAFETY: `regs` describes a runnable guest context on the child stack.
+    // SAFETY: [guest] `regs` describes a runnable guest context on the child
+    // stack.
     unsafe { trap::enter_guest_full(&regs) }
 }
 
@@ -187,7 +187,7 @@ fn run(spawn: Box<Spawn>) -> ! {
 /// guest's, in a system call.
 fn fp_controls() -> (u64, u64) {
     let (fpcr, fpsr): (u64, u64);
-    // SAFETY: reads two registers.
+    // SAFETY: [asm] reads two registers.
     unsafe { core::arch::asm!("mrs {}, fpcr", "mrs {}, fpsr", out(reg) fpcr, out(reg) fpsr) };
     (fpcr, fpsr)
 }
@@ -195,7 +195,7 @@ fn fp_controls() -> (u64, u64) {
 /// The calling thread's guest thread pointer.
 pub(crate) fn thread_pointer() -> u64 {
     let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
-    // SAFETY: `key` is the process-wide key fwe allocated for the slot.
+    // SAFETY: [ffi] `key` is the process-wide key fwe allocated for the slot.
     unsafe { libc::pthread_getspecific(key) as u64 }
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn thread_pointer() -> u64 {
 /// rewritten `TPIDR_EL0` accesses read and write it.
 fn set_thread_pointer(tls: u64) {
     let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
-    // SAFETY: `key` is the process-wide key fwe allocated for the slot.
+    // SAFETY: [ffi] `key` is the process-wide key fwe allocated for the slot.
     unsafe { libc::pthread_setspecific(key, tls as *const libc::c_void) };
 }
 
@@ -212,7 +212,7 @@ fn set_thread_pointer(tls: u64) {
 /// own state. Whether a host thread runs it.
 pub(crate) fn start_moved(record: Vec<u8>) -> bool {
     let arg = Box::into_raw(Box::new(record)).cast::<libc::c_void>();
-    // SAFETY: a detached pthread with the default stack; `moved_main`
+    // SAFETY: [ffi] a detached pthread with the default stack; `moved_main`
     // takes ownership of the boxed record passed as its argument.
     unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
@@ -232,7 +232,7 @@ pub(crate) fn start_moved(record: Vec<u8>) -> bool {
 }
 
 extern "C" fn moved_main(arg: *mut libc::c_void) -> *mut libc::c_void {
-    // SAFETY: `arg` is the record box handed to `pthread_create`.
+    // SAFETY: [ptr] `arg` is the record box handed to `pthread_create`.
     let record = unsafe { Box::from_raw(arg.cast::<Vec<u8>>()) };
     trap::install_thread_altstack();
     crate::interactive();
@@ -247,7 +247,7 @@ pub(crate) fn become_moved(record: &[u8]) -> ! {
     let tls = d.u64();
     fwe_kernel::moving::load_thread(&mut d);
     let (fpcr, fpsr) = (u64::from(regs.fp.fpcr), u64::from(regs.fp.fpsr));
-    // SAFETY: the guest's floating-point controls, which fwe's own code
+    // SAFETY: [asm] the guest's floating-point controls, which fwe's own code
     // runs under too.
     unsafe { core::arch::asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) fpcr, in(reg) fpsr) };
     set_thread_pointer(tls);
@@ -256,6 +256,6 @@ pub(crate) fn become_moved(record: &[u8]) -> ! {
     // runs again.
     crate::KERNEL.deliver_pending(&mut regs);
     trap::prepare_guest_entry(&regs);
-    // SAFETY: `regs` are the thread's as it parked, in the same memory.
+    // SAFETY: [guest] `regs` are the thread's as it parked, in the same memory.
     unsafe { trap::enter_guest_full(&regs) }
 }

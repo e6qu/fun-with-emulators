@@ -86,8 +86,9 @@ impl Pool {
         }
         match self {
             Pool::Store { map, .. } => {
-                // SAFETY: the mapping is readable; the client writes it as
-                // it likes, which tears a frame at worst (bytes are bytes).
+                // SAFETY: [shared] the mapping is readable; the client writes
+                // it as it likes, which tears a frame at worst (bytes are
+                // bytes).
                 let bytes = unsafe { map.bytes() };
                 Some(bytes[offset..end].to_vec())
             }
@@ -95,7 +96,8 @@ impl Pool {
                 let mut out = vec![0u8; len];
                 let mut at = 0;
                 while at < len {
-                    // SAFETY: a read into the rest of a buffer of its length.
+                    // SAFETY: [ffi] a read into the rest of a buffer of its
+                    // length.
                     let n = unsafe {
                         libc::pread(
                             fd.as_raw_fd(),

@@ -53,10 +53,8 @@ fn file_key(host: crate::ids::HostPid, fd: i32) -> Option<FileKey> {
 /// each is ([`crate::fdmarks::open_file`]); another kind (a socket, a
 /// pipe) is one description of its file.
 fn same_description(a: i32, b: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(a, &mut st) } != 0
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(a, &mut st) != 0
         || !matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR)
     {
         return true;
@@ -151,8 +149,7 @@ impl<P: Platform> Kernel<P> {
     /// ahead by its own rule.
     pub(crate) fn sys_readahead(&mut self, fd: u64) -> i64 {
         let fd = fd as i32;
-        // SAFETY: F_GETFL only queries the descriptor.
-        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         if fl < 0 || fl & libc::O_ACCMODE == libc::O_WRONLY {
             return err(errno::EBADF);
         }
@@ -189,8 +186,7 @@ impl<P: Platform> Kernel<P> {
         }
         // A file of fwe's store is in memory: nothing to write back.
         if flags != 0 && crate::filestore::desc::of(fd).is_none() {
-            // SAFETY: plain host call on the guest's descriptor.
-            unsafe { libc::fsync(fd) };
+            crate::host::sys::fsync(fd);
         }
         0
     }
@@ -538,8 +534,7 @@ impl<P: Platform> Kernel<P> {
         let fd = fd as i32;
         if !crate::fdtable::guest_visible(fd)
             || crate::fdmarks::marked_if(fd, |m| *m == crate::fdmarks::Mark::Path).is_some()
-            // SAFETY: plain host call.
-            || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
+            || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0
         {
             return err(errno::EBADF);
         }
@@ -555,10 +550,8 @@ impl<P: Platform> Kernel<P> {
             guest!(uaccess::write(out, [n, n, 0u64, 0, 0]));
             return 0;
         }
-        // SAFETY: an all-zero `stat` is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        unsafe { libc::fstat(fd, &mut st) };
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        crate::host::sys::fstat(fd, &mut st);
         let mut cached = 0u64;
         // fwe's `/proc` and `/sys` files are its own, of no page cache.
         let own = crate::fdmarks::origin(fd).is_some_and(|o| {
@@ -573,7 +566,7 @@ impl<P: Platform> Kernel<P> {
                 if let Ok(m) = crate::hostmap::HostMap::file(fd, first, len, libc::PROT_READ, true)
                 {
                     let mut vec = vec![0u8; len.div_ceil(page as usize)];
-                    // SAFETY: the mapping's `len` bytes; `mincore` fills
+                    // SAFETY: [ffi] the mapping's `len` bytes; `mincore` fills
                     // one byte a page.
                     if unsafe { libc::mincore(m.ptr(), len, vec.as_mut_ptr().cast()) } == 0 {
                         cached = vec.iter().filter(|&&b| b & 1 != 0).count() as u64;
@@ -774,7 +767,7 @@ fn process_barrier() {
         fn vm_deallocate(task: u32, addr: usize, size: usize) -> i32;
     }
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-    // SAFETY: Mach calls on this task's own threads; every right and the
+    // SAFETY: [ffi] Mach calls on this task's own threads; every right and the
     // list they return are given back.
     unsafe {
         let task = mach_task_self_;
@@ -804,7 +797,7 @@ fn process_barrier() {
 #[cfg(not(target_os = "macos"))]
 fn process_barrier() {
     const MEMBARRIER_CMD_GLOBAL: libc::c_long = 1;
-    // SAFETY: a system call taking no pointers.
+    // SAFETY: [ffi] a system call taking no pointers.
     unsafe { libc::syscall(libc::SYS_membarrier, MEMBARRIER_CMD_GLOBAL, 0) };
 }
 

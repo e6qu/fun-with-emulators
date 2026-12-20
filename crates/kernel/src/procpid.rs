@@ -29,11 +29,9 @@ const HZ: u64 = 100;
 pub fn host_info(pid: HostPid) -> Option<HostInfo> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are valid for both structures, which the
-        // calls fill.
-        let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let mut b: libc::proc_bsdinfo = crate::host::sys::zeroed();
         let bsize = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        // SAFETY: a valid out-buffer of `bsize` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `bsize` bytes.
         if unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -56,8 +54,7 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
                 },
                 ppid: crate::reaper::parent_of(pid, z.ppid),
                 pgid: z.pgid,
-                // SAFETY: plain host call.
-                sid: unsafe { libc::getsid(pid.get()) },
+                sid: crate::host::sys::getsid(pid.get()),
                 nice: 0,
                 threads: 1,
                 rss_bytes: 0,
@@ -67,10 +64,9 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
                 start: ticks_since_boot(z.start as f64 / 1e6),
             });
         }
-        // SAFETY: as above.
-        let mut t: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let tsize = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: a valid out-buffer of `tsize` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `tsize` bytes.
         let have_task = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -96,8 +92,7 @@ pub fn host_info(pid: HostPid) -> Option<HostInfo> {
         };
         let ns_to_ticks = |ns: u64| ns * HZ / 1_000_000_000;
         let started = b.pbi_start_tvsec as f64 + b.pbi_start_tvusec as f64 / 1e6;
-        // SAFETY: plain host call.
-        let sid = unsafe { libc::getsid(pid.get()) };
+        let sid = crate::host::sys::getsid(pid.get());
         Some(HostInfo {
             state,
             // The guest's parent: an orphan's is the reaper that adopted it.
@@ -175,18 +170,16 @@ fn host_thread_state(pid: HostPid) -> u8 {
     }
     let mut handles = [0u64; 256];
     let size = std::mem::size_of_val(&handles) as i32;
-    // SAFETY: a valid out-buffer of `size` bytes.
+    // SAFETY: [ffi] a valid out-buffer of `size` bytes.
     let got = unsafe {
         libc::proc_pidinfo(pid.get(), PROC_PIDLISTTHREADS, 0, handles.as_mut_ptr().cast(), size)
     };
     if got < 8 {
         return b'R';
     }
-    // SAFETY: zeroed bytes are a valid `proc_threadinfo`, which the call
-    // fills.
-    let mut t: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+    let mut t: libc::proc_threadinfo = crate::host::sys::zeroed();
     let tsize = std::mem::size_of::<libc::proc_threadinfo>() as i32;
-    // SAFETY: a valid out-buffer of `tsize` bytes.
+    // SAFETY: [ffi] a valid out-buffer of `tsize` bytes.
     let n = unsafe {
         libc::proc_pidinfo(
             pid.get(),
@@ -207,11 +200,9 @@ fn host_thread_state(pid: HostPid) -> u8 {
 pub fn cpu_ns(pid: HostPid) -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_taskinfo`, which the call
-        // fills.
-        let mut t: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let got = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -268,7 +259,7 @@ fn timebase() -> (u32, u32) {
     static BASE: OnceLock<(u32, u32)> = OnceLock::new();
     *BASE.get_or_init(|| {
         let mut info = Timebase { numer: 1, denom: 1 };
-        // SAFETY: a valid out-parameter.
+        // SAFETY: [ffi] a valid out-parameter.
         unsafe { mach_timebase_info(&mut info) };
         (info.numer.max(1), info.denom.max(1))
     })
@@ -625,7 +616,7 @@ fn host_cmdline(pid: HostPid) -> Vec<u8> {
     {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.get()];
         let mut len: libc::size_t = 0;
-        // SAFETY: asks for the size only.
+        // SAFETY: [ffi] asks for the size only.
         if unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -640,7 +631,7 @@ fn host_cmdline(pid: HostPid) -> Vec<u8> {
             return Vec::new();
         }
         let mut buf = vec![0u8; len];
-        // SAFETY: a valid name and out-buffer of `len` bytes.
+        // SAFETY: [ffi] a valid name and out-buffer of `len` bytes.
         if unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -1050,9 +1041,9 @@ pub fn fds(host: HostPid) -> Vec<(i32, FdTarget)> {
         let mut buf: Vec<libc::proc_fdinfo> = Vec::new();
         let mut n = 64usize;
         loop {
-            // SAFETY: zeroed bytes are valid `proc_fdinfo`s.
+            // SAFETY: [ptr] zeroed bytes are valid `proc_fdinfo`s.
             buf.resize(n, unsafe { std::mem::zeroed() });
-            // SAFETY: a valid out-buffer of `n` entries.
+            // SAFETY: [ffi] a valid out-buffer of `n` entries.
             let got = unsafe {
                 libc::proc_pidinfo(
                     host.get(),
@@ -1098,7 +1089,7 @@ fn target_of(host: HostPid, fd: i32, kind: i32) -> Option<FdTarget> {
     const PIPE_HANDLE_AT: usize = 160;
     let info = |flavor: i32, size: usize| -> Option<Vec<u8>> {
         let mut b = vec![0u8; size];
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidfdinfo(host.get(), fd, flavor, b.as_mut_ptr().cast(), size as i32)
         };
@@ -1151,7 +1142,7 @@ fn socket_info(host: HostPid, fd: i32) -> Option<Vec<u8>> {
     const SOCKET: i32 = 3;
     const SOCKET_SIZE: usize = 792;
     let mut b = vec![0u8; SOCKET_SIZE];
-    // SAFETY: a valid out-buffer of its size.
+    // SAFETY: [ffi] a valid out-buffer of its size.
     let n = unsafe {
         libc::proc_pidfdinfo(host.get(), fd, SOCKET, b.as_mut_ptr().cast(), SOCKET_SIZE as i32)
     };
@@ -1166,8 +1157,7 @@ fn peer_offset() -> Option<usize> {
     static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
         let mut sv = [-1i32; 2];
-        // SAFETY: a valid out-array.
-        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) } != 0 {
+        if crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, &mut sv) != 0 {
             return None;
         }
         let me = crate::host::pid();
@@ -1179,11 +1169,8 @@ fn peer_offset() -> Option<usize> {
                 .step_by(8)
                 .find(|&i| u64::from_ne_bytes(a[i..i + 8].try_into().unwrap()) == other)
         })();
-        // SAFETY: closing the pair just made.
-        unsafe {
-            libc::close(sv[0]);
-            libc::close(sv[1]);
-        }
+        crate::host::sys::close(sv[0]);
+        crate::host::sys::close(sv[1]);
         found
     })
 }
@@ -1199,7 +1186,7 @@ pub fn socket_id(host: HostPid, fd: i32) -> Option<u64> {
         /// `psi.soi_so`, measured against the SDK's headers.
         const SO_AT: usize = 160;
         let mut b = vec![0u8; SOCKET_SIZE];
-        // SAFETY: a valid out-buffer of its size.
+        // SAFETY: [ffi] a valid out-buffer of its size.
         let n = unsafe {
             libc::proc_pidfdinfo(host.get(), fd, SOCKET, b.as_mut_ptr().cast(), SOCKET_SIZE as i32)
         };

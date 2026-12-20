@@ -81,8 +81,7 @@ fn with<R>(f: impl FnOnce(&mut Ptys) -> R) -> R {
 /// the new program at its number is taken for it).
 pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
     with(|p| {
-        // SAFETY: F_GETFD only queries the descriptor.
-        let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+        let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
         let masters: HashMap<i32, Master> = p
             .masters
             .iter()
@@ -92,8 +91,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
         if exec {
             for (fd, m) in p.masters.iter().filter(|(_, m)| m.keep >= 0) {
                 let flag = if masters.contains_key(fd) { 0 } else { libc::FD_CLOEXEC };
-                // SAFETY: plain host call on fwe's own descriptor.
-                unsafe { libc::fcntl(m.keep, libc::F_SETFD, flag) };
+                crate::host::sys::fcntl(m.keep, libc::F_SETFD, flag);
             }
         }
         crate::snapshot::fd_map(e, &masters, |e, m| {
@@ -128,15 +126,14 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     let slaves = (0..n).map(|_| (d.u32(), d.bytes())).collect();
     let next = d.u32();
     for m in masters.values().filter(|m| m.keep >= 0) {
-        // SAFETY: plain host call on fwe's own descriptor.
-        unsafe { libc::fcntl(m.keep, libc::F_SETFD, libc::FD_CLOEXEC) };
+        crate::host::sys::fcntl(m.keep, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     with(|p| *p = Ptys { masters, slaves, next });
 }
 
 fn apply_open_flags(fd: i32, linux_flags: u64) {
     use fwe_abi::fcntl;
-    // SAFETY: plain host calls on a fresh descriptor.
+    // SAFETY: [ffi] plain host calls on a fresh descriptor.
     unsafe {
         if linux_flags & fcntl::O_CLOEXEC != 0 {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -151,7 +148,7 @@ fn apply_open_flags(fd: i32, linux_flags: u64) {
 /// Open `/dev/ptmx`: allocate a pty master. Of the guest's open flags
 /// `linux_flags`, only `O_CLOEXEC` and `O_NONBLOCK` act on the master.
 pub fn open_master(linux_flags: u64) -> i64 {
-    // SAFETY: plain host calls to allocate and unlock a pty.
+    // SAFETY: [ffi] plain host calls to allocate and unlock a pty.
     unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         if m < 0 {
@@ -203,7 +200,7 @@ fn hold_slave(path: &[u8]) -> Result<i32, i32> {
         return Ok(-1);
     }
     let c = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let fd = unsafe {
         libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC)
     };
@@ -215,10 +212,8 @@ fn hold_slave(path: &[u8]) -> Result<i32, i32> {
 
 /// The host device number `fd` is open on (0 if `fstat` fails).
 fn rdev_of(fd: i32) -> u64 {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } == 0 { st.st_rdev as u64 } else { 0 }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) == 0 { st.st_rdev as u64 } else { 0 }
 }
 
 /// The host slave devices a guest has opened since their master was made,
@@ -296,8 +291,7 @@ fn gone(m: &Master) -> bool {
 /// Whether master `fd` has something to read.
 fn readable(fd: i32) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid entry, no wait.
-    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0) > 0 && p.revents & libc::POLLIN != 0
 }
 
 /// The lock table of masters' reads ([`crate::procstore::Area::PtyReads`]):
@@ -333,8 +327,7 @@ pub fn read(fd: i32, read: impl FnOnce() -> i64) -> Option<i64> {
                 return Some(err(errno::EIO));
             }
             // Not waiting: the host's read says `EAGAIN` itself.
-            // SAFETY: plain host call.
-            if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+            if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
                 return Some(read());
             }
         }
@@ -355,7 +348,7 @@ pub fn open_slave(n: u32, host_flags: i32) -> i64 {
     };
     let mut c = path;
     c.push(0);
-    // SAFETY: `c` is a NUL-terminated host path.
+    // SAFETY: [ffi] `c` is a NUL-terminated host path.
     let fd = unsafe { libc::open(c.as_ptr() as *const libc::c_char, host_flags) };
     if fd < 0 {
         return last_error();
@@ -392,7 +385,7 @@ pub fn ptsnum(master_fd: i32) -> Option<u32> {
 /// slave's last holder).
 pub fn try_close(fd: i32) -> Option<i64> {
     let m = PTYS.if_used()?.as_mut()?.masters.remove(&fd)?;
-    // SAFETY: `fd` is a master we allocated, `m.keep` fwe's hold of its
+    // SAFETY: [ffi] `fd` is a master we allocated, `m.keep` fwe's hold of its
     // slave.
     unsafe {
         if m.keep >= 0 {
@@ -420,7 +413,7 @@ mod tests {
 
         // Data written to the master appears on the slave. A trailing newline
         // flushes the default canonical line discipline.
-        // SAFETY: valid fds and buffers.
+        // SAFETY: [ffi] valid fds and buffers.
         unsafe {
             assert_eq!(libc::write(m as i32, b"hi\n".as_ptr() as *const _, 3), 3);
             let mut buf = [0u8; 8];
@@ -445,16 +438,13 @@ mod tests {
             return;
         }
         let n = ptsnum(m as i32).unwrap();
-        // SAFETY: duplicating the master: the copy another process keeps.
-        let other = unsafe { libc::dup(m as i32) };
+        // Duplicating the master: the copy another process keeps.
+        let other = crate::host::sys::dup(m as i32);
         assert_eq!(try_close(m as i32), Some(0));
         let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY);
         assert!(s >= 0, "open_slave after close: {s}");
-        // SAFETY: closing the descriptors made here.
-        unsafe {
-            libc::close(s as i32);
-            libc::close(other);
-        }
+        crate::host::sys::close(s as i32);
+        crate::host::sys::close(other);
     }
 
     /// A master's read as the guest's goes ([`read`]; the host's alone on
@@ -462,7 +452,7 @@ mod tests {
     fn read_master(m: i32, buf: &mut [u8]) -> i64 {
         let (p, n) = (buf.as_mut_ptr(), buf.len());
         let host = || {
-            // SAFETY: a valid descriptor and buffer.
+            // SAFETY: [ffi] a valid descriptor and buffer.
             let r = unsafe { libc::read(m, p.cast(), n) };
             crate::host::ret(r as i64)
         };
@@ -482,8 +472,8 @@ mod tests {
         let n = ptsnum(m).unwrap();
         let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY) as i32;
         assert!(s >= 0);
-        // SAFETY: zeroed bytes are a valid termios, filled and set raw (the
-        // byte reaches the master as it is); one byte from a valid buffer;
+        // SAFETY: [ffi] zeroed bytes are a valid termios, filled and set raw
+        // (the byte reaches the master as it is); one byte from a valid buffer;
         // then the slave closed.
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
@@ -524,7 +514,7 @@ mod tests {
         let n = ptsnum(m).unwrap();
         let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY) as i32;
         assert!(s >= 0, "open_slave: {s}");
-        // SAFETY: valid descriptors and buffers.
+        // SAFETY: [ffi] valid descriptors and buffers.
         unsafe {
             assert_eq!(libc::write(s, b"hi\n".as_ptr().cast(), 3), 3);
             libc::close(s);

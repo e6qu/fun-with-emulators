@@ -313,7 +313,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// The address of `n` new counters, one after another.
 pub(crate) fn units(n: u64) -> u64 {
     let base = *AREA.get_or_init(|| {
-        // SAFETY: a fresh anonymous mapping, owned by nothing else.
+        // SAFETY: [ffi] a fresh anonymous mapping, owned by nothing else.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -334,7 +334,7 @@ pub(crate) fn units(n: u64) -> u64 {
 
 /// The count at counter `at`.
 fn count(at: u64) -> u64 {
-    // SAFETY: a counter of [`units`], in its mapping, which lives as long
+    // SAFETY: [ptr] a counter of [`units`], in its mapping, which lives as long
     // as the process; read as the translations add to it.
     unsafe { (*(at as *const AtomicU64)).load(Ordering::Relaxed) }
 }

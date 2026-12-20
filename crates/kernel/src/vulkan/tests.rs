@@ -15,7 +15,7 @@ fn seen(v: Vec<u64>) {
 
 fn run(index: usize, f: Function, w: &[u64]) -> (u64, Vec<u64>) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: `f` has command `index`'s type, and `w` its arguments.
+    // SAFETY: [ffi] `f` has command `index`'s type, and `w` its arguments.
     let r = unsafe { generated::call(index, f, &words(w)) };
     (r, SEEN.lock().unwrap().clone())
 }
@@ -389,7 +389,7 @@ fn moltenvk_is_told_no_heaps_after_the_programs_own_settings() {
     use super::objects::{no_heaps, with_setting};
     let setting_bytes = 32usize;
     let name_of = |setting: &[u8]| {
-        // SAFETY: a NUL-terminated name of a setting the test made.
+        // SAFETY: [ffi] a NUL-terminated name of a setting the test made.
         unsafe { std::ffi::CStr::from_ptr(word(setting, 8) as *const std::ffi::c_char) }
             .to_str()
             .unwrap()

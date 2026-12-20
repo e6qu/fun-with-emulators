@@ -36,7 +36,7 @@ impl Platform for HvPlatform {
     fn thread_pointer(&self) -> u64 {
         let mut v = 0;
         if let Some(id) = VCPU.with(Cell::get) {
-            // SAFETY: reading a system register of this thread's vCPU.
+            // SAFETY: [ffi] reading a system register of this thread's vCPU.
             hvf(|| unsafe { hv_vcpu_get_sys_reg(id, HV_SYS_REG_TPIDR_EL0, &mut v) });
         }
         v
@@ -44,7 +44,7 @@ impl Platform for HvPlatform {
 
     fn set_thread_pointer(&mut self, tp: u64) {
         if let Some(id) = VCPU.with(Cell::get) {
-            // SAFETY: writing a system register of this thread's vCPU.
+            // SAFETY: [ffi] writing a system register of this thread's vCPU.
             hvf(|| unsafe { hv_vcpu_set_sys_reg(id, HV_SYS_REG_TPIDR_EL0, tp) });
         }
     }
@@ -74,8 +74,8 @@ impl Platform for HvPlatform {
         mem::finish_lazy();
         teardown();
         record::exit(code);
-        // SAFETY: terminating the process, its VM gone.
-        unsafe { libc::_exit(code) }
+        // Terminating the process, its VM gone.
+        fwe_kernel::host::sys::_exit(code)
     }
 
     fn exit_thread(&mut self, code: i32) -> ! {
@@ -91,7 +91,7 @@ impl Platform for HvPlatform {
         mem::finish_lazy();
         teardown();
         record::Line::new().s("dies of host signal ").dec(sig as u64).emit();
-        // SAFETY: resetting the disposition, unblocking and raising `sig`
+        // SAFETY: [ffi] resetting the disposition, unblocking and raising `sig`
         // terminates the process with that signal.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
@@ -201,7 +201,7 @@ pub(super) fn stop_guest() -> GuestStopped {
         if RUNNING.load(SeqCst) <= mine {
             return GuestStopped(());
         }
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         unsafe { libc::usleep(20) };
     }
 }
@@ -223,13 +223,12 @@ pub(super) fn killed_by_group(e: i32) -> ! {
         .dec(e as u64)
         .emit();
     let msg = b"fwe: a change of an address space shared with other processes could not be made in this one: killed\n";
-    // SAFETY: writing a diagnostic to standard error.
-    unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+    fwe_kernel::host::sys::write(2, msg);
     fwe_kernel::fdgroup::leave();
     fwe_kernel::procreg::exiting(fwe_kernel::host::signal_to_linux(libc::SIGKILL) as i32);
     mem::finish_lazy();
     teardown();
-    // SAFETY: the VM is gone; the default action of SIGKILL ends the
+    // SAFETY: [ffi] the VM is gone; the default action of SIGKILL ends the
     // process.
     unsafe {
         libc::raise(libc::SIGKILL);
@@ -374,7 +373,7 @@ pub(super) fn pause_others() {
         if RUNNING.load(SeqCst) == 0 {
             return;
         }
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         unsafe { libc::usleep(20) };
     }
 }
@@ -447,8 +446,8 @@ fn stop_others(own: Option<hv_vcpu_t>) {
         }
     }
     if n > 0 {
-        // SAFETY: stopping other threads' vCPUs, which might be running and
-        // are not destroyed before this returns.
+        // SAFETY: [ffi] stopping other threads' vCPUs, which might be running
+        // and are not destroyed before this returns.
         unsafe { hv_vcpus_exit(ids.as_mut_ptr(), n as u32) };
     }
     STOPPING.fetch_sub(1, SeqCst);
@@ -470,7 +469,8 @@ fn retire_vcpu() {
         while STOPPING.load(SeqCst) != 0 {
             std::hint::spin_loop();
         }
-        // SAFETY: destroying this thread's own vCPU, which is not running.
+        // SAFETY: [ffi] destroying this thread's own vCPU, which is not
+        // running.
         unsafe { hv_vcpu_destroy(id) };
         if let Some(s) = slot {
             s.store(0, SeqCst);
@@ -499,8 +499,7 @@ pub(super) fn teardown() {
     }
     // One thread tears down: another that ends the process meanwhile
     // gives up its vCPU and waits for the end.
-    // SAFETY: plain host call.
-    let me = unsafe { libc::pthread_self() } as u64;
+    let me = fwe_kernel::host::sys::pthread_self() as u64;
     match TEARING.compare_exchange(0, me, SeqCst, SeqCst) {
         Ok(_) => {}
         // This thread faulted (or panicked) tearing down: the teardown
@@ -519,7 +518,7 @@ pub(super) fn teardown() {
     // was interrupted in aside).
     let mine = usize::from(IN_VM_CALL.with(Cell::get));
     while VM_CALLS.load(SeqCst) > mine {
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         unsafe { libc::usleep(50) };
     }
     let own = VCPU.with(Cell::get);
@@ -537,7 +536,7 @@ pub(super) fn teardown() {
             if live_vcpus().iter().all(|&v| Some(v) == own) {
                 break;
             }
-            // SAFETY: plain host call.
+            // SAFETY: [ffi] plain host call.
             unsafe { libc::usleep(500) };
         }
         rounds += 1;
@@ -551,8 +550,7 @@ pub(super) fn teardown() {
                 .s(" vCPUs of other threads")
                 .emit();
             let msg = b"fwe: the VM's teardown waits a second on vCPUs of other threads\n";
-            // SAFETY: writing a diagnostic to standard error.
-            unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+            fwe_kernel::host::sys::write(2, msg);
         }
     }
     retire_vcpu();
@@ -561,14 +559,13 @@ pub(super) fn teardown() {
 
 /// Destroy the VM, its vCPUs gone ([`teardown`]).
 fn destroy_vm() {
-    // SAFETY: destroying this process's VM, every vCPU gone.
+    // SAFETY: [ffi] destroying this process's VM, every vCPU gone.
     let rc = unsafe { hv_vm_destroy() };
     if rc == 0 {
         VM_LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     } else {
         let msg = b"fwe: the VM could not be destroyed before exit\n";
-        // SAFETY: writing a diagnostic to standard error.
-        unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+        fwe_kernel::host::sys::write(2, msg);
     }
 }
 
@@ -583,11 +580,11 @@ fn exit_thread(code: i32) -> ! {
         mem::finish_lazy();
         teardown();
         record::exit(code);
-        // SAFETY: terminating the process, its VM gone.
-        unsafe { libc::_exit(code) }
+        // Terminating the process, its VM gone.
+        fwe_kernel::host::sys::_exit(code)
     }
     retire_vcpu();
-    // SAFETY: ends the calling host thread; the process keeps running.
+    // SAFETY: [ffi] ends the calling host thread; the process keeps running.
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
 
@@ -602,7 +599,7 @@ fn park() -> ! {
         RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
     loop {
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         unsafe { libc::pause() };
     }
 }
@@ -610,7 +607,7 @@ fn park() -> ! {
 /// The handler for every signal the guest catches, and the wake signal:
 /// record it and stop this thread's vCPU, so the run loop delivers it.
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
-    // SAFETY: `info` is valid for SA_SIGINFO handlers.
+    // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
     landed(sig, || unsafe { host::signal_info(sig, info) });
 }
 
@@ -664,13 +661,13 @@ fn landed(sig: libc::c_int, info: impl FnOnce() -> thread::SigInfo) {
         }
     }
     if let Some(mut vcpu) = VCPU.with(Cell::get) {
-        // SAFETY: stopping this thread's own vCPU, if it is running.
+        // SAFETY: [ffi] stopping this thread's own vCPU, if it is running.
         unsafe { hv_vcpus_exit(&mut vcpu, 1) };
     }
 }
 
 fn install(sig: libc::c_int, flags: libc::c_int) {
-    // SAFETY: installing a fully initialized sigaction.
+    // SAFETY: [ffi] installing a fully initialized sigaction.
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = on_signal as *const () as usize;
@@ -704,11 +701,11 @@ fn set_host_signal(sig: u64, how: HostSignal) {
             }
             install(h, f);
         }
-        // SAFETY: resetting a disposition.
+        // SAFETY: [ffi] resetting a disposition.
         HostSignal::Default => unsafe {
             libc::signal(h, libc::SIG_DFL);
         },
-        // SAFETY: ignoring a signal.
+        // SAFETY: [ffi] ignoring a signal.
         HostSignal::Ignore => unsafe {
             libc::signal(h, libc::SIG_IGN);
         },
@@ -758,20 +755,22 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // from a fault already handled, whose instruction faults again if it
     // still does ([`crate::trap`]'s handler tells them apart so too).
     if matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers.
         let esr = unsafe { (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).es.esr };
         if !matches!((esr >> 26) & 0x3f, 0x20 | 0x21 | 0x22 | 0x24 | 0x25 | 0x26) {
-            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
             let code = unsafe { (*info).si_code };
             if code > 0 && code < 0x10000 {
                 return;
             }
-            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
             landed(sig, || unsafe { host::signal_info(sig, info) });
             return;
         }
     }
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let ss = unsafe { &mut (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).ss };
     if let Some(resume) = uaccess::fixup(ss.pc) {
         ss.pc = resume;
@@ -780,7 +779,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // A bug in fwe itself, or a signal from outside: take the VM down
     // before dying of it.
     teardown();
-    // SAFETY: the default action, and the signal raised again on this
+    // SAFETY: [ffi] the default action, and the signal raised again on this
     // thread, which blocks it until the handler returns: the process ends
     // of it then, whether or not an instruction faults again (a signal
     // another process sent has none).
@@ -794,7 +793,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
 /// relay, on the calling thread.
 fn block_guest_signals() {
     let mut all = host::host_sigset(u64::MAX);
-    // SAFETY: an initialized signal set.
+    // SAFETY: [ffi] an initialized signal set.
     unsafe {
         libc::sigaddset(&mut all, host::WAKE_SIGNAL);
         libc::sigaddset(&mut all, host::KILL_RELAY);
@@ -896,7 +895,7 @@ pub(super) fn become_vm_process() -> Result<(), String> {
             continue;
         }
         let Some(h) = host::signal_to_host(lsig) else { continue };
-        // SAFETY: querying the disposition into a zeroed sigaction.
+        // SAFETY: [ffi] querying the disposition into a zeroed sigaction.
         let ignored = unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
             libc::sigaction(h, std::ptr::null(), &mut old);
@@ -917,7 +916,7 @@ pub(super) fn become_vm_process() -> Result<(), String> {
     host::hold_wake(false);
     install(host::KILL_RELAY, 0);
     for sig in FAULT_SIGNALS {
-        // SAFETY: installing a fully initialized sigaction.
+        // SAFETY: [ffi] installing a fully initialized sigaction.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = on_fault as *const () as usize;
@@ -1175,7 +1174,7 @@ impl Vcpu {
         // Known as this thread's at once, so an end of the process during
         // the call destroys it.
         let rc = hvf(|| {
-            // SAFETY: out-parameters for a vCPU owned by this thread.
+            // SAFETY: [ffi] out-parameters for a vCPU owned by this thread.
             let rc = unsafe { hv_vcpu_create(&mut id, &mut exit, std::ptr::null_mut()) };
             if rc == 0 {
                 let at = TAKEN.with(Cell::take).expect("the slot taken for the vCPU");
@@ -1213,25 +1212,25 @@ impl Vcpu {
 
     fn get(&self, reg: hv_reg_t) -> u64 {
         let mut v = 0;
-        // SAFETY: reading a register of this thread's vCPU.
+        // SAFETY: [ffi] reading a register of this thread's vCPU.
         hvf(|| unsafe { hv_vcpu_get_reg(self.id, reg, &mut v) });
         v
     }
 
     fn set(&self, reg: hv_reg_t, v: u64) {
-        // SAFETY: writing a register of this thread's vCPU.
+        // SAFETY: [ffi] writing a register of this thread's vCPU.
         hvf(|| unsafe { hv_vcpu_set_reg(self.id, reg, v) });
     }
 
     fn get_sys(&self, reg: hv_sys_reg_t) -> u64 {
         let mut v = 0;
-        // SAFETY: reading a system register of this thread's vCPU.
+        // SAFETY: [ffi] reading a system register of this thread's vCPU.
         hvf(|| unsafe { hv_vcpu_get_sys_reg(self.id, reg, &mut v) });
         v
     }
 
     fn set_sys(&self, reg: hv_sys_reg_t, v: u64) {
-        // SAFETY: writing a system register of this thread's vCPU.
+        // SAFETY: [ffi] writing a system register of this thread's vCPU.
         hvf(|| unsafe { hv_vcpu_set_sys_reg(self.id, reg, v) });
     }
 
@@ -1247,7 +1246,7 @@ impl Vcpu {
             ..FpRegs::default()
         };
         for (i, v) in fp.v.iter_mut().enumerate() {
-            // SAFETY: reading a SIMD register of this thread's vCPU.
+            // SAFETY: [ffi] reading a SIMD register of this thread's vCPU.
             hvf(|| unsafe { hv_vcpu_get_simd_fp_reg(self.id, i as u32, v) });
         }
         r.fp = fp;
@@ -1269,8 +1268,8 @@ impl Vcpu {
         self.set(HV_REG_FPSR, r.fp.fpsr as u64);
         self.set(HV_REG_FPCR, r.fp.fpcr as u64);
         for (i, v) in r.fp.v.iter().enumerate() {
-            // SAFETY: writing a SIMD register of this thread's vCPU from 16
-            // readable bytes.
+            // SAFETY: [ffi] writing a SIMD register of this thread's vCPU from
+            // 16 readable bytes.
             hvf(|| unsafe { set_simd_fp_reg(self.id, i as u32, v) });
         }
     }
@@ -1281,13 +1280,13 @@ impl Vcpu {
 
     pub(super) fn vtimer_offset(&self) -> u64 {
         let mut offset = 0;
-        // SAFETY: reading this thread's vCPU's timer offset.
+        // SAFETY: [ffi] reading this thread's vCPU's timer offset.
         hvf(|| unsafe { hv_vcpu_get_vtimer_offset(self.id, &mut offset) });
         offset
     }
 
     fn set_vtimer_offset(&self, offset: u64) {
-        // SAFETY: setting this thread's vCPU's timer offset.
+        // SAFETY: [ffi] setting this thread's vCPU's timer offset.
         hvf(|| unsafe { hv_vcpu_set_vtimer_offset(self.id, offset) });
     }
 
@@ -1320,7 +1319,8 @@ impl Vcpu {
                 self.set(HV_REG_CPSR, 0x3c5);
             }
             host::set_signal_mask(&mask);
-            // SAFETY: plain host calls; `exit` is HVF's record for this vCPU.
+            // SAFETY: [ffi] plain host calls; `exit` is HVF's record for this
+            // vCPU.
             let (rc, exit) = unsafe {
                 IN_RUN.with(|r| r.set(true));
                 let rc = hvf(|| hv_vcpu_run(self.id));
@@ -1413,9 +1413,9 @@ impl Vcpu {
         // (CRn, Op1, Op2, Op0, CRm) of CNTPCT_EL0 and CNTPCTSS_EL0.
         if read && (key == (14, 3, 1, 3, 0) || key == (14, 3, 5, 3, 0)) {
             let mut offset = 0;
-            // SAFETY: reading this thread's vCPU's timer offset.
+            // SAFETY: [ffi] reading this thread's vCPU's timer offset.
             hvf(|| unsafe { hv_vcpu_get_vtimer_offset(self.id, &mut offset) });
-            // SAFETY: plain host call.
+            // SAFETY: [ffi] plain host call.
             let now = unsafe { mach_absolute_time() };
             if rt != 31 {
                 regs.x[rt] = now.wrapping_sub(offset);
@@ -1600,13 +1600,13 @@ pub(super) fn on_panic() {
 
 pub(super) fn fatal(msg: &str) -> ! {
     let line = format!("fwe: {msg}\n");
-    // SAFETY: writing a diagnostic to standard error.
+    // SAFETY: [ffi] writing a diagnostic to standard error.
     unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
     // Not synced: the VM is still alive.
     record::Line::new().s("fatal: ").bytes(msg.as_bytes()).emit_unsynced();
     teardown();
-    // SAFETY: exiting, the VM gone.
-    unsafe { libc::_exit(127) }
+    // Exiting, the VM gone.
+    fwe_kernel::host::sys::_exit(127)
 }
 
 /// `execve(path, argv, envp)`: re-execute fwe on the new program, which
@@ -1847,8 +1847,8 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
     crate::LIVE_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let arg = Box::into_raw(spawn).cast::<libc::c_void>();
     let mut handle: libc::pthread_t = 0;
-    // SAFETY: a detached pthread with the default stack; `thread_main` takes
-    // ownership of the boxed `Spawn`.
+    // SAFETY: [ffi] a detached pthread with the default stack; `thread_main`
+    // takes ownership of the boxed `Spawn`.
     let r = unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
         libc::pthread_attr_init(&mut attr);
@@ -1863,7 +1863,7 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
         r
     };
     if r != 0 {
-        // SAFETY: reclaiming the box the thread never received.
+        // SAFETY: [ptr] reclaiming the box the thread never received.
         drop(unsafe { Box::from_raw(arg.cast::<Spawn>()) });
         crate::LIVE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         thread::unregister(&pending);
@@ -1874,7 +1874,7 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
 }
 
 extern "C" fn thread_main(arg: *mut libc::c_void) -> *mut libc::c_void {
-    // SAFETY: `arg` is the `Spawn` box handed to `pthread_create`.
+    // SAFETY: [ptr] `arg` is the `Spawn` box handed to `pthread_create`.
     let spawn = unsafe { Box::from_raw(arg.cast::<Spawn>()) };
     thread::set_tid(spawn.tid);
     thread::adopt(&spawn.pending);
@@ -1936,8 +1936,8 @@ fn one_host_range(n: u64, i: usize, a: &[u64; 6]) -> bool {
 fn datagram(fd: i32) -> bool {
     let mut kind: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of the length given; a descriptor that
-    // is no socket fails.
+    // SAFETY: [ffi] a valid out-parameter of the length given; a descriptor
+    // that is no socket fails.
     let r = unsafe {
         libc::getsockopt(
             fd,
@@ -2069,7 +2069,8 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
         nr::RT_SIGTIMEDWAIT => {
             let want: u64 = uaccess::read(host_args[0]).unwrap_or(0);
             kernel().as_mut().unwrap().catch_for_wait(want);
-            // SAFETY: guest pointers, translated, reference guest memory.
+            // SAFETY: [guest] guest pointers, translated, reference guest
+            // memory.
             let r = unsafe {
                 fwe_kernel::signal::sigtimedwait(
                     host_args[0],
@@ -2082,7 +2083,8 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
             r
         }
         _ => {
-            // SAFETY: guest pointers, translated, reference guest memory.
+            // SAFETY: [guest] guest pointers, translated, reference guest
+            // memory.
             match unsafe { fwe_kernel::blocking_syscall(n, host_args) } {
                 Some(r) => r,
                 None => KERNEL.run_call(n, host_args),

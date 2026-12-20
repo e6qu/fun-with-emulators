@@ -110,10 +110,10 @@ impl Held {
     pub fn forget_in_child(self) {
         let held = std::mem::ManuallyDrop::new(self);
         HOLDING.set(false);
-        // SAFETY: the lock and its rank are each read out of `held` once;
+        // SAFETY: [ptr] the lock and its rank are each read out of `held` once;
         // `held` itself is never dropped or used again.
         unsafe { std::ptr::read(&held._lock) }.leave_held();
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         drop(unsafe { std::ptr::read(&held._rank) });
     }
 }

@@ -188,7 +188,7 @@ pub fn usable() -> bool {
 fn hv_support() -> bool {
     let mut v: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>();
-    // SAFETY: reading an int sysctl into a buffer of its size.
+    // SAFETY: [ffi] reading an int sysctl into a buffer of its size.
     let r = unsafe {
         libc::sysctlbyname(
             c"kern.hv_support".as_ptr(),
@@ -211,7 +211,7 @@ fn entitled() -> bool {
     /// `CS_OPS_ENTITLEMENTS_BLOB`: a blob header, then the XML plist.
     const CS_OPS_ENTITLEMENTS_BLOB: u32 = 7;
     let mut buf = vec![0u8; 64 * 1024];
-    // SAFETY: a buffer of its length, for this process's own signature.
+    // SAFETY: [ffi] a buffer of its length, for this process's own signature.
     let r = unsafe {
         csops(libc::getpid(), CS_OPS_ENTITLEMENTS_BLOB, buf.as_mut_ptr().cast(), buf.len())
     };

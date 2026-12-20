@@ -696,7 +696,7 @@ fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     };
     let (pargv, penv) = (ptrs(&cargv), ptrs(&cenv));
     fwe_kernel::timing::mark("starting again under the host's allocator");
-    // SAFETY: NUL-terminated strings in NULL-terminated arrays, all alive
+    // SAFETY: [ffi] NUL-terminated strings in NULL-terminated arrays, all alive
     // across the call; on success this process is replaced.
     unsafe { libc::execve(cexe.as_ptr(), pargv.as_ptr(), penv.as_ptr()) };
     eprintln!(

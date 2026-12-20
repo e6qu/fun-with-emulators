@@ -13,7 +13,7 @@ pub struct Ring {
     popped: AtomicUsize,
 }
 
-// SAFETY: one producer writes only the slots past what it pushed and one
+// SAFETY: [ptr] one producer writes only the slots past what it pushed and one
 // consumer reads only those pushed and not yet popped; the counters, stored
 // with release ordering after the slots and loaded with acquire ordering
 // before them, hand each slot from one to the other.
@@ -51,7 +51,7 @@ impl Ring {
         let n = samples.len().min(room);
         for (i, &s) in samples[..n].iter().enumerate() {
             let slot = &self.slots[pushed.wrapping_add(i) % self.capacity()];
-            // SAFETY: a slot past what was pushed and within the room the
+            // SAFETY: [ptr] a slot past what was pushed and within the room the
             // consumer has left: the consumer does not read it until the
             // count below hands it over.
             unsafe { *slot.get() = s };
@@ -76,7 +76,7 @@ impl Ring {
         let n = out.len().min(have);
         for (i, o) in out[..n].iter_mut().enumerate() {
             let slot = &self.slots[popped.wrapping_add(i) % self.capacity()];
-            // SAFETY: a slot pushed and not yet popped: the producer does
+            // SAFETY: [ptr] a slot pushed and not yet popped: the producer does
             // not write it again until the count below frees it.
             *o = unsafe { *slot.get() };
         }

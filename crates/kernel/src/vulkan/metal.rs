@@ -41,7 +41,7 @@ mod runtime {
 use runtime::{objc_getClass, objc_msgSend, sel_registerName};
 
 fn sel(name: &CStr) -> Sel {
-    // SAFETY: a NUL-terminated selector name.
+    // SAFETY: [ffi] a NUL-terminated selector name.
     unsafe { sel_registerName(name.as_ptr()) }
 }
 
@@ -87,7 +87,7 @@ pub unsafe fn row_alignment(device: Id, pixel_format: u64) -> u64 {
     if device.is_null() {
         return 0;
     }
-    // SAFETY: `minimumLinearTextureAlignmentForPixelFormat:` of an
+    // SAFETY: [ffi] `minimumLinearTextureAlignmentForPixelFormat:` of an
     // `MTLDevice`, called with its own signature.
     unsafe {
         let f: unsafe extern "C" fn(Id, Sel, u64) -> u64 =
@@ -108,9 +108,9 @@ pub unsafe fn buffer_on(device: Id, at: *mut c_void, len: u64) -> Id {
     if device.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: `newBufferWithBytesNoCopy:length:options:deallocator:` of an
-    // `MTLDevice`, called with its own signature (no deallocator: the
-    // memory is fwe's to unmap).
+    // SAFETY: [ffi] `newBufferWithBytesNoCopy:length:options:deallocator:` of
+    // an `MTLDevice`, called with its own signature (no deallocator: the memory
+    // is fwe's to unmap).
     unsafe {
         let f: unsafe extern "C" fn(Id, Sel, *mut c_void, u64, u64, Id) -> Id =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
@@ -143,7 +143,7 @@ pub unsafe fn texture_on(
     if buffer.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: the class's and objects' methods, each called with its own
+    // SAFETY: [ffi] the class's and objects' methods, each called with its own
     // signature; the descriptor is autoreleased, kept only for the call.
     unsafe {
         let class = objc_getClass(c"MTLTextureDescriptor".as_ptr());
@@ -182,7 +182,7 @@ pub unsafe fn release(object: Id) {
     if object.is_null() {
         return;
     }
-    // SAFETY: `release` of an object fwe owns, with its own signature.
+    // SAFETY: [ffi] `release` of an object fwe owns, with its own signature.
     unsafe {
         let f: unsafe extern "C" fn(Id, Sel) =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());

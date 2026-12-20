@@ -99,7 +99,7 @@ fn kernel() -> fwe_kernel::klock::Exclusive<'static, Option<fwe_kernel::Kernel<N
 /// trace file when the run traces to one (a process's standard error can
 /// lead nowhere: a sandbox's stub's). Async-signal-safe.
 pub(crate) fn report(message: &str) {
-    // SAFETY: `message` is a valid buffer of its length.
+    // SAFETY: [ffi] `message` is a valid buffer of its length.
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
     fwe_kernel::trace::write_raw(message.as_bytes());
 }
@@ -141,7 +141,7 @@ impl std::fmt::Write for Line {
 /// # Safety
 /// `addr` MUST be mapped if it is 4-byte aligned.
 unsafe fn insn(addr: u64) -> Option<u32> {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [guest] guaranteed by the caller.
     addr.is_multiple_of(4).then(|| unsafe { (addr as *const u32).read() })
 }
 
@@ -195,9 +195,8 @@ pub fn thread_reused() {
 
 /// Whether the host delivers `sig` to [`on_async`] (the guest catches it).
 fn caught(sig: libc::c_int) -> bool {
-    // SAFETY: zeroed bytes are a valid `sigaction`; this only reads it.
-    let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out parameter; no change is made.
+    let mut act: libc::sigaction = fwe_kernel::host::sys::zeroed();
+    // SAFETY: [ffi] a valid out parameter; no change is made.
     unsafe { libc::sigaction(sig, std::ptr::null(), &mut act) };
     act.sa_sigaction == on_async as *const () as usize
 }
@@ -235,7 +234,7 @@ fn reroute_parked(blocked: u64, glance: impl FnOnce() -> bool) {
         return;
     }
     let (now, hz): (u64, u64);
-    // SAFETY: reads of the virtual counter and its frequency, which macOS
+    // SAFETY: [asm] reads of the virtual counter and its frequency, which macOS
     // lets every thread read.
     unsafe {
         std::arch::asm!(
@@ -276,7 +275,7 @@ fn reroute_parked(blocked: u64, glance: impl FnOnce() -> bool) {
 /// Block every signal the guest can receive on this thread.
 fn block_async_signals() {
     let mut all = host::host_sigset(u64::MAX);
-    // SAFETY: `all` is an initialized signal set.
+    // SAFETY: [ffi] `all` is an initialized signal set.
     unsafe { libc::sigaddset(&mut all, host::WAKE_SIGNAL) };
     host::block_signals(&all);
     UNBLOCKED.with(|u| u.set(false));
@@ -296,7 +295,7 @@ fn reblock() {
 /// where macOS ends a process whose fault it holds blocked.
 fn unblock_access_faults() {
     let mut set = host::empty_sigset();
-    // SAFETY: `set` is an initialized signal set.
+    // SAFETY: [ffi] `set` is an initialized signal set.
     unsafe {
         libc::sigaddset(&mut set, libc::SIGSEGV);
         libc::sigaddset(&mut set, libc::SIGBUS);
@@ -367,11 +366,11 @@ pub fn set_tracing(on: bool) {
 /// # Safety
 /// `ctx` is the ucontext passed to the running handler.
 unsafe fn resume_guest(ctx: *mut libc::c_void) {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [shared] guaranteed by the caller.
     let uc = unsafe { &mut *(ctx as *mut Ucontext) };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if crate::small::active() {
-        // SAFETY: the handler's machine context.
+        // SAFETY: [shared] the handler's machine context.
         let ss = unsafe { &mut (*uc.uc_mcontext).ss };
         let pc = ss.pc;
         if !crate::jit::in_cache(pc) {
@@ -459,14 +458,14 @@ pub fn prepare_guest_entry(entry: &Regs) {
 /// jump would have but for the signal, which is delivered into them.
 fn finish_entry(mc: &Mcontext) -> Option<Regs> {
     let p = ENTRY.with(Cell::get);
-    // SAFETY: the entry's registers live on the entering thread's stack
+    // SAFETY: [ptr] the entry's registers live on the entering thread's stack
     // until its first call of fwe's, which forgets them ([`left_guest`]);
     // its jump zeroes their pc as it reads it.
     if p.is_null() || unsafe { (*p).pc } == 0 || !host_code(mc.ss.pc) {
         return None;
     }
     ENTRY.with(|e| e.set(std::ptr::null()));
-    // SAFETY: as above.
+    // SAFETY: [ptr] as above.
     let mut regs = unsafe { *p };
     // As the thread's state stands, for what the entry does not set.
     regs.pstate = mc.ss.cpsr as u64;
@@ -511,7 +510,7 @@ fn note_host_code() {
         fn _dyld_get_shared_cache_range(length: *mut usize) -> *const libc::c_void;
     }
     let mut len = 0usize;
-    // SAFETY: a valid out-parameter; dyld answers from its own state.
+    // SAFETY: [ffi] a valid out-parameter; dyld answers from its own state.
     let base = unsafe { _dyld_get_shared_cache_range(&mut len) } as u64;
     if base != 0 {
         SHARED_CACHE.0.store(base, Relaxed);
@@ -523,7 +522,8 @@ fn note_host_code() {
 /// fwe's, which the gate is too, from its first instruction to its last
 /// ([`crate::gate`]).
 fn guest_interrupted(ctx: *mut libc::c_void) -> bool {
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let pc = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).ss.pc };
     IN_GUEST.with(Cell::get) && !crate::gate::in_gate(pc) && !crate::gate::active()
 }
@@ -543,7 +543,8 @@ fn guest_interrupted(ctx: *mut libc::c_void) -> bool {
 extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     use fwe_abi::nr::*;
     use std::sync::atomic::Ordering::SeqCst;
-    // SAFETY: the gate passes this thread's block, which only it uses now.
+    // SAFETY: [ptr] the gate passes this thread's block, which only it uses
+    // now.
     let b = unsafe { &mut *b };
     left_guest();
     // `IN_GUEST` stays as it is: while the block is active, a signal's
@@ -559,7 +560,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     b.regs.pc = site;
     b.regs.x[18] = guest_x18();
     b.ran = 0;
-    // SAFETY: words of the stub that called the gate, mapped.
+    // SAFETY: [ptr] words of the stub that called the gate, mapped.
     if let Some(rt) = crate::rewrite::flush_reg(|a| unsafe { (a as *const u32).read() }, b.ret) {
         flush_line(if rt == 31 { 0 } else { b.regs.x[rt as usize] }, rt == 18);
         b.regs.pc = site + 4;
@@ -645,7 +646,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         let ctx = kernel().as_ref().unwrap().ipc_context();
         let r = fwe_kernel::ipcops::blocking(ctx, nr, args);
         KERNEL.finish(regs, nr, &args, r);
-    // SAFETY: guest pointers in `args` reference guest memory.
+    // SAFETY: [guest] guest pointers in `args` reference guest memory.
     } else if let Some(r) = unsafe { fwe_kernel::blocking_syscall(nr, args) } {
         KERNEL.finish(regs, nr, &args, r);
     } else {
@@ -705,7 +706,7 @@ fn flush_line(addr: u64, native: bool) {
         // which a stub through `x18` leaves to its translations).
         let mapped = !fwe_kernel::maps::record().areas_in(addr, addr.saturating_add(1)).is_empty();
         if mapped {
-            // SAFETY: a mapped line of the program's memory.
+            // SAFETY: [guest] a mapped line of the program's memory.
             unsafe { crate::prepare::flush_icache(addr & !(line - 1), line) };
         }
     }
@@ -722,7 +723,8 @@ fn flush_line(addr: u64, native: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn fwe_exit_call(b: *mut crate::gate::Block) -> u64 {
     use std::sync::atomic::Ordering::SeqCst;
-    // SAFETY: the gate passes this thread's block, which only it uses now.
+    // SAFETY: [ptr] the gate passes this thread's block, which only it uses
+    // now.
     let b = unsafe { &mut *b };
     if b.slot == 0 {
         b.slot = crate::quiesce::mine_addr();
@@ -760,13 +762,13 @@ fn x18_key() -> libc::pthread_key_t {
 /// per-thread slot rather than the hardware register (which macOS clears), so
 /// the slot, not the saved register, is the guest's value.
 pub fn guest_x18() -> u64 {
-    // SAFETY: reading this thread's value for a key fwe created.
+    // SAFETY: [ffi] reading this thread's value for a key fwe created.
     unsafe { libc::pthread_getspecific(x18_key()) as u64 }
 }
 
 /// Set the calling thread's guest `x18`.
 pub fn set_guest_x18(value: u64) {
-    // SAFETY: setting this thread's value for a key fwe created.
+    // SAFETY: [ffi] setting this thread's value for a key fwe created.
     unsafe { libc::pthread_setspecific(x18_key(), value as *const libc::c_void) };
 }
 
@@ -915,7 +917,8 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
     fwe_kernel::timing::signal(sig);
     left_guest();
     let in_guest = IN_GUEST.with(Cell::get);
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let pc = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).ss.pc };
     // macOS's siginfo does not tell a trap from a sent SIGTRAP (both have
     // code 0), so look at the instruction. Anything but a `brk` is a trap
@@ -926,7 +929,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
     // its thread gets back to it. fwe's own processes never send each other
     // the host's SIGTRAP: theirs goes through the mailbox, and a process's
     // own is recorded directly (`Kernel::sys_kill`).
-    // SAFETY: the thread was executing at `pc`, so it is mapped.
+    // SAFETY: [guest] the thread was executing at `pc`, so it is mapped.
     if !unsafe { insn(pc) }.is_some_and(is_brk) {
         fwe_kernel::timing::faulted(
             fwe_kernel::timing::Fault::Sent,
@@ -934,11 +937,12 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         );
         return;
     }
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
     // The exit gate's trap: the state the way out led to is in the block.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    // SAFETY: the thread was executing at `pc`, so it is mapped.
+    // SAFETY: [guest] the thread was executing at `pc`, so it is mapped.
     if crate::gate::in_gate(pc) && unsafe { insn(pc) } == Some(crate::gate::EXIT_GATE_TRAP) {
         fwe_kernel::timing::trapped(fwe_kernel::timing::Trap::ExitGate);
         let b = crate::gate::block().expect("the exit gate's thread has a block");
@@ -947,12 +951,12 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         let _host = HostCode::enter_blocked();
         settle(&mut regs);
         regs_to(mc, &regs);
-        // SAFETY: `ctx` is this handler's ucontext.
+        // SAFETY: [shared] `ctx` is this handler's ucontext.
         unsafe { resume_guest(ctx) };
         return;
     }
     // The gate's trap: the guest's state is in this thread's block.
-    // SAFETY: the thread was executing at `pc`, so it is mapped.
+    // SAFETY: [guest] the thread was executing at `pc`, so it is mapped.
     let from_gate = crate::gate::in_gate(pc) && unsafe { insn(pc) } == Some(crate::gate::GATE_TRAP);
     if from_gate {
         let b = crate::gate::block().expect("the gate's thread has a block");
@@ -970,7 +974,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
             let _host = HostCode::enter_blocked();
             settle(&mut regs);
             regs_to(mc, &regs);
-            // SAFETY: `ctx` is this handler's ucontext.
+            // SAFETY: [shared] `ctx` is this handler's ucontext.
             unsafe { resume_guest(ctx) };
             return;
         }
@@ -989,7 +993,8 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
 /// otherwise a `brk` that is not fwe's trap is the guest's own, and
 /// `in_guest` says whether guest code ran it.
 fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
     // A system call that cannot wait runs with signals still blocked,
     // unless a tracer or a seccomp filter can make it wait.
@@ -998,7 +1003,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         && !fwe_kernel::ptrace::stops_at_syscalls();
     let _host = if quick { HostCode::enter_blocked() } else { HostCode::enter() };
     // The saved pc is the trapping instruction for `brk`.
-    // SAFETY: the guest was executing at `pc`, so it is mapped.
+    // SAFETY: [guest] the guest was executing at `pc`, so it is mapped.
     if !known && unsafe { insn(mc.ss.pc) } != Some(TRAP) {
         // Not one of our system call traps: a guest `brk` is a SIGTRAP for
         // the guest; one in fwe's own code is fatal.
@@ -1015,7 +1020,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
             if delivered {
                 settle(&mut regs);
                 regs_to(mc, &regs);
-                // SAFETY: `ctx` is this handler's ucontext.
+                // SAFETY: [shared] `ctx` is this handler's ucontext.
                 unsafe { resume_guest(ctx) };
                 return;
             }
@@ -1027,8 +1032,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     regs.pc = guest_site(regs.pc);
     if kernel().is_none() {
         report("fwe: system call before the kernel was initialized\n");
-        // SAFETY: terminating the process.
-        unsafe { libc::_exit(127) }
+        fwe_kernel::host::sys::_exit(127)
     }
     reroute_parked(thread::mask(), || false);
     // A traced process stopping at system calls: the entry's stop, where
@@ -1060,7 +1064,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
             KERNEL.deliver_pending(&mut regs);
             settle(&mut regs);
             regs_to(mc, &regs);
-            // SAFETY: `ctx` is this handler's ucontext.
+            // SAFETY: [shared] `ctx` is this handler's ucontext.
             unsafe { resume_guest(ctx) };
             return;
         }
@@ -1099,7 +1103,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         }
         settle(&mut regs);
         regs_to(mc, &regs);
-        // SAFETY: `ctx` is this handler's ucontext.
+        // SAFETY: [shared] `ctx` is this handler's ucontext.
         unsafe { resume_guest(ctx) };
         return;
     }
@@ -1161,7 +1165,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         // A bad set is reported by the call itself.
         let want: u64 = fwe_kernel::uaccess::read(args[0]).unwrap_or(0);
         kernel().as_mut().unwrap().catch_for_wait(want);
-        // SAFETY: guest pointers in `args` reference guest memory.
+        // SAFETY: [guest] guest pointers in `args` reference guest memory.
         let r = unsafe { fwe_kernel::signal::sigtimedwait(args[0], args[1], args[2], args[3]) };
         {
             let mut guard = kernel();
@@ -1171,7 +1175,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         }
         KERNEL.deliver_pending(&mut regs);
     } else if let Some(r) = {
-        // SAFETY: guest pointers in `args` reference guest memory.
+        // SAFETY: [guest] guest pointers in `args` reference guest memory.
         unsafe { fwe_kernel::blocking_syscall(nr, args) }
     } {
         KERNEL.finish(&mut regs, nr, &args, r);
@@ -1185,7 +1189,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     }
     settle(&mut regs);
     regs_to(mc, &regs);
-    // SAFETY: `ctx` is this handler's ucontext.
+    // SAFETY: [shared] `ctx` is this handler's ucontext.
     unsafe { resume_guest(ctx) };
 }
 
@@ -1197,7 +1201,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
 /// interrupted by it.
 extern "C" fn on_async(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     fwe_kernel::timing::signal(sig);
-    // SAFETY: `info` is valid for SA_SIGINFO handlers.
+    // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
     let sent = || unsafe { host::signal_info(sig, info) };
     take_async(sig, sent, ctx, guest_interrupted(ctx));
 }
@@ -1271,15 +1275,16 @@ fn take_async(
             // take, woken; and this thread takes no more, the host's own
             // mask on it, which the handler's return sets, blocking all.
             thread::wake_others(host::WAKE_SIGNAL);
-            // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO
-            // handlers.
+            // SAFETY: [shared] the kernel passes a valid ucontext for
+            // SA_SIGINFO handlers.
             unsafe { (*(ctx as *mut Ucontext)).uc_sigmask = !0 };
             return;
         }
         // A system call made through the gate delivers it as it ends; one
         // on its way out starts that again, to look for it.
         crate::gate::note_signal();
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers.
         let ss = unsafe { &mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss };
         if let Some(to) = crate::gate::rewind(ss.pc) {
             ss.pc = to;
@@ -1293,7 +1298,8 @@ fn take_async(
     if kernel().is_none() {
         return;
     }
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
     // An entry into guest code under way finishes here, the signal
     // delivered into the guest's registers, not fwe's.
@@ -1305,7 +1311,7 @@ fn take_async(
     KERNEL.deliver_pending(&mut regs);
     settle(&mut regs);
     regs_to(mc, &regs);
-    // SAFETY: `ctx` is this handler's ucontext.
+    // SAFETY: [shared] `ctx` is this handler's ucontext.
     unsafe { resume_guest(ctx) };
 }
 
@@ -1328,7 +1334,7 @@ pub(crate) fn read_host<T: Copy + Default>(addr: u64) -> Option<T> {
         let mut v = T::default();
         let size = std::mem::size_of::<T>() as u64;
         let mut out = 0u64;
-        // SAFETY: copying `size` bytes into `v`, which has room for them.
+        // SAFETY: [ffi] copying `size` bytes into `v`, which has room for them.
         let r = unsafe {
             mach_vm_read_overwrite(mach_task_self_, addr, size, &mut v as *mut T as u64, &mut out)
         };
@@ -1387,7 +1393,7 @@ fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
 /// Set the host disposition of relayed Linux signal `sig`.
 pub fn set_host_signal(sig: u64, how: fwe_kernel::HostSignal) {
     let Some(h) = host::signal_to_host(sig) else { return };
-    // SAFETY: installing a fully initialized sigaction.
+    // SAFETY: [ffi] installing a fully initialized sigaction.
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         libc::sigfillset(&mut sa.sa_mask);
@@ -1571,15 +1577,16 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // other signal had come just before it. One another process sent is a
     // signal for the guest.
     if matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers.
         let esr = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).es.esr };
         if !matches!((esr >> 26) & 0x3f, 0x20 | 0x21 | 0x22 | 0x24 | 0x25 | 0x26) {
             fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Sent, began);
-            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
             if unsafe { (*info).si_code } > 0 && unsafe { (*info).si_code } < 0x10000 {
                 return;
             }
-            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
             take_async(
                 sig,
                 || unsafe { host::signal_info(sig, info) },
@@ -1592,8 +1599,8 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // An access through `x18` that the host zeroed meanwhile: its group
     // runs again (in a stub, a translation or the gate).
     if matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers;
-        // `info` is valid for them.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers; `info` is valid for them.
         let (ss, addr) =
             unsafe { (&mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss, (*info).si_addr() as u64) };
         if x18_restart(ss, addr) {
@@ -1603,13 +1610,14 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     }
     let in_guest = guest_interrupted(ctx);
     if in_guest {
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers.
         let ss = unsafe { &mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss };
         // The first run of a page of code whose preparation was left until
         // it runs: finished, and the guest runs on. Out of guest code while
         // it is (it allocates and takes a lock): a fork waits for it, never
         // suspends it holding them.
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
+        // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
         let addr = unsafe { (*info).si_addr() } as u64;
         let finished = {
             let _host = HostCode::enter_blocked();
@@ -1621,7 +1629,8 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         }
     }
     if !in_guest {
-        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+        // handlers.
         let ss = unsafe { &mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss };
         if let Some(resume) = fwe_kernel::uaccess::fixup(ss.pc) {
             // A guest pointer the kernel was copying through was bad: the
@@ -1633,8 +1642,8 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         // Anywhere else in fwe's own code (the kernel lock might be held):
         // fatal, reported without allocating (the allocator might be held).
         let (pc, fp, lr) = (ss.pc, ss.fp, ss.lr);
-        // SAFETY: `info` is valid for SA_SIGINFO handlers, and the kernel
-        // passes a valid ucontext for them.
+        // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers, and the
+        // kernel passes a valid ucontext for them.
         let (addr, esr) =
             unsafe { ((*info).si_addr() as u64, (*(*(ctx as *mut Ucontext)).uc_mcontext).es.esr) };
         let mut line = Line::new();
@@ -1662,16 +1671,17 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         unblock_access_faults();
         host
     };
-    // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
-    // SAFETY: `info` is valid for SA_SIGINFO handlers.
+    // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
     let addr = unsafe { (*info).si_addr() } as u64;
 
     // An `mrs` of a register Linux lets user space read and macOS traps
     // (`CTR_EL0`, the ID registers): the value is emulated.
     if let Some((rt, value)) = (sig == libc::SIGILL)
-        // SAFETY: a SIGILL's instruction was fetched, so `pc` is mapped (a
-        // fetch's fault can leave it unmapped).
+        // SAFETY: [guest] a SIGILL's instruction was fetched, so `pc` is mapped
+        // (a fetch's fault can leave it unmapped).
         .then(|| unsafe { insn(mc.ss.pc) })
         .flatten()
         .and_then(crate::hwcap::emulated_mrs)
@@ -1684,7 +1694,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         settle(&mut regs);
         regs_to(mc, &regs);
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
-        // SAFETY: `ctx` is this handler's ucontext.
+        // SAFETY: [shared] `ctx` is this handler's ucontext.
         unsafe { resume_guest(ctx) };
         return;
     }
@@ -1707,7 +1717,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // An access a 4 KiB page allows, refused by its host page, whose
     // other parts have other protections: carried out here.
     if crate::small::active() && !exec && matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
-        // SAFETY: the instruction that faulted on its data was fetched.
+        // SAFETY: [guest] the instruction that faulted on its data was fetched.
         if let Some(word) = unsafe { insn(mc.ss.pc) } {
             let mut regs = regs_from(mc);
             match crate::small::fault(addr, word, &mut regs, ZVA_BLOCK) {
@@ -1784,7 +1794,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     if delivered {
         settle(&mut regs);
         regs_to(mc, &regs);
-        // SAFETY: `ctx` is this handler's ucontext.
+        // SAFETY: [shared] `ctx` is this handler's ucontext.
         unsafe { resume_guest(ctx) };
         return;
     }
@@ -1806,7 +1816,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     fwe_kernel::procreg::ending(lsig as i32 | fwe_kernel::coredump::status_bit());
     let tracing = kernel().as_ref().is_some_and(|k| k.tracer.enabled);
     if tracing {
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
+        // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
         let addr = unsafe { (*info).si_addr() } as u64;
         // Read as the host copies: a fetch's fault leaves `pc` unmapped.
         let word = read_host::<u32>(mc.ss.pc).map_or(String::from("?"), |w| format!("{w:#010x}"));
@@ -1894,8 +1904,8 @@ extern "C" fn on_probe_signal(
 ) {
     let mode_was_on = X18Abi::get().is_some_and(|abi| abi.enabled());
     let _host = HostCode::enter();
-    // SAFETY: the kernel passes valid siginfo and ucontext for SA_SIGINFO
-    // handlers.
+    // SAFETY: [shared] the kernel passes valid siginfo and ucontext for
+    // SA_SIGINFO handlers.
     let (code, addr, mc) = unsafe {
         ((*info).si_code, (*info).si_addr() as u64, &*(*(ctx as *mut Ucontext)).uc_mcontext)
     };
@@ -1906,8 +1916,7 @@ extern "C" fn on_probe_signal(
          esr {:#x}, far {:#x}, x18 {:#x}, lr {:#x}, custom x18 ABI on: {mode_was_on}\n",
         mc.ss.pc, mc.es.esr, mc.es.far, mc.ss.x[18], mc.ss.lr
     ));
-    // SAFETY: terminating the probe process.
-    unsafe { libc::_exit(99) }
+    fwe_kernel::host::sys::_exit(99)
 }
 
 /// Report synchronous signals during host probes instead of dying silently.
@@ -1919,7 +1928,7 @@ pub fn install_probe_reporter() {
 }
 
 fn restore_default(sig: libc::c_int) {
-    // SAFETY: resetting a signal disposition.
+    // SAFETY: [ffi] resetting a signal disposition.
     unsafe { libc::signal(sig, libc::SIG_DFL) };
 }
 
@@ -1959,15 +1968,14 @@ fn report_frames(pc: u64, lr: u64, fp: u64) {
         }
         // A return address is named by its call, the instruction before it.
         let named = if k == 0 { at } else { at - 4 };
-        // SAFETY: zeroed is a valid `Dl_info`, which dladdr fills.
-        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-        // SAFETY: dladdr reads only `info`, which it fills.
+        let mut info: libc::Dl_info = fwe_kernel::host::sys::zeroed();
+        // SAFETY: [ffi] dladdr reads only `info`, which it fills.
         let found = unsafe { libc::dladdr(named as *const libc::c_void, &mut info) } != 0;
         let cstr = |p: *const libc::c_char| {
             if p.is_null() {
                 ""
             } else {
-                // SAFETY: dladdr's names are C strings that live as long
+                // SAFETY: [ffi] dladdr's names are C strings that live as long
                 // as their images.
                 unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap_or("?")
             }
@@ -2010,7 +2018,7 @@ fn report_frames(pc: u64, lr: u64, fp: u64) {
 /// fwe would have handled.
 fn end_by_fault(sig: libc::c_int) {
     restore_default(sig);
-    // SAFETY: plain host call; the signal is blocked in its own handler,
+    // SAFETY: [ffi] plain host call; the signal is blocked in its own handler,
     // and taken as it returns.
     unsafe { libc::raise(sig) };
 }
@@ -2019,8 +2027,8 @@ fn install(
     sig: libc::c_int,
     handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void),
 ) {
-    // SAFETY: installing a handler with a fully initialized sigaction. All
-    // signals are blocked while it starts (see the module comment).
+    // SAFETY: [ffi] installing a handler with a fully initialized sigaction.
+    // All signals are blocked while it starts (see the module comment).
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = handler as usize;
@@ -2053,7 +2061,7 @@ thread_local! {
 pub fn forked_thread_altstack() {
     let kept = ALTSTACK.with(Cell::get);
     let sp: u64;
-    // SAFETY: reads the stack pointer, nothing else.
+    // SAFETY: [asm] reads the stack pointer, nothing else.
     unsafe { std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
     if kept != 0 && !(kept..kept + SIGNAL_STACK_SIZE as u64).contains(&sp) {
         use_altstack(kept);
@@ -2075,14 +2083,14 @@ pub fn use_altstack(stack: u64) {
         ss_size: SIGNAL_STACK_SIZE,
         ss_flags: 0,
     };
-    // SAFETY: a mapping of the signal stack's size, this thread's alone.
+    // SAFETY: [ffi] a mapping of the signal stack's size, this thread's alone.
     assert_eq!(unsafe { libc::sigaltstack(&ss, std::ptr::null_mut()) }, 0, "sigaltstack failed");
     ALTSTACK.with(|a| a.set(stack));
 }
 
 /// This thread's signal stack, if it has one.
 pub fn altstack_mapping() -> Option<u64> {
-    // SAFETY: querying this thread's signal stack into a zeroed stack_t.
+    // SAFETY: [ffi] querying this thread's signal stack into a zeroed stack_t.
     unsafe {
         let mut old: libc::stack_t = std::mem::zeroed();
         (libc::sigaltstack(std::ptr::null(), &mut old) == 0 && old.ss_flags & libc::SS_DISABLE == 0)

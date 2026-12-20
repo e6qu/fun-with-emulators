@@ -60,8 +60,7 @@ impl Clock {
         match self {
             Clock::Host(id) => {
                 let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                // SAFETY: a valid out-parameter.
-                (unsafe { libc::clock_gettime(id, &mut ts) } == 0)
+                (crate::host::sys::clock_gettime(id, &mut ts) == 0)
                     .then(|| ts.tv_sec.max(0) as u64 * NS + ts.tv_nsec as u64)
             }
             Clock::Thread(tid) => crate::thread::host_state(tid).map(|(u, s, _)| u + s),
@@ -134,7 +133,7 @@ fn notify() -> std::sync::MutexGuard<'static, Vec<Option<Notify>>> {
 fn wake() {
     let w = WAKE_W.load(Ordering::Acquire);
     if w >= 0 {
-        // SAFETY: a byte from a valid buffer to fwe's pipe; a full pipe
+        // SAFETY: [ffi] a byte from a valid buffer to fwe's pipe; a full pipe
         // already wakes the thread.
         unsafe { libc::write(w, [1u8].as_ptr().cast(), 1) };
     }
@@ -146,18 +145,14 @@ fn start_thread() {
         return;
     }
     let mut p = [-1i32; 2];
-    // SAFETY: a valid out-array.
-    if unsafe { libc::pipe(p.as_mut_ptr()) } != 0 {
+    if crate::host::sys::pipe(&mut p) != 0 {
         return;
     }
     let (Ok(r), Ok(w)) = (crate::fdtable::reserve(p[0]), crate::fdtable::reserve(p[1])) else {
         return;
     };
-    // SAFETY: fwe's own pipe, made non-blocking.
-    unsafe {
-        libc::fcntl(r, libc::F_SETFL, libc::O_NONBLOCK);
-        libc::fcntl(w, libc::F_SETFL, libc::O_NONBLOCK);
-    }
+    crate::host::sys::fcntl(r, libc::F_SETFL, libc::O_NONBLOCK);
+    crate::host::sys::fcntl(w, libc::F_SETFL, libc::O_NONBLOCK);
     WAKE_R.store(r, Ordering::Release);
     WAKE_W.store(w, Ordering::Release);
     let _ = crate::host::with_signals_blocked(|| {
@@ -178,17 +173,15 @@ fn run(r: i32) {
             // Soon: sleep it out (the pipe's wait counts milliseconds).
             Some(ns) if ns < 2_000_000 => {
                 let ts = libc::timespec { tv_sec: 0, tv_nsec: ns as libc::c_long };
-                // SAFETY: a valid request; no remainder wanted.
+                // SAFETY: [ffi] a valid request; no remainder wanted.
                 unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
             }
             _ => {
                 let ms = wait.map_or(-1, |ns| (ns / 1_000_000).min(i32::MAX as u64) as i32);
                 let mut p = libc::pollfd { fd: r, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd.
-                unsafe { libc::poll(&mut p, 1, ms) };
+                crate::host::sys::poll(std::slice::from_mut(&mut p), ms);
                 let mut buf = [0u8; 64];
-                // SAFETY: draining fwe's own non-blocking pipe into a buffer.
-                while unsafe { libc::read(r, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+                while crate::host::sys::read(r, &mut buf) > 0 {}
             }
         }
     }
@@ -243,7 +236,7 @@ fn raise(id: usize, n: &Notify) {
         if let Some(host) = crate::thread::post_thread(n.tid, n.signo, info)
             && host != 0 as libc::pthread_t
         {
-            // SAFETY: a registered thread of this process.
+            // SAFETY: [ffi] a registered thread of this process.
             unsafe { libc::pthread_kill(host, crate::host::WAKE_SIGNAL) };
         }
     } else {
@@ -305,8 +298,7 @@ pub fn forked_child() {
     }
     for fd in [WAKE_R.swap(-1, Ordering::AcqRel), WAKE_W.swap(-1, Ordering::AcqRel)] {
         if fd >= 0 {
-            // SAFETY: fwe's inherited pipe end, no longer used here.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 }

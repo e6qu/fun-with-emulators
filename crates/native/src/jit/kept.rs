@@ -97,7 +97,7 @@ struct Seg {
 
 impl Seg {
     fn bytes(&self) -> &[u8] {
-        // SAFETY: a private copy of the file, read-only, which nothing
+        // SAFETY: [ptr] a private copy of the file, read-only, which nothing
         // writes.
         unsafe { self.map.bytes() }
     }
@@ -644,14 +644,13 @@ fn part_dir(p: Part) -> Option<Vec<u8>> {
 fn build_id() -> [u8; 16] {
     static ID: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
     *ID.get_or_init(|| {
-        // SAFETY: zeroed is a valid `Dl_info`; dladdr fills it for an
+        let mut info: libc::Dl_info = fwe_kernel::host::sys::zeroed();
+        // SAFETY: [ffi] zeroed is a valid `Dl_info`; dladdr fills it for an
         // address of this image.
-        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
         let found = unsafe { libc::dladdr(build_id as *const libc::c_void, &mut info) } != 0;
         assert!(found && !info.dli_fbase.is_null(), "fwe's own image not found");
         let header = info.dli_fbase as *const u32;
-        // SAFETY: a mapped Mach-O header and its load commands, read as
+        // SAFETY: [ptr] a mapped Mach-O header and its load commands, read as
         // the loader laid them out: `mach_header_64` is 8 words, then
         // commands of (cmd, cmdsize, ...).
         unsafe {

@@ -251,9 +251,8 @@ fn range(fd: i32, lock: &fwe_abi::Flock, size: u64) -> Result<(u64, u64), i32> {
     let base: i64 = match lock.l_whence as u64 {
         fcntl::SEEK_SET => 0,
         fcntl::SEEK_CUR => {
-            // SAFETY: plain host call; the host keeps the description's
-            // position.
-            let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+            // The host keeps the description's position.
+            let pos = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
             if pos < 0 {
                 return Err(crate::host::errno_to_linux(crate::host::last_errno()));
             }
@@ -311,8 +310,7 @@ pub fn set(fd: i32, cmd: u64, lock: &fwe_abi::Flock) -> Option<i64> {
     };
     // A lock to read is taken through a descriptor that reads, one to
     // write through one that writes.
-    // SAFETY: plain host call on the guest's descriptor.
-    let mode = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE;
+    let mode = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE;
     let refused = match lock.l_type {
         fcntl::F_RDLCK => mode == libc::O_WRONLY,
         fcntl::F_WRLCK => mode == libc::O_RDONLY,
