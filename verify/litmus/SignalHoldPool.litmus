@@ -1,7 +1,7 @@
 AArch64 SignalHoldPool
 "admits marks the hold, then reads the pool's count; dequeue lowers it (relaxed), uncount lowers the count, then room_freed takes the mark"
 {
-pool=1; count=1;
+uint64_t pool=1; uint64_t count=1;
 0:X1=held; 0:X3=pool;
 1:X0=-1; 1:X1=held; 1:X3=pool; 1:X6=count;
 }

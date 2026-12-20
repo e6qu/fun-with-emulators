@@ -1,7 +1,7 @@
 AArch64 SignalHold
 "admits marks the hold, then reads the count; uncount lowers the count, then room_freed takes the mark"
 {
-count=1;
+uint64_t count=1;
 0:X1=held; 0:X3=count;
 1:X0=-1; 1:X1=held; 1:X3=count;
 }
