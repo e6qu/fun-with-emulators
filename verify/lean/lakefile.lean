@@ -7,6 +7,10 @@ open Lake DSL
 require aeneas from git
   "https://github.com/AeneasVerif/aeneas.git" @ "ab0f2177190919e93e9ad19ede397c239ab229eb" / "backends/lean"
 
+-- The model of the AArch64 instructions the system-call gate runs
+-- (verify/arm), which Fwe/Gate's proofs are on.
+require arm from ".." / "arm"
+
 package fwe where
   leanOptions := #[⟨`autoImplicit, false⟩]
 

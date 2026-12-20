@@ -218,6 +218,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # The model of the instructions the system-call gate's proofs are on
+      # (verify/arm), run against this machine (tools/arm-cosim.py).
+      - name: The instructions' model against the hardware
+        if: ${{ !cancelled() }}
+        run: tools/check-lean.sh cosim
       - name: Traces of the specs' steps, checked against the specs
         if: ${{ !cancelled() }}
         run: |
