@@ -417,9 +417,12 @@ impl<P: Platform> Kernel<P> {
         });
         let ino = match made {
             Ok(ino) => ino,
-            // Made meanwhile, by another: opened as it is.
+            // Made meanwhile, by another: opened as it is, with `O_CREAT`
+            // still, as Linux's open makes it again if it is gone again
+            // before the look (another process's unlink, SQLite's of its
+            // log as it closes the database).
             Err(errno::EEXIST) if flags & fcntl::O_EXCL == 0 => {
-                return self.store_open(r, d, flags & !fcntl::O_CREAT, mode, slash);
+                return self.store_open(r, d, flags, mode, slash);
             }
             Err(e) => return err(e),
         };

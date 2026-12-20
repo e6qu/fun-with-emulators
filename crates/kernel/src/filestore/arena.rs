@@ -242,7 +242,7 @@ pub struct Mem<'a> {
     /// What this change gave back: taken again, still kept when written.
     freed: Vec<(u64, u64)>,
     /// Large allocations this change gave back, whose pages go back to the
-    /// host once it is made.
+    /// host once it is made (those still free then).
     give_back: Vec<(u64, u64)>,
 }
 
@@ -253,9 +253,30 @@ impl Drop for Mem<'_> {
         // pages given back (still under the lock).
         h.journal.store(0, SeqCst);
         h.changing.store(0, SeqCst);
-        for &(off, size) in &self.give_back {
-            // SAFETY: [shared] whole pages of the mapping, free now.
-            unsafe { super::data::give_back(self.arena.raw(off).cast(), size as usize) };
+        // Of what it gave back, the pages still free: in a run, but for the
+        // run's first page, which holds the run's own words (the next run,
+        // its length). Pages taken again by the same change, and the words
+        // of a run written after it was given back, stay as they are.
+        if !self.give_back.is_empty() {
+            let mut at = h.runs.load(SeqCst);
+            while at != 0 {
+                let (next, len) = (self.u64_at(at), self.u64_at(at + 8));
+                let (first, end) = (at + PAGE, at + len * PAGE);
+                for &(off, size) in &self.give_back {
+                    let (from, to) = (first.max(off), end.min(off + size));
+                    if from < to {
+                        // SAFETY: [shared] whole pages of the mapping, in a
+                        // free run and none of its words.
+                        unsafe {
+                            super::data::give_back(
+                                self.arena.raw(from).cast(),
+                                (to - from) as usize,
+                            )
+                        };
+                    }
+                }
+                at = next;
+            }
         }
         let me = h as *const Header as usize;
         LOCKED.with(|l| l.borrow_mut().retain(|&a| a != me));
@@ -550,6 +571,46 @@ mod tests {
         assert_eq!(b.lock().root(3), 77);
         Arena::remove(id);
         assert!(Arena::open(id, false).is_err());
+    }
+
+    /// What a change frees goes back to the host only once the change is
+    /// made, and only what is still free then: runs freed apart are each
+    /// given out again (their words, in their first page, kept), and a run
+    /// taken again by the change that freed it keeps what it wrote there.
+    #[test]
+    fn runs_given_back_stay_whole_and_taken_again_keep_their_bytes() {
+        let (id, a) = fresh();
+        let (x, y, z) = {
+            let mut m = a.lock();
+            let x = m.alloc(2 << 20).unwrap();
+            let y = m.alloc(2 << 20).unwrap();
+            let z = m.alloc(2 << 20).unwrap();
+            m.bytes_mut(y, 4).copy_from_slice(b"keep");
+            (x, y, z)
+        };
+        // Two runs, apart: the first's words lead to the second.
+        {
+            let mut m = a.lock();
+            m.free(x, 2 << 20);
+            m.free(z, 2 << 20);
+        }
+        let bump = a.header().bump.load(SeqCst);
+        {
+            let mut m = a.lock();
+            assert_eq!(m.alloc(2 << 20).unwrap(), x);
+            assert_eq!(m.alloc(2 << 20).unwrap(), z);
+            assert_eq!(m.bytes(y, 4), b"keep");
+        }
+        assert_eq!(a.header().bump.load(SeqCst), bump, "both runs given out again");
+        // Freed and taken again in one change: what it wrote stays.
+        {
+            let mut m = a.lock();
+            m.free(z, 2 << 20);
+            assert_eq!(m.alloc(2 << 20).unwrap(), z);
+            m.bytes_mut(z + PAGE * 3, 5).copy_from_slice(b"again");
+        }
+        assert_eq!(a.lock().bytes(z + PAGE * 3, 5), b"again");
+        Arena::remove(id);
     }
 
     /// A lock its holder died holding is taken over, and the change it was

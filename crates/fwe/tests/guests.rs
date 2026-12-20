@@ -3023,6 +3023,21 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
     );
 }
 
+/// An open with `O_CREAT` of a name in `/tmp` (fwe's store) that other
+/// processes make and remove at once never fails for want of the file, as
+/// on Linux (`guests/c/ocreatrace.c`): one that found the file made by
+/// another, then gone, makes it again (SQLite opened its log read-only
+/// when one failed so).
+#[test]
+fn an_open_that_creates_never_finds_no_file() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "ocreatrace",
+        &[],
+        "opens with O_CREAT that found no file: 0; that failed otherwise: 0\n",
+    );
+}
+
 /// The shared futex table's steps as processes take them: waiters woken,
 /// moved to another word and woken there, a wait that times out, a
 /// priority-inheritance lock handed over (`guests/c/futexspec.c`). With
