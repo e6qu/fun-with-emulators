@@ -51,6 +51,7 @@ tools/check-tla.sh              # TLA+ specs of verify/tla, checked by TLC
 tools/gen-lean.sh               # translate crates/seccomp, crates/pageprot, crates/addrspace to Lean (Charon, Aeneas)
 tools/check-lean.sh             # the Lean proofs of verify/lean, of that translation
 node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
+python3 tools/check-unsafe.py   # each unsafe block's `// SAFETY: [class]` comment
 python3 tools/check-links.py    # links and #anchors between the documents
 python3 tools/doc-blocks.py check  # each shell block of the README and guide says how CI runs it
 python3 tools/gen-abi.py        # regenerate crates/abi/src/generated.rs
@@ -153,7 +154,27 @@ updated by [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)):
 
 ## Conventions
 
-- Every `unsafe` block MUST have a `// SAFETY:` comment.
+- Every `unsafe` block and `unsafe impl` MUST have a `// SAFETY: [class]`
+  comment, whose class says what its soundness rests on
+  (`tools/check-unsafe.py` checks it):
+  - `ffi`: a host or foreign call; the comment states the contract kept.
+  - `ptr`: raw pointers into fwe's own memory (`from_raw_parts`, pointer
+    reads and writes, `transmute`).
+  - `guest`: the guest's memory.
+  - `shared`: memory shared with other processes, the host kernel or
+    signal handlers.
+  - `asm`: inline assembly, or machine code fwe writes and runs; a block
+    holding `asm!` MUST be tagged `asm`.
+  - `speed`: an unchecked form where the checked one costs, written
+    `[speed: BENCHMARK]` with the benchmark that shows the cost.
+- A host call that is memory-safe given integers and the caller's own
+  references and slices (`close`, `fstat`, `read` into a slice, `fcntl`
+  with an integer argument...) has a safe wrapper in
+  `fwe_kernel::host::sys` (`crates/kernel/src/host/sys.rs`), which
+  returns what the host call returns. A call site SHOULD use it, with no
+  `unsafe`, and SHOULD take a plain C structure zeroed for the host to
+  fill from `host::sys::zeroed`; such a call without a wrapper yet gets
+  one there.
 - Linux ABI values live in `crates/abi`; host translation lives in
   `crates/kernel/src/host.rs`.
 - Unit tests MUST NOT interfere with one another: a test whose work
