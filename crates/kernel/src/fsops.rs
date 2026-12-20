@@ -3958,8 +3958,7 @@ impl<P: Platform> Kernel<P> {
         name: &CString,
     ) -> Result<(CString, crate::xattr::Kind), i32> {
         let mut st: libc::stat = zeroed_stat();
-        if crate::host::sys::fstatat(dir.as_raw_fd(), &name, &mut st, libc::AT_SYMLINK_NOFOLLOW)
-            != 0
+        if crate::host::sys::fstatat(dir.as_raw_fd(), name, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0
         {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }

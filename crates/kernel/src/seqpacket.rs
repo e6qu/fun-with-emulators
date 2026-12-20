@@ -141,7 +141,7 @@ fn lock_of(fd: i32) -> Arc<Mutex<()>> {
     let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     // Those of sockets no thread is using go.
     locks.retain(|_, l| Arc::strong_count(l) > 1);
-    locks.entry(st.st_ino as u64).or_default().clone()
+    locks.entry(st.st_ino).or_default().clone()
 }
 
 fn nonblocking(fd: i32, host_flags: i32) -> bool {
@@ -336,7 +336,9 @@ fn read_exact(
             return Err(e);
         }
         if got == 0 && msg.msg_controllen != 0 {
-            (clen, cflags) = (msg.msg_controllen as usize, msg.msg_flags);
+            #[allow(clippy::unnecessary_cast)] // socklen_t on macOS, usize on Linux
+            let len = msg.msg_controllen as usize;
+            (clen, cflags) = (len, msg.msg_flags);
         }
         if r == 0 {
             break;

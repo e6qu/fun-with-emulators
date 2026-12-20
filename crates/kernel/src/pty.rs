@@ -213,7 +213,12 @@ fn hold_slave(path: &[u8]) -> Result<i32, i32> {
 /// The host device number `fd` is open on (0 if `fstat` fails).
 fn rdev_of(fd: i32) -> u64 {
     let mut st: libc::stat = crate::host::sys::zeroed();
-    if crate::host::sys::fstat(fd, &mut st) == 0 { st.st_rdev as u64 } else { 0 }
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
+        return 0;
+    }
+    #[allow(clippy::unnecessary_cast)] // dev_t is 32 bits on macOS, 64 on Linux
+    let rdev = st.st_rdev as u64;
+    rdev
 }
 
 /// The host slave devices a guest has opened since their master was made,

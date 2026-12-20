@@ -433,7 +433,7 @@ fn identity(fd: i32) -> Option<(u64, u64)> {
     if crate::host::sys::fstat(fd, &mut st) != 0 {
         return None;
     }
-    let id = (crate::host::dev_of(&st), st.st_ino as u64);
+    let id = (crate::host::dev_of(&st), st.st_ino);
     if depth > 0 {
         SEEN.with(|m| {
             let mut all = m.get();

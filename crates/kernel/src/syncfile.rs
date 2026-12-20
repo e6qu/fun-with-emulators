@@ -87,7 +87,7 @@ pub fn signaled() -> Result<i32, i32> {
 /// inode (`None` if the host tells neither).
 pub fn id(fd: i32) -> Option<(u64, u64)> {
     let mut st: libc::stat = crate::host::sys::zeroed();
-    (crate::host::sys::fstat(fd, &mut st) == 0).then_some((st.st_dev as u64, st.st_ino))
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some((crate::host::dev_of(&st), st.st_ino))
 }
 
 /// Whether sync file `fd` (any descriptor of one) is signaled, waiting for

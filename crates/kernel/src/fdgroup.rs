@@ -589,7 +589,9 @@ fn receive(s: i32, data: &mut [u8], flags: libc::c_int) -> Option<(usize, Vec<u8
     if n < 0 {
         return None;
     }
-    ctl.truncate(m.msg_controllen as usize);
+    #[allow(clippy::unnecessary_cast)] // socklen_t on macOS, usize on Linux
+    let len = m.msg_controllen as usize;
+    ctl.truncate(len);
     Some((n as usize, ctl))
 }
 

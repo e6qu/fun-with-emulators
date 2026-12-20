@@ -1873,7 +1873,7 @@ impl Fs {
             libc::S_IFSOCK => {
                 // Named as other processes see it ([`crate::procpid::socket_id`]).
                 let id = crate::procpid::socket_id(crate::host::pid(), fd);
-                return format!("socket:[{}]", id.unwrap_or(st.st_ino as u64)).into_bytes();
+                return format!("socket:[{}]", id.unwrap_or(st.st_ino)).into_bytes();
             }
             _ => {}
         }

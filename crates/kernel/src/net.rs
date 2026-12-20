@@ -1243,7 +1243,7 @@ pub(crate) static SOCKETS: std::sync::Mutex<Vec<(u64, SocketInode)>> =
 
 fn inode(fd: i32) -> Option<u64> {
     let mut st: libc::stat = crate::host::sys::zeroed();
-    (crate::host::sys::fstat(fd, &mut st) == 0).then_some(st.st_ino as u64)
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some(st.st_ino)
 }
 
 /// Socket `fd` was made or accepted by this process, as its file-system
@@ -3836,10 +3836,11 @@ pub fn linux_send_error(nr: u64, fd: i32, r: i64) -> i64 {
     }
     // A full socket buffer the host calls out of buffers: Linux's `EAGAIN`
     // for a socket that does not wait.
-    if sends && r == err(errno::ENOBUFS) {
-        if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
-            return err(errno::EAGAIN);
-        }
+    if sends
+        && r == err(errno::ENOBUFS)
+        && crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0
+    {
+        return err(errno::EAGAIN);
     }
     r
 }
