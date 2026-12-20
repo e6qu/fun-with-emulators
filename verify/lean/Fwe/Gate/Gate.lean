@@ -98,9 +98,11 @@ theorem Layout.ne_base {ctx : Ctx} {s : State} {B : Word} (L : Layout ctx s B) :
     symAt ctx 0 ≠ B ∧ symAt ctx 1 ≠ B ∧ symAt ctx 2 ≠ B ∧
     tsd s + s.mem (symAt ctx 0) ≠ B ∧ tsd s + s.mem (symAt ctx 1) ≠ B ∧
     tsd s + s.mem (symAt ctx 2) ≠ B := by
-  have h := fun (f : ∀ k, k < 840 → _ ≠ B + BitVec.ofNat 64 k) => f 0 (by decide)
-  simp only [BitVec.ofNat_eq_ofNat, BitVec.add_zero] at h
-  exact ⟨h L.apart0, h L.apart1, h L.apart2, h L.apartG, h L.apartX0, h L.apartX30⟩
+  have e : ∀ a, (∀ k, k < 840 → a ≠ B + BitVec.ofNat 64 k) → a ≠ B := by
+    intro a f
+    have h := f 0 (by decide)
+    simpa using h
+  exact ⟨e _ L.apart0, e _ L.apart1, e _ L.apart2, e _ L.apartG, e _ L.apartX0, e _ L.apartX30⟩
 
 theorem gate_saves (ctx : Ctx) (s : State) (B : Word) (hpc : s.pc = 0) (L : Layout ctx s B) :
     (run ctx gate (at_call + 1) s).elim False (fun r =>
@@ -114,9 +116,10 @@ theorem gate_saves (ctx : Ctx) (s : State) (B : Word) (hpc : s.pc = 0) (L : Layo
     aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, p1, p2, pG, pX0,
     pX30, n0, n1, n2, nG, nX0, nX30, add_assoc, add_sub_assoc, lo32_halves, hi32_halves,
     halves_mod, sym_fwe_gate_call]
-  constructor <;> simp [add_assoc, lo32_halves, hi32_halves, halves_mod]
-  intro a ha hk
-  simp [ha, hk _ (by decide)]
+  constructor <;> simp [at_call, add_assoc, lo32_halves, hi32_halves, halves_mod]
+  all_goals
+    intro a ha hk
+    simp [ha, hk]
 
 /-- The state `s` the Rust half returns in, for the gate's plain way out:
 at the instruction after its call, with `x0` 0, the layout still as the
@@ -157,7 +160,7 @@ theorem gate_restores (ctx : Ctx) (s : State) (B : Word) (C : Comes ctx s B) :
   simp only [symAt, tsd, at_call] at *
   by_cases hs : BitVec.ofNat 64 (lo32 (s.mem (B + 784#64))) = s.fpsr <;>
   by_cases hc : BitVec.ofNat 64 (hi32 (s.mem (B + 784#64))) = s.fpcr <;>
-  simp [run, gate, exec, State.wr, State.wrsp, State.wrq, State.put, State.rd, State.base,
+  simp (config := { maxSteps := 4000000 }) [run, gate, exec, State.wr, State.wrsp, State.wrq, State.put, State.rd, State.base,
     State.next, State.goto, State.compare, State.setNzcv, hpc, h0, hq, hblk, a0, aG,
     aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, pG, n0, nG,
     add_assoc, add_sub_assoc, hs, hc,
@@ -237,7 +240,6 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
         s₂.mem (B + BitVec.ofNat 64 k) = s₁.mem (B + BitVec.ofNat 64 k) := R.block
     refine ⟨s₃, by rw [hret], Rs.r0, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · have b := blk 8 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       rw [Rs.r1, b, S.r1]
     · intro i hi
       have hi' : i ∈ [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] := by simp at hi ⊢; omega
@@ -245,16 +247,13 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
       rw [Rs.regs i hi', blk (8 * i) hk.1 hk.2.1 hk.2.2, S.regs i hi]
     · have h := Rs.regs 18 (by simp)
       have b := blk 144 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at h b
+      simp only [Nat.reduceMul] at h
       rw [h, b, S.r18]
     · have b := blk 800 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       rw [Rs.r30, b, S.ret]
     · have b := blk 248 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       rw [Rs.sp, b, S.sp]
     · have b := blk 264 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       rw [Rs.flags, b, S.nzcv]
       have h := nzcv_back s₀
       simp only [State.setNzcv] at h ⊢
@@ -265,7 +264,6 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
       have hhi := blk (280 + 16 * i) hk.1 (by omega) (by simp at hi; omega)
       rw [Rs.q i hi, hlo, hhi, (S.q i hi).1, (S.q i hi).2]
     · have b := blk 784 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       have w : BitVec.ofNat 64 (lo32 (s₂.mem (B + 784#64))) = s₀.fpsr := by
         rw [b, S.fp, lo32_halves, widen_nat _ hsr]
       rw [Rs.fpsr]
@@ -274,7 +272,6 @@ theorem gate_keeps_registers (ctx : Ctx) (s₀ : State) (B : Word) (hpc : s₀.p
       · next h => exact h.symm
       · exact msr
     · have b := blk 784 (by decide) (by decide) (by decide)
-      simp only [BitVec.ofNat_eq_ofNat] at b
       have w : BitVec.ofNat 64 (hi32 (s₂.mem (B + 784#64))) = s₀.fpcr := by
         rw [b, S.fp, hi32_halves, widen_nat _ hcr]
       rw [Rs.fpcr]
