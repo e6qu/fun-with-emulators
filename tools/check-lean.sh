@@ -60,7 +60,11 @@ if [ "${1:-}" = cosim ]; then
     "$work/cosim" > "$work/out.txt"
     python3 "$root/tools/arm-cosim.py" lean "$work"
     cd "$root/verify/arm"
-    lake build cosim > /dev/null
+    if ! out=$(lake build cosim 2>&1); then
+        echo "$out"
+        echo "the model and the cases could not be built" >&2
+        exit 1
+    fi
     exec lake exe cosim
 fi
 python3 "$root/tools/lean-pins.py" check

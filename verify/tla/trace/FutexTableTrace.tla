@@ -17,7 +17,7 @@ VARIABLES pos, word
 tvars == <<vars, pos, word>>
 
 TraceThreads == 1..Len(Log)
-Steps == {Log[t][i] : t \in TraceThreads, i \in 1..Len(Log[t])}
+Steps == UNION {{Log[t][i] : i \in 1..Len(Log[t])} : t \in TraceThreads}
 TraceSlots == {e.slot : e \in Steps}
 
 StateOf(w) ==
