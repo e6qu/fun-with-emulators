@@ -1,0 +1,12 @@
+AArch64 SignalHold
+"admits marks the hold, then reads the count; uncount lowers the count, then room_freed takes the mark"
+{
+count=1;
+0:X1=held; 0:X3=count;
+1:X0=-1; 1:X1=held; 1:X3=count;
+}
+ P0           | P1                 ;
+ MOV W0,#1    | LDADDAL X0,X2,[X3] ;
+ STLR W0,[X1] | MOV W4,#0          ;
+ LDAR X2,[X3] | SWPAL W4,W5,[X1]   ;
+exists (0:X2=1 /\ 1:X5=0)

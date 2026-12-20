@@ -70,7 +70,7 @@ jobs:
   models:
     name: Model checks (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -86,6 +86,15 @@ jobs:
       # (verify/tla), each checked over every state its bounds allow, and
       # each protocol the code no longer follows shown to break them.
       - run: tools/check-tla.sh
+      # The shared-memory handshakes the specs take as atomic steps in one
+      # order, as Arm's memory model has the instructions they compile to
+      # (verify/litmus, tools/check-litmus.sh), with herd7 of the pinned
+      # herdtools7.
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.3"
+      - run: opam install -y herdtools7.7.59
+      - run: opam exec -- tools/check-litmus.sh
 
   # The Lean proofs of fwe's code (verify/lean, tools/check-lean.sh): the
   # Rust translated again by Charon and Aeneas, which MUST give the

@@ -1,0 +1,20 @@
+# The code each litmus test stands for: TEST|FILE|LINE, each LINE a line of
+# FILE as it is (spaces at its ends aside). tools/check-litmus.sh fails if
+# one is gone, so a change to an ordering the test models is seen.
+SignalHold|crates/kernel/src/thread.rs|HELD.store(true, Ordering::SeqCst);
+SignalHold|crates/kernel/src/thread.rs|let used = COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64 + extra;
+SignalHold|crates/kernel/src/thread.rs|COUNT.fetch_sub(n, Ordering::SeqCst);
+SignalHold|crates/kernel/src/thread.rs|if HELD.swap(false, Ordering::SeqCst) {
+HoldOut|crates/native/src/quiesce.rs|slot.in_guest.store(true, SeqCst);
+HoldOut|crates/native/src/quiesce.rs|let held = HELD_OUT.load(SeqCst);
+HoldOut|crates/native/src/quiesce.rs|HELD_OUT.fetch_or(FORK, SeqCst);
+HoldOut|crates/native/src/quiesce.rs|if slot.in_guest.load(SeqCst) {
+SignalSlot|crates/kernel/src/thread.rs|.compare_exchange(EMPTY, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+SignalSlot|crates/kernel/src/thread.rs|slot.code.store(info.code, Ordering::Relaxed);
+SignalSlot|crates/kernel/src/thread.rs|state.store(FULL, Ordering::SeqCst);
+SignalSlot|crates/kernel/src/thread.rs|if state.compare_exchange(FULL, TAKING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+SignalSlot|crates/kernel/src/thread.rs|code: slot.code.load(Ordering::Relaxed),
+SignalSlotReuse|crates/kernel/src/thread.rs|code: slot.code.load(Ordering::Relaxed),
+SignalSlotReuse|crates/kernel/src/thread.rs|state.store(EMPTY, Ordering::SeqCst);
+SignalSlotReuse|crates/kernel/src/thread.rs|.compare_exchange(EMPTY, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+SignalSlotReuse|crates/kernel/src/thread.rs|slot.code.store(info.code, Ordering::Relaxed);

@@ -5,14 +5,16 @@ import Fwe.Addrspace.Regions
 The proofs of the room, the region map and the page tables hold for any
 index that keeps `Lawful` (and `Valued`, for the region map) and any pool
 that keeps `LawfulPool`. Were those laws contradictory, the proofs would
-say nothing. This file and `PoolModel.lean` build an index and a pool
-that keep every law:
+say nothing. This file and `PoolModel.lean` build an index, an edit and
+a pool that keep every law:
 
 - `FM`: entries as a function from start to end and value, every start and
   end a `u64`; `fb` and `fa` answer the nearest start at or below and at or
   above an address; `lawful` and `valued` keep `Lawful` and `Valued` for
   values seen from an offset by any `atV` with `atV v 0 = v` and
   `atV (atV v a) b = atV v (a + b)` (offsets into a file, `v + o`, are one);
+- `keep`: an edit that leaves a mapping as it is; `keepLaw` keeps
+  `EditLaw`, which the region map's `update` takes of an edit;
 - `Pl` (`PoolModel.lean`): a pool that hands out its range's pages in
   turn; `lawfulPool` keeps `LawfulPool`.
 -/
@@ -242,6 +244,15 @@ theorem empty_apart : Apart (empty (V := V)).f := by
   · intro s₁ e₁ s₂ e₂ h
     obtain ⟨v, hv⟩ := h
     cases hv
+
+/-! ## An edit -/
+
+/-- An edit that leaves each mapping as it is. -/
+def keep : Edit Unit V := ⟨fun _ v => ok v⟩
+
+/-- It keeps `EditLaw`, which the region map's `update` takes of an edit:
+one that always succeeds, with what it makes of a mapping. -/
+def keepLaw : EditLaw (keep (V := V)) () := ⟨id, fun _ => rfl⟩
 
 end model
 end fwe_addrspace
