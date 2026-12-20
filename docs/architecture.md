@@ -254,8 +254,9 @@ records:
   privilege, about a thousand times a second: a thread of fwe's suspends
   each thread that ran since its last look for as long as it takes to
   read its registers and walk its frame records. The thread's user time
-  since then goes to its program counter and that stack, and its system
-  time to the stack it entered the kernel from. The profile is written to
+  since then goes to its program counter and that stack (to where it
+  last ran user code, if it is in a host call), and its system time to
+  the stack it entered the kernel from. The profile is written to
   `<dir>/<pid>-<start>.txt` every second and as the program ends or runs
   another. The benchmarks measure fwe's share of a computing program's
   CPU time by it.

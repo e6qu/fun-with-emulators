@@ -3,9 +3,11 @@
 //! other threads about a thousand times a second. A thread that ran since
 //! the last look is suspended for as long as it takes to read its
 //! registers and walk its frame records, then resumed. Its user time since
-//! the last look goes to its program counter and that stack; its system
-//! time to the kernel, by the stack it entered the kernel from (the host
-//! call it is in). Mach's own counts of each thread's user and system time
+//! the last look goes to its program counter and that stack, or, if it is
+//! in a host call then, to where it last ran user code (as the kernel's
+//! own samples of a running thread would find it); its system time to the
+//! kernel, by the stack it entered the kernel from (the host call it is
+//! in). Mach's own counts of each thread's user and system time
 //! weigh the looks, so a thread asleep costs nothing and is not counted.
 //!
 //! What the looks found is written to `DIR/PID-N.txt` (`N` the image's
@@ -58,6 +60,9 @@ struct Found {
     system: HashMap<(u64, Vec<u64>), u64>,
     /// Each thread's user and system time at its last look, by port.
     last: HashMap<u32, (u64, u64)>,
+    /// Each thread's stack at its last look in user code, by port: where
+    /// the user time before a call into the kernel went.
+    user_at: HashMap<u32, Vec<u64>>,
 }
 
 // Mach's calls on the task's own threads.
@@ -161,11 +166,13 @@ fn times(port: u32) -> Option<(u64, u64, u64)> {
 }
 
 /// Suspended thread `port`'s program counter and the return addresses of
-/// its frame records, innermost first, into `frames`: how many. Takes no
+/// its frame records, innermost first, into `frames`: how many, and
+/// whether the thread is in the kernel (in a host call: the instruction
+/// before its program counter, where the kernel returns to, a `svc`). Takes no
 /// lock and allocates nothing (the thread might hold `malloc`'s): the
 /// frames are read with Mach's copy, which fails rather than faults where
 /// a frame pointer is not one.
-fn stack(port: u32, frames: &mut [u64; FRAMES]) -> usize {
+fn stack(port: u32, frames: &mut [u64; FRAMES]) -> (usize, bool) {
     let mut state = [0u64; 34];
     let mut count = ARM_THREAD_STATE64_COUNT;
     // SAFETY: [ffi] `state` has room for `count` 32-bit words.
@@ -173,9 +180,25 @@ fn stack(port: u32, frames: &mut [u64; FRAMES]) -> usize {
         thread_get_state(port, ARM_THREAD_STATE64, state.as_mut_ptr().cast(), &mut count)
     };
     if r != 0 {
-        return 0;
+        return (0, false);
     }
     frames[0] = state[32] & ADDRESS;
+    let mut before = 0u32;
+    let mut read = 0u64;
+    // SAFETY: [ffi] copying the 4 bytes before the program counter of this
+    // task into `before`, which has room for them; an address not mapped
+    // fails.
+    let r = unsafe {
+        mach_vm_read_overwrite(
+            mach_task_self_,
+            frames[0].wrapping_sub(4),
+            4,
+            (&mut before as *mut u32) as u64,
+            &mut read,
+        )
+    };
+    // `svc #imm`.
+    let in_kernel = r == 0 && read == 4 && before & 0xffe0_001f == 0xd400_0001;
     let mut n = 1;
     let mut fp = state[29] & ADDRESS;
     while n < FRAMES && fp != 0 && fp.is_multiple_of(16) {
@@ -202,7 +225,7 @@ fn stack(port: u32, frames: &mut [u64; FRAMES]) -> usize {
         }
         fp = next;
     }
-    n
+    (n, in_kernel)
 }
 
 /// The sampler's loop: each look, then a millisecond's sleep, a write
@@ -248,6 +271,7 @@ fn look(me: u32) {
     // Threads gone since are forgotten.
     if let Some(mut f) = found() {
         f.last.retain(|p, _| ports.contains(p));
+        f.user_at.retain(|p, _| ports.contains(p));
     }
 }
 
@@ -266,7 +290,7 @@ fn visit(port: u32, frames: &mut [u64; FRAMES]) {
     if unsafe { thread_suspend(port) } != 0 {
         return;
     }
-    let n = stack(port, frames);
+    let (n, in_kernel) = stack(port, frames);
     // SAFETY: [ffi] resuming the thread suspended above.
     unsafe { thread_resume(port) };
     let Some(mut f) = found() else { return };
@@ -274,9 +298,18 @@ fn visit(port: u32, frames: &mut [u64; FRAMES]) {
         return;
     }
     let frames = frames[..n].to_vec();
+    // Its user time went where it last ran user code, if it is in the
+    // kernel now (as a sample the kernel takes of a running thread finds
+    // it); its system time, to the call it is in.
+    let user_at = if in_kernel {
+        f.user_at.get(&port).cloned().unwrap_or_else(|| frames.clone())
+    } else {
+        f.user_at.insert(port, frames.clone());
+        frames.clone()
+    };
     if du > 0 {
-        *f.pcs.entry((id, frames[0])).or_default() += du;
-        *f.user.entry((id, frames.clone())).or_default() += du;
+        *f.pcs.entry((id, user_at[0])).or_default() += du;
+        *f.user.entry((id, user_at)).or_default() += du;
     }
     if ds > 0 {
         *f.pcs.entry((id, 0)).or_default() += ds;
