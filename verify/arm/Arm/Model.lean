@@ -224,9 +224,9 @@ def exec (ctx : Ctx) (i : Insn) (s : State) : Next :=
     if Word.aligned a 8 then (s.wr t (s.mem a)).next else .stop .fault s
   | .ldrw t n off =>
     let a := addr n off
-    if Word.aligned a 8 then (s.wr t ((s.mem a).extractLsb' 0 32).zeroExtend 64).next
+    if Word.aligned a 8 then (s.wr t (((s.mem a).extractLsb' 0 32).zeroExtend 64)).next
     else if Word.aligned a 4 then
-      (s.wr t ((s.mem (a - 4)).extractLsb' 32 32).zeroExtend 64).next
+      (s.wr t (((s.mem (a - 4)).extractLsb' 32 32).zeroExtend 64)).next
     else .stop .fault s
   | .strw t n off =>
     let a := addr n off
