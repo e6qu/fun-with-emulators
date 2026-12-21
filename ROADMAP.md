@@ -132,6 +132,13 @@ in [README.md](README.md#status); the current limitations, in
   rests on, which a lint checks. Two mappings of one file merge only
   through one open file, as on Linux, and `kcmp` tells open files apart
   exactly.
+- **The file store whole across a killed holder (across milestones):** a
+  change of a tmpfs's, `/dev/shm`'s, a memfd's or the cgroup tree's
+  metadata that its holder dies partway through (the host's `SIGKILL`,
+  which no lock defers) is undone whole by the next holder, from the
+  arena's journal; a unit test leaves one half made and finds it undone,
+  and `verify/tla/ArenaRecovery.tla` checks the protocol, each of its
+  three orderings shown needed.
 
 ## Left to 1.0
 
@@ -159,7 +166,7 @@ Held in CI against the same work natively on the same runner
 | thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
 | start-up; Chromium's page load | 4× |
-| a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
+| a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU time 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
 

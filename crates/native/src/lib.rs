@@ -36,6 +36,8 @@ pub mod prepare;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod process;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod profile;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod quiesce;
 pub mod rewrite;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -69,6 +71,7 @@ fn mark_exit() {
         jit::write_map();
         jitcount::write_seen();
         jit::keep_made();
+        profile::finish();
     }
     if fwe_kernel::timing::on() {
         mark_exit_counts();
@@ -799,6 +802,9 @@ pub(crate) fn reexec(
     let mut penv: Vec<*const libc::c_char> = cenv.iter().map(|c| c.as_ptr()).collect();
     penv.push(std::ptr::null());
     before_exec();
+    // This image's profile, whole, before the next starts its own.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    profile::finish();
     // The Mac's Vulkan driver's descriptors, which it does not close on exec.
     fwe_kernel::vulkan::device::before_exec(held);
     fwe_kernel::host::hand_over_for_exec();
@@ -1220,7 +1226,9 @@ pub fn probe(name: &str) -> Result<String, String> {
     let yn = |b: bool| if b { "preserved" } else { "lost" }.to_string();
     match name {
         // The process store as it stands (a test's report of a hang).
-        "records" => Ok(fwe_kernel::procstore::describe()),
+        "records" => {
+            Ok(format!("{}{}", fwe_kernel::procstore::describe(), fwe_kernel::procreg::describe()))
+        }
         "x18-mode" => with_mode(&|| true).map(|_| "mode toggled".into()),
         "x18-spin" => Ok(yn(x18_survives(false))),
         "x18-syscall" => Ok(yn(x18_survives(true))),
@@ -1871,6 +1879,9 @@ fn start(
     apply_exec_state(&mut kernel, options, path)?;
     *KERNEL.lock() = Some(kernel);
     fwe_kernel::timing::mark("kernel");
+    // Its own sampler, if asked for, now that the room is in place.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    profile::init();
     enter(out.sp, out.entry)
 }
 

@@ -3818,20 +3818,25 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
         let step = if here.phantom {
             Step::Missing
         } else if let Some(d) = here.store.as_ref().filter(|_| here.ovl.is_none()) {
-            match d.find(&comp) {
-                Ok((ino, st)) => match st.mode & crate::filestore::tree::S_IFMT {
+            // A file found, then removed by another before the look at it
+            // (its link read, its status taken) is missing, as the name is.
+            let found = d.find(&comp).and_then(|(ino, st)| {
+                match st.mode & crate::filestore::tree::S_IFMT {
                     crate::filestore::tree::S_IFLNK => {
                         if is_last && crate::sysctl::protected_links().0 {
                             may_follow_in_store(d, &st, access.fsuid)?;
                         }
-                        Step::Link(d.fs.lock()?.readlink(ino)?)
+                        Ok(Step::Link(d.fs.lock()?.readlink(ino)?))
                     }
-                    crate::filestore::tree::S_IFDIR if !is_last => Step::StoreDir(ino),
+                    crate::filestore::tree::S_IFDIR if !is_last => Ok(Step::StoreDir(ino)),
                     _ => {
                         seen = Some(Ok(d.host_stat(ino)?));
-                        Step::Other
+                        Ok(Step::Other)
                     }
-                },
+                }
+            });
+            match found {
+                Ok(step) => step,
                 Err(errno::ENOENT) => {
                     seen = Some(Err(libc::ENOENT));
                     Step::Missing

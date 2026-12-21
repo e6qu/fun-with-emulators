@@ -522,6 +522,43 @@ fn encode_fields(r: &Fields) -> Vec<u8> {
 /// The size of the record [`encode`] last made.
 static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Each process with a record, as a line: its host pid, its pid in each
+/// pid namespace from the initial one down to its own (what its
+/// `/proc/<pid>/status` gives as `NSpid`), its name and its command line:
+/// what ties the host's view of a hung run (its pids, its samples) to the
+/// guest's. Not waited for: a record that cannot be read now is said so.
+pub fn describe() -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for pid in crate::procstore::pids() {
+        let Some(r) = read_any(pid) else {
+            let _ = writeln!(out, "host {}: no record readable", pid.get());
+            continue;
+        };
+        let levels = crate::pidns::levels_of(&r.ns);
+        let pids: Vec<String> = levels
+            .iter()
+            .map(|l| crate::pidns::number_in(l, pid.get(), None).to_string())
+            .collect();
+        let cmdline: Vec<String> = r
+            .cmdline
+            .split(|&b| b == 0)
+            .filter(|a| !a.is_empty())
+            .take(8)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        let _ = writeln!(
+            out,
+            "host {}: pids {} {} [{}]",
+            pid.get(),
+            pids.join(" "),
+            String::from_utf8_lossy(&r.comm),
+            cmdline.join(" ")
+        );
+    }
+    out
+}
+
 /// The record of live host process `pid`.
 pub fn read(pid: HostPid) -> Option<ProcRecord> {
     if pid == crate::host::pid() {

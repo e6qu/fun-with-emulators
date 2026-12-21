@@ -250,6 +250,16 @@ records:
   the pages it copied or made since the fork (each a fault its fork costs
   beyond the host's): those of fwe's own data by offset in fwe's image,
   and the others counted by memory tag (`malloc`'s zones, stacks).
+- **`FWE_PROFILE=<dir>`** has the process sample itself, with no
+  privilege, about a thousand times a second: a thread of fwe's suspends
+  each thread that ran since its last look for as long as it takes to
+  read its registers and walk its frame records. The thread's user time
+  since then goes to its program counter and that stack (to where it
+  last ran user code, if it is in a host call), and its system time to
+  the stack it entered the kernel from. The profile is written to
+  `<dir>/<pid>-<start>.txt` every second and as the program ends or runs
+  another. The benchmarks measure fwe's share of a computing program's
+  CPU time by it.
 - All are passed on across `execve` and `fork`. A failed code preparation
   is noted with its reason (no room for stubs, say), and the guest gets
   `ENOMEM`.
@@ -1787,8 +1797,10 @@ keeping fwe's own descriptors apart and Linux's limits exact
   slot.
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
-  leaving fwe a quarter of the host's descriptors, at least 64 and at most
-  8448, as many as LTP's `pipe15` opens. The cap is for the host's fork:
+  leaving fwe an eighth of the host's descriptors, at least 64 and at most
+  8448, as many as LTP's `pipe15` opens: the whole 8448 with the 10240 a
+  Mac gives a process with none of its settings changed, which leaves fwe
+  1792. The cap is for the host's fork:
   the host's table grows to the highest descriptor, a host `fork` copies
   it all and the child's end walks it, each thousand slots about 2.5 µs.
   The soft limit holds as on Linux: a new descriptor at or above it is
@@ -1919,12 +1931,13 @@ and of the cgroup tree.
   attributes, flags, seals, holders and locks are in a shared memory arena
   of its own (`arena.rs`, `tree.rs`), changed under its lock. The lock
   names its holder's pid and is taken over from one the host killed
-  holding it; a holder marks the arena changing before its first write and
-  clears the mark after its last, so one that takes the lock over with the
-  mark set makes again what can be made of the rest (each directory's
-  index by name and count) before it works on the arena, and never finds
-  that stale ([verify/tla/ArenaRecovery.tla](../verify/tla/ArenaRecovery.tla),
-  which takes a change's writes to the rest as one step).
+  holding it. A change is undone whole if its holder dies partway: before
+  it overwrites what the arena held as it began, it keeps those bytes in
+  the arena's journal, which it empties once the change is made; one that
+  takes the lock over with the arena marked changing puts them back, last
+  first ([verify/tla/ArenaRecovery.tla](../verify/tla/ArenaRecovery.tla)).
+  What a change writes into memory it took from what was free needs no
+  keeping, and pages a change gives back to the host go once it is made.
 - **Data:** a regular file's data lies in host shared memory objects, its
   extents (`data.rs`). The first is sized to the file when it first holds
   data (at least 2 MiB), each further one as long as all before it, up to
@@ -3425,11 +3438,6 @@ mark what holds in one backend only.
 
 ### Files and descriptors
 
-- A process the host kills outright (`kill -9` from outside fwe, which no
-  lock defers) partway through a change of a file store's names, inodes
-  or allocations leaves that change half made: the next holder makes
-  again only each directory's index and count. Linux's tmpfs, in its
-  kernel, has no such step.
 - A root on a case-insensitive volume (macOS's default) holds one file
   for names that differ only in case: a lookup of `FOO` finds `foo`; an
   `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a

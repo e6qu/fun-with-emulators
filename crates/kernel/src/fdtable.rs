@@ -28,8 +28,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 /// The least number of descriptors kept for fwe's own use, above the
-/// guest's range; it takes a quarter of the host's descriptors when there
-/// are more ([`init`]).
+/// guest's range; it takes an eighth of the host's descriptors when there
+/// are more, and all the guest's cap leaves ([`init`]).
 pub const RESERVED: i32 = 64;
 
 /// The first descriptor the guest cannot use (the guest's hard limit).
@@ -97,8 +97,11 @@ pub fn init() {
     }
     // Descriptors stop at the lower of the soft limit and the per-process cap.
     let host = lim.rlim_cur.min(cap).max(2 * RESERVED as u64) as i32;
-    // The guest keeps at least Linux's default soft limit.
-    let reserved = (host / 4).max(RESERVED).min(host - DEFAULT_SOFT as i32).max(RESERVED);
+    // The guest keeps at least Linux's default soft limit, and with 10240
+    // descriptors (`OPEN_MAX`, as far as macOS raises a soft limit with no
+    // change to the host's settings) its whole cap: fwe takes an eighth,
+    // and keeps the 1792 the cap leaves.
+    let reserved = (host / 8).max(RESERVED).min(host - DEFAULT_SOFT as i32).max(RESERVED);
     let guest_max = (host - reserved).min(GUEST_CAP);
     GUEST_MAX.store(guest_max, Ordering::SeqCst);
     *LIMIT.lock().unwrap_or_else(|e| e.into_inner()) =

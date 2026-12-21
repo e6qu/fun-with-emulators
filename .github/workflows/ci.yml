@@ -37,8 +37,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
       # The SPIR-V rewrites' tests compile GLSL and validate what they
-      # make with Khronos' tools.
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # make with Khronos' tools (glslangValidator, spirv-as, spirv-val),
+      # Ubuntu's packages unpacked as the runner's user, on PATH.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       # The tests, as the README's Testing section runs them.
       - run: bash -euo pipefail -c "$(python3 tools/doc-blocks.py show README.md tests)"
 
@@ -55,7 +56,8 @@ jobs:
         with:
           key: tsan
       - run: rustup toolchain install nightly --profile minimal --component rust-src
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # Khronos' tools for the SPIR-V tests, as in lint.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       - run: >-
           cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
           -p fwe-kernel --lib
@@ -78,7 +80,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: loom
-      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      # Khronos' tools for the SPIR-V tests, as in lint.
+      - run: tools/apt-unpack.sh "$RUNNER_TEMP/khronos" glslang-tools spirv-tools
       - run: cargo test -p fwe-kernel --lib models
         env:
           RUSTFLAGS: --cfg loom
@@ -195,20 +198,21 @@ jobs:
           if grep -q "skipped:" hv-tests.log; then echo "::error::the VM tests skipped"; exit 1; fi
           exit "$status"
       # The other tests. Images pulled from Docker Hub run here only
-      # (FWE_PULL_TESTS). DTrace names what closes a descriptor containerd's
-      # runc lost (FWE_WATCH_CLOSES, which takes sudo).
+      # (FWE_PULL_TESTS).
       - run: cargo test -- --skip hv_
         env:
           FWE_PULL_TESTS: "1"
-          FWE_WATCH_CLOSES: "1"
-      # The signal tests whose outcome hangs most on timing, many runs one
-      # at a time on each macOS (the stress job runs them 16 at once on
-      # macOS 26): how many runs fail (tools/many-runs.sh).
+      # The tests whose outcome hangs most on timing (two of signals, and
+      # the descriptor table processes share, which failed once on macOS 15
+      # only), many runs one at a time on each macOS (the stress job runs
+      # them 16 at once on macOS 26): how many runs fail
+      # (tools/many-runs.sh).
       - name: Tests open to timing, many runs
         if: ${{ !cancelled() }}
         run: |
           tools/many-runs.sh 16 queued_signals_are_bounded_by_rlimit_sigpending \
-            a_stop_halts_every_thread_and_is_told_to_the_parent
+            a_stop_halts_every_thread_and_is_told_to_the_parent \
+            processes_share_a_descriptor_table
       # The steps of the specs of verify/tla as a run took them, each trace
       # checked by TLC to be a behaviour of its spec (tools/check-tla.sh
       # traces): the test alone, so that no other process changes the
@@ -376,8 +380,7 @@ jobs:
           FWE_DEBUGGER_TESTS: "1"
 
   # Alpine's Docker Engine (fetched) loading, running and building images.
-  # CI only (FWE_DOCKER_TESTS). DTrace names what closes a descriptor runc
-  # lost (FWE_WATCH_CLOSES, which takes sudo).
+  # CI only (FWE_DOCKER_TESTS).
   docker:
     name: Docker (macos-26)
     runs-on: macos-26
@@ -394,7 +397,6 @@ jobs:
       - run: cargo test -p fwe --test guests -- alpine_docker --nocapture
         env:
           FWE_DOCKER_TESTS: "1"
-          FWE_WATCH_CLOSES: "1"
       # Each process's calls and the daemon's log, for a step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -680,7 +682,10 @@ jobs:
 
   # Upstream gVisor's runsc, at the commit tools/gvisor/build.py pins,
   # running the JDK workload natively on Linux arm64 (Podman, as root): the
-  # benchmarks' baseline for runsc under fwe.
+  # benchmarks' baseline for runsc under fwe. What runs as root (the
+  # build's steps in Alpine roots by `chroot`, Podman and runsc) runs in a
+  # privileged container of the runner's Ubuntu (tools/in-container.sh:
+  # the host's kernel and cgroups, no seccomp filter or AppArmor profile).
   runsc-linux:
     name: runsc (Linux arm64)
     runs-on: ubuntu-24.04-arm
@@ -692,7 +697,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - run: python3 tools/gvisor/build.py --chroot /tmp/bench-cache "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/runsc"
-      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/runsc" --cache /tmp/bench-cache --roots "$RUNNER_TEMP/roots" --out runsc-linux.json
+      - run: tools/in-container.sh -v "$RUNNER_TEMP" -p python3 -p curl -p ca-certificates -p podman -- python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/runsc" --cache /tmp/bench-cache --roots "$RUNNER_TEMP/roots" --out runsc-linux.json
       - uses: actions/upload-artifact@v4
         with:
           name: runsc-linux
@@ -878,12 +883,13 @@ jobs:
       # longer), pulled as tools/pull-image.sh asks again.
       - run: tools/pull-image.sh public.ecr.aws/docker/library/alpine:3.24
       - run: docker run --rm -v "$PWD:/w" -w /w public.ecr.aws/docker/library/alpine:3.24 sh -c 'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o vkbench tools/bench/vkbench.c'
-      # An X server for the X benchmarks.
-      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb
-      # The network benchmarks unshare a user namespace, as an unprivileged
-      # program does on Linux; Ubuntu's AppArmor holds that back by default.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: python3 tools/bench/run.py linux --bench ./bench --cache /tmp/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb /usr/bin/Xvfb --out linux.json
+      # As root in a privileged container of the runner's Ubuntu
+      # (tools/in-container.sh: the host's kernel, network and IPC, no
+      # seccomp filter or AppArmor profile, /tmp the host's), with Ubuntu's
+      # Xvfb installed there for the X benchmarks. Root's user namespaces
+      # (the network benchmarks unshare one) are not held back by Ubuntu's
+      # AppArmor, as an unprivileged program's are.
+      - run: tools/in-container.sh -v "$RUNNER_TEMP" -p python3 -p curl -p ca-certificates -p xvfb -- python3 tools/bench/run.py linux --bench ./bench --cache /tmp/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb /usr/bin/Xvfb --out linux.json
       - uses: actions/upload-artifact@v4
         with:
           name: bench-linux
@@ -1002,13 +1008,6 @@ jobs:
         run: tools/ltp/build.sh target/ltp
       # Optimized, with the debug build's checks (Cargo.toml's `checked`).
       - run: cargo build --profile checked -p fwe
-      # A process can open as many files as a Linux distribution allows
-      # (pipe15 opens 8195), more than the runner's 10240, of which fwe
-      # keeps a quarter.
-      - name: Raise the host's open-file limits
-        run: |
-          sudo sysctl -w kern.maxfiles=184320 kern.maxfilesperproc=92160
-          echo "hard limit: $(ulimit -Hn)"
       - name: Run LTP's system-call tests under fwe
         run: |
           # Four at once: most of a test's time is spent waiting.
