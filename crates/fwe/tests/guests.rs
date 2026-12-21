@@ -5098,12 +5098,14 @@ SQL
     let traced = std::fs::read_to_string(&trace).unwrap_or_default();
     let _ = std::fs::remove_file(&trace);
     if !out.stderr.is_empty() {
-        // The failed calls on the database's files, and fwe's notes.
-        let about = traced.lines().filter(|l| l.contains("/tmp/db") || !l.contains(") = "));
-        eprintln!(
-            "--- failed calls on its files:\n{}",
-            about.take(60).collect::<Vec<_>>().join("\n")
-        );
+        // The failed calls on the database's files and fwe's notes about
+        // a creating open, all of them; the whole trace kept with the
+        // tests' traces (CI keeps those of a failed job).
+        let about = traced.lines().filter(|l| l.contains("/tmp/db") || l.contains("O_CREAT"));
+        eprintln!("--- failed calls on its files:\n{}", about.collect::<Vec<_>>().join("\n"));
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = std::fs::write(kept.join(format!("sqlite-{}.trace", std::process::id())), &traced);
     }
     assert_eq!(
         stdout(&out),
