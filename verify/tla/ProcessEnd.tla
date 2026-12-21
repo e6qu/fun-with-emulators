@@ -289,12 +289,15 @@ Next ==
 
 (* What the code makes happen: a landed relay, a wake taken, a call cut   *)
 (* short ending, each step of a lock and of the end. Nothing makes guest  *)
-(* code make a call, fault, or a thread exit: those may never come.       *)
+(* code make a call, fault, or a thread exit: those may never come. A     *)
+(* call does finite work, the locks it takes among it, so one cut short   *)
+(* ends though it takes and lets go of locks meanwhile (strong fairness:  *)
+(* its end is taken if it is enabled again and again).                    *)
 Fair ==
     /\ WF_vars(\E x \in Threads : Land(x))
     /\ \A x \in Threads :
          /\ WF_vars(WakeInGuest(x))
-         /\ WF_vars((woken[x] \/ noted[x]) /\ EndCall(x))
+         /\ SF_vars((woken[x] \/ noted[x]) /\ EndCall(x))
          /\ WF_vars(Check(x)) /\ WF_vars(ExitDone(x))
          /\ WF_vars(TakeInc(x)) /\ WF_vars(TakeCheck(x)) /\ WF_vars(Release(x))
          /\ WF_vars(HoldOutStep(x)) /\ SF_vars(WaitOut(x)) /\ WF_vars(Walk(x))
