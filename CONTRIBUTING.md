@@ -14,7 +14,7 @@ one. How to build, test and deliver work is in [AGENTS.md](AGENTS.md).
 
 | What | Tool | Where | Run by |
 |---|---|---|---|
-| Protocols between threads and processes (the signal limit's hold, the mailbox, the job stop, the shared futex table, the locks of shared memory, a `wait`'s wake, the descriptor table's hand-over, `/proc`'s thread state, the hold-out around a fork, the file store's recovery from a holder killed partway) | TLA+, TLC | [verify/tla](verify/tla) | `tools/check-tla.sh` |
+| Protocols between threads and processes (the signal limit's hold, the mailbox, the job stop, the shared futex table, the locks of shared memory, a `wait`'s wake, the descriptor table's hand-over, `/proc`'s thread state, the hold-out around a fork, the file store's recovery from a holder killed partway, a process's end and the guest's `SIGKILL` that ends it) | TLA+, TLC | [verify/tla](verify/tla) | `tools/check-tla.sh` |
 | A run's steps of a spec are a behaviour of it (trace validation) | TLC | [verify/tla/trace](verify/tla/trace) | `tools/check-tla.sh traces DIR` |
 | The shared-memory handshakes the specs take as atomic, under Arm's memory model | herd7 | [verify/litmus](verify/litmus) | `tools/check-litmus.sh` |
 | Rust code kept to what Aeneas translates (`crates/seccomp`, `crates/pageprot`, `crates/addrspace`) | Lean, Charon, Aeneas | [verify/lean](verify/lean) | `tools/check-lean.sh` |
@@ -125,6 +125,22 @@ is no longer there.
    (`verify/tla/NAME.tla`), so a change to the code finds it.
 4. A change to the code a spec models MUST change the spec with it, or
    say in the spec why it does not.
+
+### A bug found
+
+A bug found in a protocol between threads or processes (a race, a lost
+wake, a hang, a step done twice, a lock held at an end) MUST come with
+the spec that finds it, in the PR that fixes it: the spec of its protocol,
+or a new one, takes the choice the code got wrong as a constant, and a
+`NAME_CASE.fails.cfg` sets it as the code had it, where TLC MUST find the
+property the bug broke violated. A spec checks what its protocol MUST
+keep from happening as an invariant, and what MUST come to happen (a kill
+ends the process, a waiter is woken) as a temporal property (`PROPERTIES`,
+`P ~> Q`), under the fairness the code gives: `WF_vars` or `SF_vars` on
+the steps nothing can keep from being taken, none on what the program
+might never do. A bug in code Aeneas translates MUST come with a theorem
+that rules it out; one in a shared-memory handshake, with a litmus test
+that forbids it.
 
 ### A trace of a spec's steps
 

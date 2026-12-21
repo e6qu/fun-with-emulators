@@ -1473,7 +1473,8 @@ static ENDING: AtomicU64 = AtomicU64::new(0);
 /// would each release the robust futexes, write the accounting record and
 /// tell the parent. A thread that comes after holds no lock of shared
 /// memory (each comes from a point that holds none), so the one that ends
-/// the process never waits for it ([`end_holding_nothing`]).
+/// the process never waits for it ([`end_holding_nothing`];
+/// verify/tla/ProcessEnd.tla, `EndAlone`).
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -1497,9 +1498,10 @@ pub fn end_alone() {
 /// a process's threads only on their way back to user mode, never with a
 /// kernel lock held. From now on, a thread that holds none waits for good
 /// before it takes one, as in a stop ([`stop_holding_nothing`]); one that
-/// holds one goes on to let it go. The caller's own (a fork child's that
-/// ends at once, which its parent's thread held as it forked) are not
-/// waited for.
+/// holds one goes on to let it go ([`Holding::enter`] looks at the mark
+/// again once counted: verify/tla/ProcessEnd.tla, `Recheck`). The
+/// caller's own (a fork child's that ends at once, which its parent's
+/// thread held as it forked) are not waited for.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")

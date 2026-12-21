@@ -1245,7 +1245,7 @@ pub fn takes_kill() {
 /// ([`fwe_kernel::procstore::kill_holding_nothing`]), as it did before the
 /// backend's handlers were installed ([`crate::install_kill_relay`]).
 /// The host's own `SIGINFO` (Ctrl-T), which leaves no note, is no kill
-/// and is dropped.
+/// and is dropped. The protocol is verify/tla/ProcessEnd.tla's.
 extern "C" fn on_kill_relay(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     if !host::kill_relayed() {
         return;
@@ -1931,7 +1931,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
 /// before the handler returns. A return would make for the program's code,
 /// which the end holds every thread out of, this one too
 /// ([`crate::quiesce::hold_out`]): the thread would wait there for good,
-/// its signal pending.
+/// its signal pending (verify/tla/ProcessEnd.tla, `DieAtOnce`).
 fn die_of_fault(sig: libc::c_int) -> ! {
     restore_default(sig);
     let mut set = host::empty_sigset();

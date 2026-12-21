@@ -1341,11 +1341,13 @@ every thread as its process ends (by `exit_group`, a signal's default
 action, `SIGKILL`'s too, or a fault) or runs another program, each word
 on its list it still owns is marked `FUTEX_OWNER_DIED` (by a
 compare-and-swap that survives a fault in guest memory) and a waiter
-woken, as Linux's `exit_robust_list` does. A process a signal or a fault
-ends holds its other threads out of the program's code first, so none
-changes its list as it is walked, as Linux's threads leave user mode
-before each walks its own; one thread ends the process, and another that
-comes to its own end meanwhile waits for it (`procstore::end_alone`). Each thread's list is in its
+woken, as Linux's `exit_robust_list` does. A process that ends holds its
+other threads out of the program's code first, so none changes its list
+as it is walked, as Linux's threads leave user mode before each walks its
+own; one thread ends the process, and another that comes to its own end
+meanwhile waits for it (`procstore::end_alone`); it dies once no thread
+holds a lock of shared memory
+([verify/tla/ProcessEnd.tla](../verify/tla/ProcessEnd.tla)). Each thread's list is in its
 registry entry for the process's other threads, and in the process store
 for other processes' `get_robust_list` (by host pid for a main thread, by
 number for another), cleared as the process starts and ends.

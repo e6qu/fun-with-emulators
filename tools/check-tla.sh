@@ -4,8 +4,8 @@
 # them).
 # Each NAME.cfg (or NAME_CASE.cfg) checks module NAME and MUST find no
 # error; each NAME_CASE.fails.cfg sets a protocol the code no longer
-# follows and MUST find its invariant violated, which shows the spec tells
-# the two apart. Each action of a spec checked with no error MUST take a
+# follows and MUST find its invariant or temporal property violated, which
+# shows the spec tells the two apart. Each action of a spec checked with no error MUST take a
 # step in some behaviour (TLC's coverage): one that never does is a part
 # of the protocol the check says nothing of. TLC is the pinned
 # tla2tools.jar, fetched into target/tools/tla and checked against its
@@ -62,7 +62,9 @@ for cfg in *.cfg; do
     out=$(tlc -config "$cfg" -coverage 60 -metadir "$meta/${cfg%.cfg}" "$module.tla") && ok=1 || ok=0
     case $cfg in
     *.fails.cfg)
-        if echo "$out" | grep -q "is violated"; then
+        # An invariant's ("Invariant X is violated") or a temporal
+        # property's ("Temporal properties were violated").
+        if echo "$out" | grep -q -E "is violated|properties were violated"; then
             echo "$cfg: violated, as it MUST be"
         else
             echo "$out"; echo "$cfg: no violation found where one MUST be"; status=1
