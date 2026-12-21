@@ -63,8 +63,8 @@ for cfg in *.cfg; do
     case $cfg in
     *.fails.cfg)
         # An invariant's ("Invariant X is violated") or a temporal
-        # property's ("Temporal properties were violated").
-        if echo "$out" | grep -q -E "is violated|properties were violated"; then
+        # property's ("Temporal property X was violated").
+        if echo "$out" | grep -q -E "is violated|(was|were) violated"; then
             echo "$cfg: violated, as it MUST be"
         else
             echo "$out"; echo "$cfg: no violation found where one MUST be"; status=1
@@ -78,7 +78,7 @@ for cfg in *.cfg; do
             END { if (n == 0) print "no coverage report read";
                 for (i = 1; i <= n; i++) { k = split(a[i], f, ":"); if (f[k] + 0 == 0) print a[i] } }')
         if [ "$ok" = 1 ] && echo "$out" | grep -q "No error has been found" && [ -z "$idle" ]; then
-            echo "$cfg: $(echo "$out" | grep -o '[0-9]* distinct states found'), every action taken"
+            echo "$cfg: $(echo "$out" | grep -o '[0-9]* distinct states found' | tail -1), every action taken"
         elif [ -n "$idle" ]; then
             echo "$out"; echo "$idle"; echo "$cfg: an action never taken, or coverage not read (above)"; status=1
         else
