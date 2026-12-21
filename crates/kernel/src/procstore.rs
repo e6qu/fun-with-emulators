@@ -1442,19 +1442,77 @@ static HOLDING: AtomicU32 = AtomicU32::new(0);
 /// ([`kill_holding_nothing`]): it ends as the last is let go.
 static KILL_DEFERRED: AtomicBool = AtomicBool::new(false);
 
-/// In the handler of a guest's `SIGKILL` (relayed, [`crate::host::KILL_RELAY`]):
-/// end the process with the host's `SIGKILL` now if it holds no lock of
-/// shared memory, else as it lets the last go, as Linux acts on `SIGKILL`
-/// only on a task's way back to user mode, never with a kernel lock held.
-/// A process killed holding one would leave the change it made half made,
-/// and the lock to whoever looks while it is a zombie or gone: one whose
-/// pid another process took first holds it for good. The mark is set
-/// before the count is read, as a lock let go lowers the count before it
-/// reads the mark: one of the two ends the process. Async-signal-safe.
+/// In the handler of a guest's `SIGKILL` (relayed, [`crate::host::KILL_RELAY`])
+/// that comes before the program runs, or once the process hands itself
+/// over to a fresh fwe: end the process with the host's `SIGKILL` now if
+/// it holds no lock of shared memory, else as it lets the last go, as
+/// Linux acts on `SIGKILL` only on a task's way back to user mode, never
+/// with a kernel lock held. A process killed holding one would leave the
+/// change it made half made, and the lock to whoever looks while it is a
+/// zombie or gone: one whose pid another process took first holds it for
+/// good. The mark is set, and a thread holding none kept from taking one
+/// (as a stop keeps it), before the count is read, as a lock let go
+/// lowers the count before it reads the mark: one of the two ends the
+/// process. Async-signal-safe.
 pub fn kill_holding_nothing() {
     KILL_DEFERRED.store(true, SeqCst);
+    STOPPING.fetch_add(1, SeqCst);
     if HOLDING.load(SeqCst) == 0 {
         crate::host::kill_self(libc::SIGKILL);
+    }
+}
+
+/// The host thread of this process that ends it, 0 for none yet
+/// ([`end_alone`]).
+static ENDING: AtomicU64 = AtomicU64::new(0);
+
+/// This thread ends the process (`exit_group`, the last thread's `exit`, a
+/// signal's default action, a fault): the first to come does, and one that
+/// comes after waits for good, as the process ends with it. Linux ends a
+/// process once, whichever of its threads ends it first; two at once here
+/// would each release the robust futexes, write the accounting record and
+/// tell the parent. A thread that comes after holds no lock of shared
+/// memory (each comes from a point that holds none), so the one that ends
+/// the process never waits for it ([`end_holding_nothing`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn end_alone() {
+    // (Named by its host thread: no thread-local written, a page a fork
+    // child that ends at once would copy.)
+    let me = crate::host::sys::pthread_self() as u64;
+    let ender = match ENDING.compare_exchange(0, me, SeqCst, SeqCst) {
+        Ok(_) => return,
+        Err(ender) if ender == me => return,
+        Err(ender) => ender,
+    };
+    loop {
+        wait64(&ENDING, ender, 1_000_000_000);
+    }
+}
+
+/// The process ends now, its end's work done ([`crate::procreg::exiting`]):
+/// once no thread but this one holds a lock of shared memory, as Linux ends
+/// a process's threads only on their way back to user mode, never with a
+/// kernel lock held. From now on, a thread that holds none waits for good
+/// before it takes one, as in a stop ([`stop_holding_nothing`]); one that
+/// holds one goes on to let it go. The caller's own (a fork child's that
+/// ends at once, which its parent's thread held as it forked) are not
+/// waited for.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn end_holding_nothing() {
+    let own = DEPTH.with(|d| d.get());
+    STOPPING.fetch_add(1, SeqCst);
+    loop {
+        let held = HOLDING.load(SeqCst);
+        if held <= own {
+            return;
+        }
+        wait(&HOLDING, held, 10_000_000);
     }
 }
 
@@ -1560,9 +1618,10 @@ pub fn stop_holding_nothing(stop: impl FnOnce()) {
 /// others' threads are not the child's), and nothing stops it.
 pub(crate) fn forked_child_holds() {
     HOLDING.store(DEPTH.with(|d| d.get()), SeqCst);
-    // A kill of the parent's is the parent's.
+    // A kill of the parent's is the parent's, and so is its end.
     KILL_DEFERRED.store(false, SeqCst);
     STOPPING.store(0, SeqCst);
+    ENDING.store(0, SeqCst);
 }
 
 /// A held record lock ([`lock`]), let go when dropped.
@@ -2050,6 +2109,57 @@ fn wake(word: &AtomicU32) {
 #[allow(clippy::disallowed_methods)] // tests sleep as they like
 mod tests {
     use super::*;
+
+    /// The process's end waits for another thread to let go of the lock
+    /// of shared memory it holds; from then on a thread that holds none
+    /// does not take one, and another thread that comes to its own end
+    /// waits for this one's, whose own second look goes on at once.
+    #[test]
+    fn the_end_waits_for_held_locks_and_keeps_new_ones_out() {
+        let name = "the_end_waits_for_held_locks_and_keeps_new_ones_out";
+        if !crate::alone::in_own_process(module_path!(), name) {
+            return;
+        }
+        use std::sync::Arc;
+        use std::time::Duration;
+        let let_go = Arc::new(AtomicBool::new(false));
+        let (held, holds) = std::sync::mpsc::channel();
+        let holder = {
+            let let_go = let_go.clone();
+            std::thread::spawn(move || {
+                let h = Holding::enter();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let_go.store(true, SeqCst);
+                drop(h);
+            })
+        };
+        holds.recv().unwrap();
+        end_alone();
+        end_holding_nothing();
+        assert!(let_go.load(SeqCst), "the end came with another thread's lock held");
+        holder.join().unwrap();
+        let took = Arc::new(AtomicBool::new(false));
+        {
+            let took = took.clone();
+            std::thread::spawn(move || {
+                let _h = Holding::enter();
+                took.store(true, SeqCst);
+            });
+        }
+        let ended = Arc::new(AtomicBool::new(false));
+        {
+            let ended = ended.clone();
+            std::thread::spawn(move || {
+                end_alone();
+                ended.store(true, SeqCst);
+            });
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!took.load(SeqCst), "a lock taken after the end");
+        assert!(!ended.load(SeqCst), "a second end went on");
+        end_alone();
+    }
 
     /// A store another process is making is waited for until it has its
     /// size.

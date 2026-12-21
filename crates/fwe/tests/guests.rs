@@ -11201,10 +11201,16 @@ fn ptrace_serves_debuggers() {
 /// What the `robust` guest prints.
 const ROBUST: &str = "exited holder: owner dead true, recovered true\n\
     killed holder: signal 15, owner dead true, recovered true\n\
+    ended by SIGKILL in a call: signal 9, owner dead true, recovered true\n\
+    ended by SIGKILL running: signal 9, owner dead true, recovered true\n\
+    ended by SIGKILL, another thread holding: signal 9, owner dead true, recovered true\n\
+    ended by a fault: signal 11, owner dead true, recovered true\n\
     thread holder: started true, owner dead true, recovered true\n";
 
 /// Robust mutexes whose holder ends without unlocking: a process that
-/// exits or is killed, and a thread that ends with the raw `exit` call,
+/// exits or is killed (by a signal it sends itself; by `SIGKILL` while it
+/// waits in a call, runs its own code, or holds the mutex on another
+/// thread; by a fault), and a thread that ends with the raw `exit` call,
 /// a waiter woken. The next to lock each learns its owner died.
 #[test]
 fn robust_mutexes_report_a_dead_owner() {
@@ -11451,7 +11457,7 @@ fn hv_newer_calls() {
 const CALLS3: &str = "aio: setup 0, submitted 1 1, events 2, wrote 12 read 12, same true\n\
     aio poll: before 0, after 1 with data 3 res 1, eventfd 1\n\
     aio destroy: 0, again refused true\n\
-    acct: on 0, off 0, record true, version 3, exit status 0x300, forked true\n\
+    acct: on 0, off 0, record true, version 3, exit status 0x300, forked true; killed: record true, exit status 0x9\n\
     dnotify: 2 signals, parent's true, inner's true\n\
     real-time queue: [1, 2, 3]\n\
     file attributes: set 0, get 0, no-dump true\n\

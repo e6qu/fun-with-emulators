@@ -2213,6 +2213,8 @@ pub fn reaped(pid: HostPid) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn exiting(status: i32) {
+    // One end at a time: another thread ending the process meanwhile waits.
+    crate::procstore::end_alone();
     // A failed process that asked for memory below 4 GiB says so.
     crate::mm::low_memory_at_end(status);
     // The robust futexes its threads hold.

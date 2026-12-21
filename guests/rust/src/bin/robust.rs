@@ -1,20 +1,26 @@
 //! Robust mutexes held by a child that ends with `_exit` (a waiter
-//! blocked on it wakes), or is killed by a signal, and by a thread that
-//! ends with the raw `exit` call (a waiter blocked on it wakes), each
-//! locked next with `EOWNERDEAD`, made consistent and locked again. musl
+//! blocked on it wakes), or is killed by a signal; by a child killed by
+//! `SIGKILL` while it waits in a call, while it runs its own code, and
+//! while another of its threads holds the mutex, and by one that dies of
+//! a fault (a thread of this process waiting for the mutex each time,
+//! woken); and by a thread that ends with the raw `exit` call (a waiter
+//! blocked on it wakes), each locked next with `EOWNERDEAD`, made
+//! consistent and locked again. musl
 //! leaves these to the kernel's walk of the robust list, which it keeps
 //! for process-shared mutexes only. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
 use std::ffi::{c_int, c_long, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 const PTHREAD_MUTEX_ROBUST: c_int = 1;
 const PTHREAD_PROCESS_SHARED: c_int = 1;
 const EOWNERDEAD: c_int = 130;
 const SYS_EXIT: c_long = 93;
 const SIGTERM: c_int = 15;
+const SIGKILL: c_int = 9;
+const SYS_GETTID: c_long = 178;
 const PROT_RW: c_int = 3;
 const MAP_SHARED_ANON: c_int = 0x01 | 0x20;
 
@@ -56,6 +62,135 @@ unsafe extern "C" {
         start: extern "C" fn(*mut c_void) -> *mut c_void,
         arg: *mut c_void,
     ) -> c_int;
+    fn pthread_join(t: usize, ret: *mut *mut c_void) -> c_int;
+}
+
+/// The thread id of [`wait_for_lock`], once it runs.
+static WAITER: AtomicI32 = AtomicI32::new(0);
+/// What [`wait_for_lock`] saw: its owner dead, and the mutex recovered.
+static WAITER_SAW: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+/// In a child of [`ended_holding`]: where it says it holds the mutex, and
+/// where it is told to go on.
+static HELD_FD: AtomicI32 = AtomicI32::new(-1);
+static GO_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// A thread of this process waiting for the mutex at `m`, which a child
+/// holds, until it learns its owner died.
+extern "C" fn wait_for_lock(m: *mut c_void) -> *mut c_void {
+    // SAFETY: a plain call.
+    WAITER.store(unsafe { syscall(SYS_GETTID) } as i32, Ordering::SeqCst);
+    let (dead, ok) = recover(m.cast());
+    WAITER_SAW[0].store(dead, Ordering::SeqCst);
+    WAITER_SAW[1].store(ok, Ordering::SeqCst);
+    std::ptr::null_mut()
+}
+
+/// Wait in a call for good (a read of a pipe this process never writes).
+fn block() -> ! {
+    let mut p = [0 as c_int; 2];
+    let mut b = [0u8; 1];
+    // SAFETY: a valid out-array; reads of one byte into a buffer of one.
+    unsafe {
+        pipe(p.as_mut_ptr());
+        loop {
+            read(p[0], b.as_mut_ptr().cast(), 1);
+        }
+    }
+}
+
+/// In a child: lock `m`, say so, and wait to be told to go on.
+fn lock_and_say(m: *mut Mutex) {
+    let mut b = [0u8; 1];
+    // SAFETY: the mutex `main` made; buffers of one byte.
+    unsafe {
+        pthread_mutex_lock(m);
+        write(HELD_FD.load(Ordering::SeqCst), b"x".as_ptr().cast(), 1);
+        read(GO_FD.load(Ordering::SeqCst), b.as_mut_ptr().cast(), 1);
+    }
+}
+
+/// A child's thread that holds `m` and waits in a call.
+extern "C" fn hold_on_thread(m: *mut c_void) -> *mut c_void {
+    lock_and_say(m.cast());
+    block()
+}
+
+/// How a child of [`ended_holding`] holds the mutex until it ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    /// Waiting in a call.
+    InCall,
+    /// Running its own code, making no call.
+    Spinning,
+    /// Another thread of its holds it, waiting in a call, and so does its
+    /// main thread.
+    OnThread,
+    /// It reads memory that is not there.
+    Faulting,
+}
+
+/// A child that holds `m` as `hold` says, ended by `SIGKILL` (or by its
+/// own fault) once a thread of this process waits for the mutex: the
+/// signal it ended of, and whether the waiter saw its owner dead and
+/// recovered the mutex.
+fn ended_holding(m: *mut Mutex, hold: Hold) -> (c_int, bool, bool) {
+    let (mut held, mut go) = ([0 as c_int; 2], [0 as c_int; 2]);
+    // SAFETY: valid out-arrays and out-pointers; plain calls; buffers of one
+    // byte; the threads get the mutex.
+    unsafe {
+        pipe(held.as_mut_ptr());
+        pipe(go.as_mut_ptr());
+        let c = fork();
+        if c == 0 {
+            HELD_FD.store(held[1], Ordering::SeqCst);
+            GO_FD.store(go[0], Ordering::SeqCst);
+            match hold {
+                Hold::OnThread => {
+                    let mut t = 0usize;
+                    pthread_create(&mut t, std::ptr::null(), hold_on_thread, m.cast());
+                    block();
+                }
+                _ => lock_and_say(m),
+            }
+            match hold {
+                Hold::Spinning => loop {
+                    std::hint::spin_loop();
+                },
+                Hold::Faulting => {
+                    let _ = std::ptr::read_volatile(0x10 as *const u64);
+                }
+                _ => block(),
+            }
+            _exit(1);
+        }
+        let mut b = [0u8; 1];
+        read(held[0], b.as_mut_ptr().cast(), 1);
+        WAITER.store(0, Ordering::SeqCst);
+        let mut t = 0usize;
+        pthread_create(&mut t, std::ptr::null(), wait_for_lock, m.cast());
+        while WAITER.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        asleep(&format!("/proc/self/task/{}/stat", WAITER.load(Ordering::SeqCst)));
+        write(go[1], b"g".as_ptr().cast(), 1);
+        match hold {
+            // Its threads wait in calls by then.
+            Hold::InCall | Hold::OnThread => asleep(&format!("/proc/{c}/stat")),
+            // It runs its own code by then.
+            Hold::Spinning => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Hold::Faulting => {}
+        }
+        if hold != Hold::Faulting {
+            kill(c, SIGKILL);
+        }
+        let mut st = 0;
+        waitpid(c, &mut st, 0);
+        pthread_join(t, std::ptr::null_mut());
+        for fd in held.into_iter().chain(go) {
+            close(fd);
+        }
+        (st & 0x7f, WAITER_SAW[0].load(Ordering::SeqCst), WAITER_SAW[1].load(Ordering::SeqCst))
+    }
 }
 
 /// Whether the thread [`lock_and_exit`] holds its mutex.
@@ -180,6 +315,18 @@ fn main() {
     unsafe { waitpid(c, &mut st, 0) };
     let (dead, ok) = recover(m);
     println!("killed holder: signal {}, owner dead {dead}, recovered {ok}", st & 0x7f);
+
+    // Ended by SIGKILL in a call, running its own code and holding it on
+    // another thread, and by a fault, a thread of this process waiting.
+    for (what, hold) in [
+        ("SIGKILL in a call", Hold::InCall),
+        ("SIGKILL running", Hold::Spinning),
+        ("SIGKILL, another thread holding", Hold::OnThread),
+        ("a fault", Hold::Faulting),
+    ] {
+        let (sig, dead, ok) = ended_holding(robust_mutex(), hold);
+        println!("ended by {what}: signal {sig}, owner dead {dead}, recovered {ok}");
+    }
 
     // A thread's, the thread ending without the C library's help.
     let m = robust_mutex();

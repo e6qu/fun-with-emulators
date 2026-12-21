@@ -2366,6 +2366,16 @@ pub fn post_process(sig: u64, info: SigInfo) {
     PROCESS.post(sig, info);
 }
 
+/// A guest's `SIGKILL` for this process (the backend's relay of it,
+/// [`crate::host::KILL_RELAY`]): pending for the process, whose first
+/// thread to come to it ends it, the others woken to come to it as this
+/// one next delivers ([`wake_others_if_asked`]), as Linux's `SIGKILL`
+/// reaches every thread. Async-signal-safe.
+pub fn post_kill(info: SigInfo) {
+    PROCESS.post(signal::SIGKILL, info);
+    HOT.with(|h| h.wake_others.set(true));
+}
+
 /// From a thread of fwe's own (the reaper's watcher, the parent-death
 /// watcher): [`post_process`], and every guest thread woken. A wake sent
 /// to the process would reach one thread the host picks, which might block
