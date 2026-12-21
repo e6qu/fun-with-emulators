@@ -432,11 +432,13 @@ pub const WAKE_SIGNAL: libc::c_int = libc::SIGEMT;
 pub const WAKE_SIGNAL: libc::c_int = libc::SIGPWR;
 
 /// What a guest's `SIGKILL` to an fwe process is sent as. `SIGKILL` itself
-/// cannot be caught, and a hypervisor-backend process MUST NOT die with
-/// its VM alive, so fwe processes are sent this instead (a host signal with
-/// no Linux counterpart): a VM process takes it as the guest's `SIGKILL`,
-/// tearing its VM down before it dies of `SIGKILL`, and a native one
-/// dies of `SIGKILL`. Other processes get the real `SIGKILL`.
+/// cannot be caught, and a process that a signal kills MUST end as Linux
+/// ends it (its robust futexes released, its accounting record written)
+/// and a hypervisor-backend process MUST NOT die with its VM alive, so fwe
+/// processes are sent this instead (a host signal with no Linux
+/// counterpart), which each takes as the guest's `SIGKILL`: it ends as
+/// Linux ends a killed process, the VM, if it has one, torn down, before
+/// it dies of `SIGKILL`. Other processes get the real `SIGKILL`.
 #[cfg(target_os = "macos")]
 pub const KILL_RELAY: libc::c_int = libc::SIGINFO;
 #[cfg(not(target_os = "macos"))]
@@ -620,6 +622,17 @@ pub fn kill_waits_for<R>(f: impl FnOnce() -> R) -> R {
     unsafe { libc::sigaddset(&mut set, KILL_RELAY) };
     let _held = MaskGuard::block(&set);
     f()
+}
+
+/// Block [`KILL_RELAY`] on this thread until its mask is set again: one
+/// that delivers no more signals to the program (a thread ending, or kept
+/// for the next), so the host hands a guest's `SIGKILL` to one that does.
+/// Async-signal-safe.
+pub fn hold_kill_relay() {
+    let mut set = empty_sigset();
+    // SAFETY: [ffi] an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, KILL_RELAY) };
+    block_signals(&set);
 }
 
 /// Host signal `sig` to this process itself. Async-signal-safe.

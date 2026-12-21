@@ -16,7 +16,7 @@ v3.24/main/aarch64/ca-certificates-20261020-r0.apk 6e3a34ed8b40718f9b9291319f789
 v3.24/main/aarch64/cairo-1.18.4-r1.apk edb009c2331efe54a895468690c46d528ef2907025fc90ca9329950f41b87e61
 v3.24/main/aarch64/cairo-gobject-1.18.4-r1.apk fd13da5b7ed6c793dda3e602a7b27611ffdc9b4e03e3d0a64a0e9e85eb4b73e9
 v3.24/main/aarch64/cdparanoia-libs-10.2-r14.apk bf5aea6691febe245f8d7bc8fc5642f5ef44933b0af0798d410d07398e02e9fc
-v3.24/main/aarch64/cups-libs-2.4.19-r1.apk 1dcf57dc8efda23fc610dbfb3a8fe5292f8d3515a243099e919b79868304b777
+v3.24/main/aarch64/cups-libs-2.4.21-r0.apk ac8c52f57fa329f44f5d1859f5298c1ee57b06676aa18d18fcccdccd3637b73f
 v3.24/main/aarch64/dbus-libs-1.16.6-r0.apk d6d4b19b38f04f0f64be8fc8cf6c73e319063f2e7d47e243a877faf5105fcf29
 v3.24/community/aarch64/directfb-1.7.7-r8.apk 869f4449e0b8c0353117f1bb565319891921f5baaca23e9c451dc5c9f08acdc6
 v3.24/community/aarch64/double-conversion-3.4.0-r0.apk 8bd4428d5e5626005e26d4df2bb21b365f4d72ac6409d86dd7ab15cd9719df9d
@@ -211,7 +211,7 @@ v3.24/community/aarch64/soxr-0.1.3-r7.apk c586068ca06810ffd28d5ff63abc1dbe94ef7d
 v3.24/main/aarch64/spandsp-0.0.6-r5.apk c26d7e2b01ac80b12c1b278f26e5f37b30a551b7de8d21cd5e159d6cbc6a45b0
 v3.24/main/aarch64/speexdsp-1.2.1-r2.apk 0989bde366b262de9f8311d3bab67d9fd4f3fcfcf2c91c31f60e1217d3a93a99
 v3.24/main/aarch64/spirv-tools-1.4.341.0-r0.apk 28a3be7fe2552c2c11b33a366c7bf6a67a408d9bf509bfe66aea68bf79467c60
-v3.24/main/aarch64/sqlite-libs-3.54.1-r0.apk eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9
+v3.24/main/aarch64/sqlite-libs-3.54.1-r1.apk 16c0b81b2fc1ef923a95cdc483d938c6a0450c650b03f8c4d8ac313f2bf348d7
 v3.24/main/aarch64/tcl-8.6.17-r1.apk 89eac799bf4f36bf963aa6b9892ff37c2b3c24509580015b0397e7cf6a519503
 v3.24/main/aarch64/tdb-libs-1.4.15-r1.apk 60104077fc72ad2844e0e69398343194645449611b87c15eb01c4f0be0fd44e6
 v3.24/main/aarch64/tiff-4.7.2-r0.apk 606643bc7b0741bc14e325c64640834aa210c74240b4c7595fe8d1d23e77ee5f

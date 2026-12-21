@@ -917,8 +917,13 @@ impl<P: Platform> Kernel<P> {
             let action = self.sigactions[(sig - 1) as usize];
             match action.handler {
                 signal::SIG_IGN => {}
-                // A pid namespace's init takes only the signals it handles.
-                signal::SIG_DFL if unkillable_init() && !forced_fault(sig, &info) => {}
+                // A pid namespace's init takes only the signals it handles,
+                // but a SIGKILL, which comes to it only from an ancestor
+                // namespace (its sender keeps one from inside from it,
+                // [`Kernel::send_one`]).
+                signal::SIG_DFL
+                    if unkillable_init() && !forced_fault(sig, &info) && sig != signal::SIGKILL => {
+                }
                 signal::SIG_DFL => match signal::default_action(sig) {
                     signal::Default::Terminate => {
                         if self.tracer.enabled && self.tracer.every {

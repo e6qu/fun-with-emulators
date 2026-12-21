@@ -116,8 +116,15 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
         fwe_kernel::timing::mark("exit: recorded");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         forkcopies::report();
+        fwe_kernel::procstore::end_holding_nothing();
         fwe_kernel::host::sys::_exit(code)
     }
+    // This thread delivers nothing more: a guest's SIGKILL goes to another,
+    // and a signal for the process that landed here before (that SIGKILL
+    // among them, [`fwe_kernel::thread::post_kill`]) is the others' to take
+    // (verify/tla/ProcessEnd.tla, `HoldRelay` and `WakeOnExit`).
+    fwe_kernel::host::hold_kill_relay();
+    fwe_kernel::thread::wake_others_if_asked(fwe_kernel::host::WAKE_SIGNAL);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         quiesce::forget_current();
@@ -348,10 +355,15 @@ impl Platform for NativePlatform {
     )]
     fn exit(&mut self, code: i32) -> ! {
         mark_exit();
+        // One end at a time, the other threads out of the program's code
+        // before their robust lists are walked (verify/tla/ProcessEnd.tla).
+        fwe_kernel::procstore::end_alone();
+        hold_others_out();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         forkcopies::report();
+        fwe_kernel::procstore::end_holding_nothing();
         fwe_kernel::host::sys::_exit(code)
     }
 
@@ -360,10 +372,7 @@ impl Platform for NativePlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
-        fwe_kernel::fdgroup::leave();
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        mmgroup::leave();
-        fwe_kernel::procreg::exiting(
+        end_of_signal(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
         // SAFETY: [ffi] resetting the disposition, unblocking and raising `sig`
@@ -385,6 +394,48 @@ impl Platform for NativePlatform {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn set_host_signal(&mut self, sig: u64, how: fwe_kernel::HostSignal) {
         trap::set_host_signal(sig, how);
+    }
+}
+
+/// The end's work of this process, which a signal ends with Linux wait
+/// status `status` (a signal's default action, a fault fwe does not hand
+/// the program), as Linux ends a process a signal kills: its other threads
+/// held out of the program's code first, so none changes what the end
+/// reads (their robust-futex lists), as Linux's other threads leave user
+/// mode before each releases its own; then out of a descriptor table and
+/// an address space it shares, its end's work
+/// ([`fwe_kernel::procreg::exiting`]: the robust futexes released, its
+/// accounting record written, its files closed), and none of its threads
+/// holding a lock of shared memory
+/// ([`fwe_kernel::procstore::end_holding_nothing`]). The caller then dies
+/// of the signal. The protocol is verify/tla/ProcessEnd.tla's.
+pub(crate) fn end_of_signal(status: i32) {
+    // One end at a time: another thread ending the process meanwhile waits.
+    fwe_kernel::procstore::end_alone();
+    hold_others_out();
+    fwe_kernel::fdgroup::leave();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    mmgroup::leave();
+    fwe_kernel::procreg::exiting(status);
+    fwe_kernel::procstore::end_holding_nothing();
+}
+
+/// Hold this process's other threads out of the program's code for its end
+/// ([`end_of_signal`], `exit_group`): those in it woken into fwe, where
+/// they wait, and none let back in, so none changes the robust-futex list
+/// the end walks, as Linux's threads leave user mode before each walks its
+/// own (verify/tla/ProcessEnd.tla, `HoldOut`). A process of one thread
+/// has none to hold: a fork child that ends at once looks at one word.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn hold_others_out() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if LIVE_THREADS.load(std::sync::atomic::Ordering::SeqCst) > 1 {
+        let wake = || fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL);
+        wake();
+        quiesce::hold_out(wake);
     }
 }
 
@@ -821,9 +872,12 @@ pub(crate) fn reexec(
 
 /// Die of `SIGKILL` on the relayed form of a guest's `SIGKILL`
 /// ([`fwe_kernel::host::KILL_RELAY`]), holding no lock of shared memory
-/// ([`fwe_kernel::procstore::kill_holding_nothing`]). Installed first thing
-/// in every fwe process; the hypervisor backend replaces it with one that
-/// tears the VM down first.
+/// ([`fwe_kernel::procstore::kill_holding_nothing`]): while fwe sets the
+/// process up, before any of the program's state is there. Installed first
+/// thing in every fwe process; each backend replaces it with one that
+/// takes the guest's `SIGKILL` as the program's own, which ends the
+/// process as Linux ends a killed one (natively `trap::on_kill_relay`; the
+/// hypervisor backend's tears the VM down first).
 pub fn install_kill_relay() {
     #[cfg(target_os = "macos")]
     {

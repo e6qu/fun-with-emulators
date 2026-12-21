@@ -444,6 +444,11 @@ pub fn prepare_guest_entry(entry: &Regs) {
     block_async_signals();
     IN_GUEST.with(|g| g.set(true));
     ENTRY.with(|e| e.set(entry));
+    // A guest's SIGKILL that lands from here on is delivered into the
+    // program's registers ([`on_kill_relay`]).
+    if !TAKES_KILL.load(std::sync::atomic::Ordering::Relaxed) {
+        takes_kill();
+    }
     crate::quiesce::register();
     crate::quiesce::enter();
     apply_guest_mask();
@@ -1206,9 +1211,58 @@ extern "C" fn on_async(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     take_async(sig, sent, ctx, guest_interrupted(ctx));
 }
 
+/// Whether a guest's `SIGKILL` is taken as the guest's own signal
+/// ([`on_kill_relay`]): from the moment a guest thread enters the program
+/// ([`prepare_guest_entry`]) until the process hands itself over to a
+/// fresh fwe ([`kill_at_once`]).
+static TAKES_KILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on a guest's `SIGKILL` ends this process at once
+/// ([`on_kill_relay`]): it hands itself over to a fresh fwe (an
+/// `execve`'s, a move's), which would not carry one that came meanwhile.
+/// Whether one came before, which the caller then takes.
+pub fn kill_at_once() -> bool {
+    TAKES_KILL.store(false, std::sync::atomic::Ordering::SeqCst);
+    thread::pending() & 1 << (fwe_abi::signal::SIGKILL - 1) != 0
+}
+
+/// The hand-over [`kill_at_once`] was for failed: a guest's `SIGKILL` is
+/// taken as the guest's own again.
+pub fn takes_kill() {
+    TAKES_KILL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A guest's `SIGKILL`, relayed by the fwe process that sent it
+/// ([`host::KILL_RELAY`]): taken as the guest's own signal, pending for
+/// the process, as Linux takes it ([`take_async`]). The first thread to
+/// come to it (this one, if it interrupted guest code; else as its call
+/// ends; the others woken) ends the process as Linux ends a killed one:
+/// the other threads held out of the program's code, the robust futexes
+/// they hold released, its accounting record written
+/// ([`crate::end_of_signal`]). Before a guest thread has entered the
+/// program, in a fork child not yet set up, and once the process hands
+/// itself over to a fresh fwe ([`kill_at_once`]), it ends at once instead
+/// ([`fwe_kernel::procstore::kill_holding_nothing`]), as it did before the
+/// backend's handlers were installed ([`crate::install_kill_relay`]).
+/// The host's own `SIGINFO` (Ctrl-T), which leaves no note, is no kill
+/// and is dropped. The protocol is verify/tla/ProcessEnd.tla's.
+extern "C" fn on_kill_relay(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    if !host::kill_relayed() {
+        return;
+    }
+    if !TAKES_KILL.load(std::sync::atomic::Ordering::SeqCst) || in_fork_child() {
+        fwe_kernel::procstore::kill_holding_nothing();
+        return;
+    }
+    fwe_kernel::timing::signal(sig);
+    // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
+    let sent = || unsafe { host::signal_info(sig, info) };
+    take_async(sig, sent, ctx, guest_interrupted(ctx));
+}
+
 /// The body of [`on_async`], also used for a fault signal that was sent
-/// rather than raised by an instruction. `sent` gives the signal's Linux
-/// `siginfo`.
+/// rather than raised by an instruction, and for a guest's `SIGKILL`
+/// ([`on_kill_relay`]). `sent` gives the signal's Linux `siginfo`.
 fn take_async(
     sig: libc::c_int,
     sent: impl Fn() -> thread::SigInfo,
@@ -1225,6 +1279,9 @@ fn take_async(
         if sig == host::WAKE_SIGNAL {
             // Signals the host lacks, queued by another process.
             fwe_kernel::signal::take_notes();
+        } else if sig == host::KILL_RELAY {
+            // A guest's SIGKILL ([`on_kill_relay`]): the process's.
+            thread::post_kill(sent());
         } else {
             let info = sent();
             let lsig = host::signal_to_linux(sig);
@@ -1863,9 +1920,27 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         code.push('\n');
         report(&code);
     }
-    // It dies of the signal Linux would send.
+    // Its end's work, as a process a signal ends does it, then it dies of
+    // the signal Linux would send.
+    crate::end_of_signal(lsig as i32 | fwe_kernel::coredump::status_bit());
+    die_of_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig })
+}
+
+/// End the process of fault signal `sig` now, its end's work done
+/// ([`crate::end_of_signal`]): its default action, unblocked, taken
+/// before the handler returns. A return would make for the program's code,
+/// which the end holds every thread out of, this one too
+/// ([`crate::quiesce::hold_out`]): the thread would wait there for good,
+/// its signal pending (verify/tla/ProcessEnd.tla, `DieAtOnce`).
+fn die_of_fault(sig: libc::c_int) -> ! {
     restore_default(sig);
-    end_by_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig });
+    let mut set = host::empty_sigset();
+    // SAFETY: [ffi] an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, sig) };
+    host::unblock_signals(&set);
+    // SAFETY: [ffi] plain host call; the default action ends the process.
+    unsafe { libc::raise(sig) };
+    host::sys::_exit(128 + sig)
 }
 
 /// Where a guest thread is, for a fault's report: the mappings `pc` and
@@ -2119,6 +2194,7 @@ pub fn install_handlers() {
         install(sig, on_fault);
     }
     install(host::WAKE_SIGNAL, on_async);
+    install(host::KILL_RELAY, on_kill_relay);
     // Held since fwe's start or its exec ([`host::hold_wake`]): one sent
     // meanwhile is taken now.
     host::hold_wake(false);

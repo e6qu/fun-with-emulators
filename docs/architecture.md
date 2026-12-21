@@ -1166,11 +1166,14 @@ flowchart LR
   its holder's pid and is taken over from one that died holding it (gone
   or a zombie); a process that waits for it marks it so, and only a
   marked lock's holder wakes anyone as it lets go (a wake is a host
-  call). A guest's `SIGKILL` of a process that holds a lock ends it as it
-  lets the last go (`procstore::kill_holding_nothing`), as Linux acts on
-  `SIGKILL` only on a task's way back to user mode: killed holding one,
-  it would leave its change half made, and the lock held for good by its
-  pid if another process took the pid before anyone looked
+  call). A process ends only once none of its threads holds a lock, and
+  from then on a thread that holds none waits rather than take one
+  (`procstore::end_holding_nothing`; a guest's `SIGKILL` that comes
+  before the program runs ends it as it lets the last go,
+  `procstore::kill_holding_nothing`), as Linux ends a task only on its
+  way back to user mode: ended holding one, it would leave its change
+  half made, and the lock held for good by its pid if another process
+  took the pid before anyone looked
   ([verify/tla/SharedLock.tla](../verify/tla/SharedLock.tla)). The
   sequence number is odd while the record changes.
 - **A read** takes no lock and can follow a chain whose blocks a writer
@@ -1334,10 +1337,17 @@ killed partway would leave a slot taken, or held, for good
 ([verify/tla/FutexTable.tla](../verify/tla/FutexTable.tla)).
 
 **Robust futex lists** (`set_robust_list`): as a thread ends, and for
-every thread as its process ends or runs another program, each word on
-its list it still owns is marked `FUTEX_OWNER_DIED` (by a
+every thread as its process ends (by `exit_group`, a signal's default
+action, `SIGKILL`'s too, or a fault) or runs another program, each word
+on its list it still owns is marked `FUTEX_OWNER_DIED` (by a
 compare-and-swap that survives a fault in guest memory) and a waiter
-woken, as Linux's `exit_robust_list` does. Each thread's list is in its
+woken, as Linux's `exit_robust_list` does. A process that ends holds its
+other threads out of the program's code first, so none changes its list
+as it is walked, as Linux's threads leave user mode before each walks its
+own; one thread ends the process, and another that comes to its own end
+meanwhile waits for it (`procstore::end_alone`); it dies once no thread
+holds a lock of shared memory
+([verify/tla/ProcessEnd.tla](../verify/tla/ProcessEnd.tla)). Each thread's list is in its
 registry entry for the process's other threads, and in the process store
 for other processes' `get_robust_list` (by host pid for a main thread, by
 number for another), cleared as the process starts and ends.
@@ -3296,11 +3306,15 @@ mark what holds in one backend only.
   `core_pattern` piping to a program dumps none.
 - A process ended by a signal the host lacks exits on the host with
   status 128 + the signal, which only a parent that is not fwe's sees.
-- A native process ended by `SIGKILL`, or any process ended by a signal
-  from outside fwe that the host applies, leaves the robust futexes it
-  held as they were (their next locker waits rather than getting
-  `EOWNERDEAD`) and writes no accounting record. A VM process takes a
-  `SIGKILL` from fwe as its own ending, with both.
+- A process ended by a signal from outside fwe that the host applies (a
+  host `kill -9`), or a fork child killed by a guest's `SIGKILL` while it
+  moves into a fresh fwe for the GPU, leaves the robust futexes it held
+  as they were (their next locker waits rather than getting
+  `EOWNERDEAD`) and writes no accounting record. One a guest's `SIGKILL`
+  ends while fwe sets it up (before its program's first instruction, or
+  in a fork child before `fork` returns in it, which holds no robust
+  futex yet), or while an `execve` hands it to a fresh fwe (its robust
+  futexes released already), writes no accounting record.
 - `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` fail with `ENOSYS`
   (glibc's condition variables from 2.25 and musl's do not use them).
 - `kcmp` takes two descriptors of the same file in another process for

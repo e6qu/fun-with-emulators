@@ -263,6 +263,10 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
     fwe_kernel::lazycode::save(&mut e);
     crate::jit::save_call_stubs(&mut e);
     e.i32(thread::tgid());
+    // A guest's SIGKILL from here on ends the process at once (the move
+    // would not carry it); one that came before goes with the process's
+    // signals, which the new image takes.
+    let _ = crate::trap::kill_at_once();
     // The kernel's, then the process's own and each thread's.
     let process_signals;
     {
@@ -284,6 +288,7 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
         fwe_kernel::moving::put_back_thread(&mine);
         fwe_kernel::moving::put_back_process(&process_signals);
         *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = parked;
+        crate::trap::takes_kill();
     };
     fwe_kernel::timing::mark("move: state written");
 
@@ -303,6 +308,7 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
     fwe_kernel::moving::put_back_thread(&mine);
     fwe_kernel::moving::put_back_process(&process_signals);
     *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = parked;
+    crate::trap::takes_kill();
     Err(e)
 }
 

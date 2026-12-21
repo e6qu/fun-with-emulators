@@ -83,6 +83,11 @@ fn start_fresh(
         return err(fwe_abi::errno::ENOEXEC);
     }
     fwe_kernel::release_robust_lists();
+    // A guest's SIGKILL from here on ends the process at once (the fresh
+    // fwe would not carry it); one that came before ends it now.
+    if crate::trap::kill_at_once() {
+        k.terminate_with(fwe_abi::signal::SIGKILL, None);
+    }
     let state = k.exec_state();
     crate::jitcount::write_seen();
     crate::jit::keep_made();
@@ -96,7 +101,16 @@ fn start_fresh(
         crate::mmgroup::leave();
         fwe_kernel::fdgroup::leave();
     };
-    crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, leave)
+    let r = crate::reexec(
+        crate::Program { path, named: &named, args, env },
+        fs,
+        k.tracer,
+        &state,
+        leave,
+    );
+    // The exec failed: the program goes on, and takes its SIGKILL again.
+    crate::trap::takes_kill();
+    r
 }
 
 /// Replace the program with `path` (a guest path), given its arguments and

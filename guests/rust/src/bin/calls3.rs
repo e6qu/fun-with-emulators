@@ -21,6 +21,7 @@ const SYS_IO_SUBMIT: i64 = 2;
 const SYS_IO_GETEVENTS: i64 = 4;
 const SYS_SYNC: i64 = 81;
 const SYS_ACCT: i64 = 89;
+const SYS_PPOLL: i64 = 73;
 const SYS_UNSHARE: i64 = 97;
 const CLONE_NEWPID: i64 = 0x2000_0000;
 const CLONE_NEWIPC: i64 = 0x0800_0000;
@@ -118,6 +119,7 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn _exit(code: i32) -> !;
     fn getpid() -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
     fn chmod(path: *const c_char, mode: u32) -> i32;
     fn mkdir(path: *const c_char, mode: u32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
@@ -226,18 +228,41 @@ fn main() {
                     _exit(3);
                 }
                 waitpid(child, &mut 0, 0);
+                // One killed by SIGKILL as it waits in a call has its
+                // record too, its exit code the signal.
+                let mut ready = [0i32; 2];
+                pipe(ready.as_mut_ptr());
+                let killed = fork();
+                if killed == 0 {
+                    write(ready[1], b"x".as_ptr().cast(), 1);
+                    loop {
+                        syscall(SYS_PPOLL, 0i64, 0i64, 0i64, 0i64);
+                    }
+                }
+                let mut b = [0u8; 1];
+                read(ready[0], b.as_mut_ptr().cast(), 1);
+                kill(killed, 9);
+                waitpid(killed, &mut 0, 0);
+                close(ready[0]);
+                close(ready[1]);
                 let off = syscall(SYS_ACCT, 0i64);
                 let rec = std::fs::read(&file).unwrap_or_default();
-                let found =
-                    rec.as_chunks::<64>().0.iter().find(|r| {
-                        u32::from_le_bytes(r[16..20].try_into().unwrap()) == child as u32
-                    });
+                let of = |pid: i32| {
+                    rec.as_chunks::<64>()
+                        .0
+                        .iter()
+                        .find(|r| u32::from_le_bytes(r[16..20].try_into().unwrap()) == pid as u32)
+                };
+                let found = of(child);
                 let (version, exit, forked) = found.map_or((0, 0, false), |r| {
                     (r[1], u32::from_le_bytes(r[4..8].try_into().unwrap()), r[0] & 1 != 0)
                 });
+                let gone = of(killed);
+                let gone_exit = gone.map_or(0, |r| u32::from_le_bytes(r[4..8].try_into().unwrap()));
                 println!(
-                    "acct: on {on}, off {off}, record {}, version {version}, exit status {exit:#x}, forked {forked}",
-                    found.is_some()
+                    "acct: on {on}, off {off}, record {}, version {version}, exit status {exit:#x}, forked {forked}; killed: record {}, exit status {gone_exit:#x}",
+                    found.is_some(),
+                    gone.is_some()
                 );
                 _exit(0);
             }
