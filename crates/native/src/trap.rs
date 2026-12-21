@@ -1923,8 +1923,24 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // Its end's work, as a process a signal ends does it, then it dies of
     // the signal Linux would send.
     crate::end_of_signal(lsig as i32 | fwe_kernel::coredump::status_bit());
+    die_of_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig })
+}
+
+/// End the process of fault signal `sig` now, its end's work done
+/// ([`crate::end_of_signal`]): its default action, unblocked, taken
+/// before the handler returns. A return would make for the program's code,
+/// which the end holds every thread out of, this one too
+/// ([`crate::quiesce::hold_out`]): the thread would wait there for good,
+/// its signal pending.
+fn die_of_fault(sig: libc::c_int) -> ! {
     restore_default(sig);
-    end_by_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig });
+    let mut set = host::empty_sigset();
+    // SAFETY: [ffi] an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, sig) };
+    host::unblock_signals(&set);
+    // SAFETY: [ffi] plain host call; the default action ends the process.
+    unsafe { libc::raise(sig) };
+    host::sys::_exit(128 + sig)
 }
 
 /// Where a guest thread is, for a fault's report: the mappings `pc` and
