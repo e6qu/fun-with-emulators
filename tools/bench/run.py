@@ -1127,6 +1127,7 @@ def macos(a):
               file=sys.stderr)
         pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
     phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
+    fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])
     # And calls made side by side by threads: where they wait, under fwe
     # and natively.
     par = ["par", "fstat", "3", "300000"]
