@@ -3011,15 +3011,16 @@ def fork_copies(name, cmd):
     log the pages its fork children copied or made (each a page written
     after the fork, and a fault), from fwe's `exit: fork copies:` marks:
     per child, those of fwe's own data by the statics on each (from `nm`),
-    and the others by memory tag. What a fork child writes is what makes
-    its fork cost more than a native one."""
+    and the others by memory tag and by the region they are in. What a
+    fork child writes is what makes its fork cost more than a native
+    one."""
     exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
     r = subprocess.run(cmd, env=dict(os.environ, FWE_TIMING="1", FWE_FORK_COPIES="1"),
                        capture_output=True, text=True, errors="replace")
-    ours, tags, n = collections.Counter(), collections.Counter(), 0
+    ours, tags, regions, n = collections.Counter(), collections.Counter(), collections.Counter(), 0
     for line in r.stderr.splitlines():
-        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
-                     line)
+        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)"
+                     r"(?:; by tag([^;]*))?(?:; by region(.*?))? \+\d+us", line)
         if not m:
             continue
         n += 1
@@ -3027,6 +3028,9 @@ def fork_copies(name, cmd):
         for t in (m.group(3) or "").split():
             tag, k = t.split(":")
             tags[int(tag)] += int(k)
+        for t in (m.group(4) or "").split():
+            region, k = t.rsplit(":", 1)
+            regions[region] += int(k)
     if not n or not exe:
         print(f"{name}: no fork copies reported", file=sys.stderr)
         return
@@ -3047,6 +3051,8 @@ def fork_copies(name, cmd):
           f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
     print(f"{name}: and by memory tag, per child: "
           + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
+    print(f"{name}: and by region (start-end/tag), per child, the most: "
+          + ", ".join(f"{r}: {k / n:.1f}" for r, k in regions.most_common(16)), file=sys.stderr)
 
 
 def sampled(name, cmd):

@@ -560,8 +560,10 @@ program, or of one, starts a fresh fwe.
   `MEM` is let go. Threads take `MEM` while they hold some of the
   kernel's locks (a futex word read under its table's lock), so a host
   `fork` takes it with them, all at once or not at all
-  (`fwe_kernel::forklock::register`), and the child makes the second
-  view again where its parent had one (`small::forked`).
+  (`fwe_kernel::forklock::register`). The child starts with no second
+  view, its place where its parent had one held inaccessible again, and
+  makes it as fwe reaches into the memory (`small::forked`), as for
+  memory made fresh: a child that touches little of it remaps little.
 - **Placement:** a shared mapping fwe places goes where its offset falls
   on the host's page as the host maps it, its host pages its own; private
   memory goes against its neighbours, in no shared mapping's host page. A

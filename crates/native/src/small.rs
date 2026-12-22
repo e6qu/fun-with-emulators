@@ -1891,8 +1891,10 @@ fn ranges_of_mem() -> Vec<(u64, u64)> {
     runs(&pages).collect()
 }
 
-/// In a fork child: the second view, made again where the parent had it
-/// (the host gives a child none of it, [`Mem::viewed`]). The guest's
+/// In a fork child: no second view, its place held inaccessible again
+/// where the parent had one (the host gives a child none of it, leaving
+/// a hole there), made as fwe reaches into the memory ([`Mem::reach`]).
+/// A child that touches little of the memory remaps little. The guest's
 /// memory was held across the fork with the kernel's locks
 /// ([`fwe_kernel::forklock::register`]).
 #[cfg_attr(
@@ -1903,10 +1905,13 @@ pub fn forked() {
     if !active() {
         return;
     }
-    let m = mem();
-    let pages: Vec<u64> =
-        m.viewed.iter().flat_map(|p| (p.start..p.end).step_by(HOST as usize)).collect();
-    let _ = m.view_pages(&pages);
+    let mut m = mem();
+    for p in m.viewed.iter() {
+        unmirror(p.start, p.end - p.start);
+    }
+    // The record is the parent's memory: freeing it would write
+    // `malloc`'s lists, pages the child does not touch otherwise.
+    std::mem::forget(std::mem::take(&mut m.viewed));
 }
 
 #[cfg(test)]
