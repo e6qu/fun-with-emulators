@@ -2416,10 +2416,10 @@ differently.
 **`openat`**:
 
 - `O_CREAT` is first tried with `O_EXCL`, so fwe knows whether it made
-  the file and records its owner and mode.
-- An `O_CREAT` open that macOS fails while other processes make or unlink
-  the same name (`ENOENT`, and `EEXIST` without `O_EXCL`), which Linux
-  never does, is tried again until it makes or opens the file.
+  the file and records its owner and mode. Without the guest's `O_EXCL`,
+  a name another process makes or unlinks meanwhile is opened or made as
+  it is then, never refused with `EEXIST`, and macOS's spurious `ENOENT`
+  while another process unlinks it is tried again.
 - `O_PATH`, which the host lacks, is a read-only non-blocking open, the
   descriptor marked and refused what Linux refuses; a FIFO, symlink,
   device or socket the host cannot open so gets a stand-in (`/dev/null`)
