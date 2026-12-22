@@ -2816,6 +2816,13 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+    # A later process's translation as it ended, its numbers whole (a
+    # fork child's: what it translated that its parent had not).
+    jit = [l for l in r.stderr.splitlines() if "timing: JIT code:" in l
+           and not l.startswith(f"[fwe {first}]")]
+    if jit:
+        print(f"{name}: the last other process's {jit[-1].split('timing: ', 1)[1][:900]}",
+              file=sys.stderr)
 
 
 def fork_parts(name, cmd, native):

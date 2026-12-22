@@ -32,12 +32,16 @@
 //!   (a load, store or atomic, [`crate::memop`]) is carried out on the
 //!   second view, and the program goes on past it.
 //! - **The second view** ([`MIRROR`] above the guest's addresses) maps the
-//!   same memory, readable and writable, wherever the guest has memory.
-//!   The kernel's copies of guest memory, and the host's system calls given
-//!   guest buffers, go through it ([`fwe_kernel::uaccess`]'s translation,
-//!   as for the VM backend), each checked against the guest's protections
-//!   first ([`valid`]), so a buffer in a host page of mixed protections is
-//!   read and written as Linux reads and writes it. It is fwe's alone: a
+//!   same memory, readable and writable, wherever fwe reaches into the
+//!   guest's memory. The kernel's copies of guest memory, and the host's
+//!   system calls given guest buffers, go through it
+//!   ([`fwe_kernel::uaccess`]'s translation, as for the VM backend), each
+//!   checked against the guest's protections first ([`valid`]), so a
+//!   buffer in a host page of mixed protections is read and written as
+//!   Linux reads and writes it. A host page's is made as it is first
+//!   reached so (by that check, by fwe's own writes of the guest's memory,
+//!   by an access fwe completes), and goes with the page: a mapping made
+//!   and let go untouched by fwe costs the host none. It is fwe's alone: a
 //!   fork child makes its own ([`forked`]).
 //! - **Placement**: mappings the guest leaves to fwe go from the top of the
 //!   address space down, each against the one before, as Linux places
@@ -174,6 +178,11 @@ struct Mem {
     /// host, so that the exclusive loads paired with their stores are
     /// completed by fwe too ([`fault`]).
     exclusive: std::collections::BTreeSet<u64>,
+    /// The host pages whose second view is made: those fwe has reached
+    /// into since they were made ([`Mem::reach`]). The rest have none (its
+    /// place inaccessible, fwe's): a mapping made and let go that fwe
+    /// never reads or writes costs the host no second view.
+    viewed: Vmas<()>,
 }
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
@@ -251,7 +260,9 @@ pub fn start() -> Result<(), String> {
         mmap_top,
         files: Default::default(),
         exclusive: Default::default(),
+        viewed: Vmas::default(),
     });
+    fwe_kernel::uaccess::set_reacher(reached);
     // Taken with the kernel's own across a host fork, all at once: threads
     // take it with those held (a futex word read under its table's lock).
     fwe_kernel::forklock::register(&MEM);
@@ -260,11 +271,57 @@ pub fn start() -> Result<(), String> {
 }
 
 /// Whether the guest can access `[addr, addr + len)` (writing, with
-/// `write`): every part of it mapped and allowing it.
+/// `write`): every part of it mapped and allowing it. Every access fwe
+/// and the host make of the guest's memory through its second view is
+/// checked so first ([`fwe_kernel::uaccess`]), and the second view of
+/// the range is made here, where it is not yet ([`Mem::reach`]).
 pub fn valid(addr: u64, len: u64, write: bool) -> bool {
     let end = addr.saturating_add(len);
-    let m = mem();
-    m.vmas.covered(addr, end) && m.vmas.overlapping(addr, end).all(|p| allows(p.value.prot, write))
+    let mut m = mem();
+    m.vmas.covered(addr, end)
+        && m.vmas.overlapping(addr, end).all(|p| allows(p.value.prot, write))
+        && m.reach(addr, end).is_ok()
+}
+
+/// `f` run with the second view of guest range `[addr, addr + len)`
+/// there, from a signal handler (`fwe_kernel::uaccess::reached`): `None`
+/// while another holds [`MEM`] (or this thread, interrupted). Host pages
+/// without one get one for `f` alone, gone again after (as recording them
+/// would allocate), [`MEM`] held throughout.
+fn reached(addr: u64, len: u64, f: &mut dyn FnMut() -> bool) -> Option<bool> {
+    let guard = match MEM.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let Some(m) = guard.as_ref() else { return Some(f()) };
+    let (lo, hi) = (page_down(addr), page_up(addr.saturating_add(len).min(GUEST_TOP)));
+    let unseen =
+        |page: u64| m.viewed.get(page).is_none() && !matches!(m.backing(page), Ok(Backing::None));
+    let mut page = lo;
+    while page < hi {
+        if unseen(page) {
+            let _ = mirror(page, HOST);
+        }
+        page += HOST;
+    }
+    let done = f();
+    let mut page = lo;
+    while page < hi {
+        if unseen(page) {
+            unmirror(page, HOST);
+        }
+        page += HOST;
+    }
+    Some(done)
+}
+
+/// Bytes `[at, at + len)` of guest memory through its second view, made
+/// as needed ([`Mem::reach`]), for fwe to write whatever the guest's
+/// protections.
+fn seen(at: u64, len: u64) -> Result<&'static mut [u8], i32> {
+    mem().reach(at, at + len)?;
+    Ok(view(at, len))
 }
 
 /// Whether the guest can run code at `addr`: its 4 KiB page mapped
@@ -467,6 +524,60 @@ fn runs(pages: &[u64]) -> Vec<(u64, u64)> {
     out
 }
 
+impl Mem {
+    /// The second view made of the host pages over `[start, end)` that
+    /// the guest has memory in and have none yet ([`Mem::viewed`]).
+    fn reach(&mut self, start: u64, end: u64) -> Result<(), i32> {
+        let (lo, hi) = (page_down(start), page_up(end.min(GUEST_TOP)));
+        if lo >= hi || self.viewed.covered(lo, hi) {
+            return Ok(());
+        }
+        let mut pages = Vec::new();
+        let mut page = lo;
+        while page < hi {
+            if self.viewed.get(page).is_none() && !matches!(self.backing(page), Ok(Backing::None)) {
+                pages.push(page);
+            }
+            page += HOST;
+        }
+        self.view_pages(&pages)?;
+        for (at, len) in runs(&pages) {
+            self.viewed.insert(at, at + len, ());
+        }
+        Ok(())
+    }
+
+    /// The second view of host pages `pages` (sorted, each with guest
+    /// memory) made: fwe's own memory's in runs, each shared page's alone
+    /// (its memory's protections are its own: a file open only for reading
+    /// gives one readable only, which a run would give the rest of it).
+    fn view_pages(&self, pages: &[u64]) -> Result<(), i32> {
+        let mut i = 0;
+        while i < pages.len() {
+            let own = matches!(self.backing(pages[i]), Ok(Backing::Own));
+            let mut n = 1;
+            while own
+                && i + n < pages.len()
+                && pages[i + n] == pages[i] + n as u64 * HOST
+                && matches!(self.backing(pages[i + n]), Ok(Backing::Own))
+            {
+                n += 1;
+            }
+            mirror(pages[i], n as u64 * HOST)?;
+            i += n;
+        }
+        Ok(())
+    }
+
+    /// The second view of host pages `[at, at + len)`, what of it is made,
+    /// gone: the memory it showed is let go or replaced.
+    fn unview(&mut self, at: u64, len: u64) {
+        for p in self.viewed.remove(at, at + len) {
+            unmirror(p.start.max(at), p.end.min(at + len) - p.start.max(at));
+        }
+    }
+}
+
 /// Why host pages were not brought to what their parts are
 /// ([`Mem::realize`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,10 +665,13 @@ impl Mem {
                 // memory, its parts' contents set by the caller.
                 _ => map_own(page, HOST, libc::PROT_NONE)?,
             }
-            mirror(page, HOST)?;
         }
-        // Fresh pages are made with their protections (their second view
-        // readable and writable whatever they are).
+        // A second view of memory replaced shows the new (one of a page
+        // made has none until fwe reaches into it).
+        let shown: Vec<u64> =
+            replaced.iter().copied().filter(|&p| self.viewed.get(p).is_some()).collect();
+        self.view_pages(&shown)?;
+        // Fresh pages are made with their protections.
         let mut i = 0;
         while i < fresh.len() {
             let prot = self.page_prot(fresh[i]);
@@ -568,13 +682,11 @@ impl Mem {
             {
                 n += 1;
             }
-            let len = n as u64 * HOST;
-            map_own(fresh[i], len, prot)?;
-            mirror(fresh[i], len)?;
+            map_own(fresh[i], n as u64 * HOST, prot)?;
             i += n;
         }
         for (at, len) in runs(&gone) {
-            unmirror(at, len);
+            self.unview(at, len);
             // SAFETY: [guest] the guest's pages, none of whose parts it has
             // now.
             unsafe { fwe_kernel::room::unmap(at, len) };
@@ -994,16 +1106,15 @@ impl Mem {
         // already), or the file's.
         if area.shared.is_none() {
             let r = match &area.source {
-                Some(s) => fill(at, len, &s.file, s.offset),
-                None => {
-                    for (page, was) in &before {
-                        if matches!(was, Backing::Own) {
-                            let (s, e) = ((*page).max(at), (page + HOST).min(end));
-                            view(s, e - s).fill(0);
-                        }
-                    }
-                    Ok(())
-                }
+                Some(s) => self.reach(at, end).and_then(|()| fill(at, len, &s.file, s.offset)),
+                None => before.iter().filter(|(_, was)| matches!(was, Backing::Own)).try_for_each(
+                    |(page, _)| -> Result<(), i32> {
+                        let (s, e) = ((*page).max(at), (page + HOST).min(end));
+                        self.reach(s, e)?;
+                        view(s, e - s).fill(0);
+                        Ok(())
+                    },
+                ),
             };
             if let Err(e) = r {
                 let now = self.backings(at, end);
@@ -1092,13 +1203,13 @@ impl Mem {
                     continue;
                 }
                 let n = p.end - p.start;
-                let r = match &p.value.source {
+                let r = self.reach(p.start, p.end).and_then(|()| match &p.value.source {
                     Some(s) => fill(p.start, n, &s.file, s.offset),
                     None => {
                         view(p.start, n).fill(0);
                         Ok(())
                     }
-                };
+                });
                 if let Err(e) = r {
                     return err(e);
                 }
@@ -1124,6 +1235,9 @@ impl Mem {
         for p in self.vmas.pieces(addr, end) {
             if p.value.shared.is_some() {
                 let (lo, hi) = (page_down(p.start), page_up(p.end));
+                if let Err(e) = self.reach(lo, hi) {
+                    return err(e);
+                }
                 // SAFETY: [shared] a guest's shared mapping, whole host pages
                 // of it.
                 unsafe {
@@ -1196,6 +1310,9 @@ impl Mem {
         }
         if private {
             // The contents, through the second view.
+            if let Err(e) = self.reach(old, old + keep).and_then(|()| self.reach(to, to + keep)) {
+                return err(e);
+            }
             let from: Vec<u8> = view(old, keep).to_vec();
             view(to, keep).copy_from_slice(&from);
         }
@@ -1261,6 +1378,7 @@ fn map_private_held(
     if r < 0 {
         return Err(-r as i32);
     }
+    m.reach(at, at + part_up(len))?;
     fill(view(at, part_up(len)));
     let r = m.mprotect(at, len, prot);
     if r < 0 {
@@ -1345,7 +1463,8 @@ pub fn load(
             // before took, up to this segment's own end there.
             let from = (file_start as usize).min(data.len());
             let to = ((file_start + (h - start)) as usize).min(file_end as usize).min(data.len());
-            let page = view(start, h - start);
+            let page = seen(start, h - start)
+                .map_err(|e| format!("reaching a segment at {start:#x}: errno {e}"))?;
             let (off, n) = ((ph.vaddr & (PART - 1)) as usize, to.saturating_sub(from));
             if n > off {
                 page[off..n].copy_from_slice(&data[from + off..from + n]);
@@ -1612,6 +1731,11 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     if ![page.wrapping_sub(HOST), page, page + HOST].iter().any(|&p| p < GUEST_TOP && mixed(m, p)) {
         return Completed::No;
     }
+    // Completed on the second view of those pages (an access spans two at
+    // most).
+    if m.reach(page.saturating_sub(HOST), page + 2 * HOST).is_err() {
+        return Completed::No;
+    }
     // An exclusive store to a page of read-only and writable parts, which
     // the host reads: its exclusive load ran on the host, unseen, so the
     // page is made inaccessible until an exclusive store to it succeeds,
@@ -1708,17 +1832,22 @@ fn ranges_of_mem() -> Vec<(u64, u64)> {
     runs(&pages)
 }
 
-/// In a fork child: the second view, made again (the host gives a child
-/// none of it). The guest's memory was held across the fork with the
-/// kernel's locks ([`fwe_kernel::forklock::register`]).
+/// In a fork child: the second view, made again where the parent had it
+/// (the host gives a child none of it, [`Mem::viewed`]). The guest's
+/// memory was held across the fork with the kernel's locks
+/// ([`fwe_kernel::forklock::register`]).
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn forked() {
-    for (at, len) in host_ranges() {
-        let _ = mirror(at, len);
+    if !active() {
+        return;
     }
+    let m = mem();
+    let pages: Vec<u64> =
+        m.viewed.iter().flat_map(|p| (p.start..p.end).step_by(HOST as usize)).collect();
+    let _ = m.view_pages(&pages);
 }
 
 #[cfg(test)]
@@ -1787,9 +1916,21 @@ mod tests {
         assert!(!fwe_kernel::room::free(lo, hi - lo), "the room's still");
         // SAFETY: [guest] the mapping just made, readable and writable.
         unsafe { ((a + len - 1) as *mut u8).write(7) };
+        assert!(!m.viewed.any(lo, hi), "no second view until fwe reaches in");
+        m.reach(a + len - 1, a + len).expect("the second view");
+        assert!(m.viewed.covered(page_down(a + len - 1), hi) && !m.viewed.any(lo, hi - HOST));
         assert_eq!(view(a + len - 1, 1)[0], 7);
+        // A signal handler's access (another process's read of this one's
+        // memory): not while `MEM` is held, else through a second view made
+        // for it alone.
+        assert_eq!(reached(a, 1, &mut || true), None);
+        drop(m);
+        assert_eq!(reached(a, 1, &mut || view(a, 1)[0] == 0), Some(true));
+        let mut m = mem();
+        assert!(!m.viewed.any(lo, hi - HOST), "none kept for it");
         assert_eq!(m.munmap(a, len), 0);
         assert!(fwe_kernel::room::free(lo, hi - lo), "given back");
+        assert!(!m.viewed.any(lo, hi), "the second view gone with the memory");
         // Host pages a, b, c, of which fwe holds b.
         let p = fwe_kernel::room::place(1 << 38, 3 * HOST, HOST).expect("a place");
         assert!(p + 3 * HOST <= GUEST_TOP, "{p:#x}");
@@ -1803,6 +1944,7 @@ mod tests {
         unsafe { (p as *mut u8).write(9) };
         assert_eq!(m.mmap(p, 3 * HOST, rw, fixed, -1, 0), -(errno::ENOMEM as i64));
         assert!(m.vmas.covered(p, p + HOST) && !m.vmas.any(p + HOST, p + 3 * HOST));
+        m.reach(p, p + 1).expect("the second view");
         assert_eq!(view(p, 1)[0], 9, "the guest's memory as it was");
         assert!(fwe_kernel::room::free(p + 2 * HOST, HOST), "nothing taken");
         assert!(!fwe_kernel::room::free(p + HOST, HOST), "fwe's still");
