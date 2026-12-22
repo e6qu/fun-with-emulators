@@ -1678,18 +1678,24 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
 /// the machine.
 const CREAT_RETRIES: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The host `openat`, without macOS's spurious `ENOENT` for `O_CREAT`.
+/// The host `openat`, without macOS's spurious `ENOENT` and `EEXIST` for
+/// `O_CREAT`.
 ///
 /// On macOS an `O_CREAT` open fails with `ENOENT` when another process is
 /// unlinking the same name at that moment (SQLite's processes do this to
 /// a `-wal` file as each closes), for as long as the unlinking process
 /// takes, which on a loaded machine is longer than any fixed number of
-/// tries. Linux creates the file instead, and fails an `O_CREAT` open with
-/// `ENOENT` only when the directory itself has been removed or the name is
-/// a symbolic link into a directory that does not exist, so the open is
-/// retried until it succeeds or fails otherwise, or one of those holds;
-/// or, as names unlinked over and over without a pause can keep it
-/// failing, until [`CREAT_RETRIES`] is up, noted in the trace.
+/// tries; and one without `O_EXCL` fails with `EEXIST` when other
+/// processes make and unlink the name meanwhile (SQLite's `-wal` and
+/// `-shm` files again). Linux creates or opens the file instead: it fails
+/// an `O_CREAT` open with `ENOENT` only when the directory itself has been
+/// removed or the name is a symbolic link into a directory that does not
+/// exist, and with `EEXIST` only for `O_EXCL`. So the open is retried
+/// until it succeeds or fails otherwise, or one of those holds; or, as
+/// names unlinked over and over without a pause can keep it failing,
+/// until [`CREAT_RETRIES`] is up, noted in the trace. A spurious `EEXIST`
+/// is noted too. The open's protocol with the guest's open path is
+/// verify/tla/OpenCreate.tla's.
 ///
 /// # Safety
 /// `dir` is an open directory descriptor.
@@ -1700,11 +1706,15 @@ pub unsafe fn openat(
     mode: libc::c_uint,
 ) -> libc::c_int {
     let mut tries = 0u32;
+    let mut noted_made = false;
     let began = std::time::Instant::now();
     loop {
         // SAFETY: [ffi] `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
-        let spurious = fd < 0 && flags & libc::O_CREAT != 0 && last_errno().is(libc::ENOENT);
+        let creat = fd < 0 && flags & libc::O_CREAT != 0;
+        let missing = creat && last_errno().is(libc::ENOENT);
+        let made = creat && flags & libc::O_EXCL == 0 && last_errno().is(libc::EEXIST);
+        let spurious = missing || made;
         let given_up = spurious && began.elapsed() >= CREAT_RETRIES;
         if given_up || !spurious {
             if given_up || tries > 100 {
@@ -1712,20 +1722,27 @@ pub unsafe fn openat(
                 let saved = last_errno();
                 let end = if given_up { "given up" } else { "then the open's own answer" };
                 crate::trace::note(&format!(
-                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries: {end}"
+                    "openat({name:?}): O_CREAT's spurious ENOENT or EEXIST for {tries} tries: {end}"
                 ));
                 set_errno(saved);
             }
             return fd;
         }
+        if made && !noted_made {
+            // Never Linux's answer without `O_EXCL`: the name is made or
+            // unlinked by another process meanwhile; looked up again.
+            noted_made = true;
+            crate::trace::note(&format!("openat({name:?}): O_CREAT's EEXIST without O_EXCL"));
+        }
         let mut st: libc::stat = crate::host::sys::zeroed();
-        if crate::host::sys::fstat(dir, &mut st) != 0 || st.st_nlink == 0 {
+        if missing && (crate::host::sys::fstat(dir, &mut st) != 0 || st.st_nlink == 0) {
             crate::trace::note(&format!("openat({name:?}): O_CREAT's ENOENT: its directory gone"));
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
-        let named = crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW);
-        if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+        let named = missing
+            && crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0;
+        if named && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
             // A link whose target's directory is missing: Linux's answer too.
             crate::trace::note(&format!("openat({name:?}): O_CREAT's ENOENT: a dangling link"));
             set_errno(HostErrno::new(libc::ENOENT));
@@ -3377,6 +3394,47 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
         assert_eq!(open(c"file"), -1);
         assert!(last_errno().is(libc::ENOENT));
+    }
+
+    /// An `O_CREAT` open without `O_EXCL` makes or opens the file, never
+    /// failing with `ENOENT` or `EEXIST`, while other processes make and
+    /// unlink the name over and over (SQLite's processes, its `-wal` and
+    /// `-shm` files): macOS's spurious answers then are another
+    /// process's doing, never another thread's.
+    #[test]
+    fn an_o_creat_open_makes_or_opens_while_other_processes_make_and_unlink() {
+        use std::os::fd::AsRawFd;
+        let base = std::env::temp_dir().join(format!("fwe-creat-procs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = std::fs::File::open(&base).unwrap();
+        let mut others: Vec<std::process::Child> = (0..2)
+            .map(|_| {
+                std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg("while :; do : > file; rm -f file; done")
+                    .current_dir(&base)
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut failed = Vec::new();
+        for _ in 0..2000 {
+            // SAFETY: [ffi] a live directory and a NUL-terminated name.
+            let fd = unsafe { openat(dir.as_raw_fd(), c"file", flags, 0o644) };
+            if fd < 0 {
+                failed.push(std::io::Error::last_os_error());
+            } else {
+                crate::host::sys::close(fd);
+            }
+        }
+        for other in &mut others {
+            let _ = other.kill();
+            let _ = other.wait();
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(failed.is_empty(), "{} of 2000 opens failed: {:?}", failed.len(), failed.first());
     }
 }
 
