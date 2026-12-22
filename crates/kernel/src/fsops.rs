@@ -1117,9 +1117,22 @@ impl<P: Platform> Kernel<P> {
             };
             if flags & fcntl::O_PATH == 0
                 && let Some(how) = how
-                && let Err(e) = resolved.prepare(how)
             {
-                return err(e);
+                let mut ready = resolved.prepare(how);
+                if ready == Err(errno::EEXIST)
+                    && how == Change::Create
+                    && flags & fcntl::O_EXCL == 0
+                {
+                    // Made by another process since the look above (it
+                    // looks again): opened as the file that is there, as
+                    // Linux's open opens what its lookup finds, and looked
+                    // at afresh below (verify/tla/OpenCreate.tla).
+                    resolved.seen = None;
+                    ready = if writes { resolved.prepare(Change::Modify) } else { Ok(()) };
+                }
+                if let Err(e) = ready {
+                    return err(e);
+                }
             }
         }
         // An overlay's file in a layer of fwe's store (copied up, or its

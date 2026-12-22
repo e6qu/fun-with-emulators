@@ -3378,6 +3378,46 @@ mod tests {
         assert_eq!(open(c"file"), -1);
         assert!(last_errno().is(libc::ENOENT));
     }
+
+    /// An `O_CREAT` open without `O_EXCL` makes or opens the file, never
+    /// failing (macOS's spurious `ENOENT` tried again, and no `EEXIST`),
+    /// while other processes make and unlink the name over and over
+    /// (SQLite's processes, its `-wal` and `-shm` files).
+    #[test]
+    fn an_o_creat_open_makes_or_opens_while_other_processes_make_and_unlink() {
+        use std::os::fd::AsRawFd;
+        let base = std::env::temp_dir().join(format!("fwe-creat-procs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = std::fs::File::open(&base).unwrap();
+        let mut others: Vec<std::process::Child> = (0..2)
+            .map(|_| {
+                std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg("while :; do : > file; rm -f file; done")
+                    .current_dir(&base)
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut failed = Vec::new();
+        for _ in 0..2000 {
+            // SAFETY: [ffi] a live directory and a NUL-terminated name.
+            let fd = unsafe { openat(dir.as_raw_fd(), c"file", flags, 0o644) };
+            if fd < 0 {
+                failed.push(std::io::Error::last_os_error());
+            } else {
+                crate::host::sys::close(fd);
+            }
+        }
+        for other in &mut others {
+            let _ = other.kill();
+            let _ = other.wait();
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(failed.is_empty(), "{} of 2000 opens failed: {:?}", failed.len(), failed.first());
+    }
 }
 
 /// What [`rename_at`] does about a file already at the new name.

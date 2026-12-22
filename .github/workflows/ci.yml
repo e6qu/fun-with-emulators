@@ -346,6 +346,7 @@ jobs:
           a_stop_halts_every_thread_and_is_told_to_the_parent 1
           queued_signals_are_bounded_by_rlimit_sigpending 1
           unix_connect_to_a_full_queue_waits 1
+          debian_sqlite_runs_a_database 12
           EOF
           exit "$status"
       - if: always()

@@ -1830,7 +1830,10 @@ keeping fwe's own descriptors apart and Linux's limits exact
   range under a lock the guest's `close`, `dup2`, `dup3` and `close_range`
   share (`fdtable::made_aside`), so none closes or replaces it meanwhile.
 - **An `O_CREAT` open** that macOS fails with `ENOENT` because another
-  process is unlinking the name is retried.
+  process is unlinking the name is retried. One without `O_EXCL` of a
+  name another process makes after fwe looked at it opens the file that
+  is there, as Linux's does
+  ([verify/tla/OpenCreate.tla](../verify/tla/OpenCreate.tla)).
 - **`O_PATH`** descriptors are marked and refused what Linux refuses
   (`EBADF`). An `O_PATH` open of a FIFO, a device or socket the host
   cannot open, or a symlink itself is a stand-in that names the file: its

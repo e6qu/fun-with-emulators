@@ -80,8 +80,8 @@ v3.24/main/aarch64/gettext-asprintf-1.0-r0.apk be38231247ac3a150b1a0f13754f19d2d
 v3.24/main/aarch64/gettext-dev-1.0-r0.apk a67154822a0ff9aeaafa0e2b6eea555ee9dde7c1515c0f10a4f5929b1f919445
 v3.24/main/aarch64/gettext-envsubst-1.0-r0.apk 4d2ac7a9bf0b872d483b195133202cfc16e9efb7d7d50804f3957d9eb387374a
 v3.24/main/aarch64/gettext-libs-1.0-r0.apk 4d8b812efcc60a7a643f4e0ba463ef181db76a38c08571aa9e19b0508eb59216
-v3.24/main/aarch64/glib-2.88.4-r0.apk 0605a48319f3cca14b3d026175fd7c41a28c854632cda48fc12d1a1318ab5919
-v3.24/main/aarch64/glib-dev-2.88.4-r0.apk dfe136b442df575546ce07e1f13b3a892e45eabc2f20ed24a014c53616986e83
+v3.24/main/aarch64/glib-2.88.4-r1.apk e5655fee1285d2a7f7d10144ba9b5f0895673f3917c3b2775de367b1eb9496f8
+v3.24/main/aarch64/glib-dev-2.88.4-r1.apk 01b32854d1137e81f2a403373cb0e8cc760af62c9a14e637c81f6a0f6032744b
 v3.24/community/aarch64/glib-networking-2.80.1-r2.apk 3e07668de529cbb07cce4f05666a63bd2ba9e69c5ecf7e6357d91a25d3f88bf5
 v3.24/community/aarch64/glycin-2.1.5-r0.apk 94457e278f1266ccdcc696c8332f7dda75fd9039be92d92975a0d763dfa9e57a
 v3.24/community/aarch64/glycin-image-rs-2.1.5-r0.apk fde0fba5de115054135ee76cd8b3dc93ebb732894a3cb9dc940235fb5f3abb7d
