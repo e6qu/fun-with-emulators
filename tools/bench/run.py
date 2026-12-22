@@ -2662,6 +2662,20 @@ def pcs(name, cmd, share=False, jit_map=None):
     print(f"{name}: its regions looked at as they changed: {len(looks)} times"
           + (f", {len(looks[-1])} regions at the last" if looks else ""),
           file=sys.stderr)
+    # What the regions are (a host fork's time goes by them): the last
+    # look's, the most of a kind first (by file, tag, protection and size),
+    # with the span they lie in.
+    if looks:
+        kinds, spans = collections.Counter(), {}
+        for lo, hi, path, tag, prot in looks[-1]:
+            k = (os.path.basename(path) or "anonymous", tag, prot, hi - lo)
+            kinds[k] += 1
+            s = spans.get(k, (lo, hi))
+            spans[k] = (min(s[0], lo), max(s[1], hi))
+        top = "; ".join(f"{n} of {k[0]} tag {k[1]} protection {k[2]} {k[3]:#x} bytes "
+                        f"in {spans[k][0]:#x}-{spans[k][1]:#x}"
+                        for k, n in kinds.most_common(8))
+        print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
     # A file's offset from the lowest address it is mapped at.
     base = {}
     for regions in looks:

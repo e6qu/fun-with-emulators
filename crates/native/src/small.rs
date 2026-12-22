@@ -467,6 +467,22 @@ fn runs(pages: &[u64]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Why host pages were not brought to what their parts are
+/// ([`Mem::realize`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unrealized {
+    /// A new host page is not the room's: nothing changed on the host.
+    Taken,
+    /// A host call failed with this error, part of the work done.
+    Host(i32),
+}
+
+impl From<i32> for Unrealized {
+    fn from(e: i32) -> Unrealized {
+        Unrealized::Host(e)
+    }
+}
+
 impl Mem {
     /// Whether `[start, end)` is the guest's to have: within its address
     /// space and in no range the host keeps.
@@ -479,14 +495,30 @@ impl Mem {
     /// Bring host pages over `[start, end)` to what their parts are now:
     /// `before` how each was had before. New ones are taken from the room
     /// and made; shared ones mapped; ones with no part left given back.
-    fn realize(&mut self, start: u64, end: u64, before: &[(u64, Backing)]) -> Result<(), i32> {
+    ///
+    /// The room is asked first, by this process's index of it alone
+    /// ([`fwe_kernel::room::claim_free`]: the guest's memory is all of
+    /// this record's making, and no other process shares the address
+    /// space): if a new host page is not the room's (fwe's own memory, a
+    /// range the guest named), nothing changes on the host and the error
+    /// is [`Unrealized::Taken`].
+    fn realize(
+        &mut self,
+        start: u64,
+        end: u64,
+        before: &[(u64, Backing)],
+    ) -> Result<(), Unrealized> {
         let (lo, hi) = (page_down(start), page_up(end));
         let mut fresh = Vec::new();
         let mut gone = Vec::new();
+        // New host pages of shared mappings, and those whose shared memory
+        // another's replaces or private memory takes the place of.
+        let mut made = Vec::new();
+        let mut replaced = Vec::new();
         let mut page = lo;
         while page < hi {
             let was = before.iter().find(|(p, _)| *p == page).map(|(_, b)| b.clone());
-            let now = self.backing(page).map_err(|_| errno::EINVAL)?;
+            let now = self.backing(page).map_err(|_| Unrealized::Host(errno::EINVAL))?;
             match (&was, &now) {
                 (_, Backing::None) => {
                     if !matches!(was, Some(Backing::None) | None) {
@@ -494,35 +526,35 @@ impl Mem {
                     }
                 }
                 (Some(Backing::None) | None, Backing::Own) => fresh.push(page),
-                (_, Backing::Shared(f, off)) if was.as_ref() != Some(&now) => {
-                    if matches!(was, Some(Backing::None) | None)
-                        && !fwe_kernel::room::claim(page, HOST)
-                    {
-                        return Err(errno::ENOMEM);
-                    }
-                    map_shared(page, f, *off)?;
-                    mirror(page, HOST)?;
-                }
-                (Some(Backing::Shared(..)), Backing::Own) => {
-                    // Shared memory replaced, parts of it private now: fwe's
-                    // own memory, its parts' contents set by the caller.
-                    map_own(page, HOST, libc::PROT_NONE)?;
-                    mirror(page, HOST)?;
-                }
+                (Some(Backing::None) | None, Backing::Shared(..)) => made.push(page),
+                (_, Backing::Shared(..)) if was.as_ref() != Some(&now) => replaced.push(page),
+                (Some(Backing::Shared(..)), Backing::Own) => replaced.push(page),
                 _ => {}
             }
             page += HOST;
         }
-        for (at, len) in runs(&fresh) {
-            if !fwe_kernel::room::claim(at, len) {
-                // Taken page by page: the guest's own pages among them are
-                // its already.
-                for p in (at..at + len).step_by(HOST as usize) {
-                    if !fwe_kernel::room::claim(p, HOST) {
-                        return Err(errno::ENOMEM);
-                    }
+        // The room's pages first, all or none.
+        let mut new = fresh.clone();
+        new.extend_from_slice(&made);
+        new.sort_unstable();
+        let mut claimed: Vec<(u64, u64)> = Vec::new();
+        for (at, len) in runs(&new) {
+            if !fwe_kernel::room::claim_free(at, len) {
+                for (s, l) in claimed {
+                    fwe_kernel::room::unclaim(s, l);
                 }
+                return Err(Unrealized::Taken);
             }
+            claimed.push((at, len));
+        }
+        for page in made.iter().chain(&replaced).copied() {
+            match self.backing(page) {
+                Ok(Backing::Shared(f, off)) => map_shared(page, &f, off)?,
+                // Shared memory replaced, parts of it private now: fwe's own
+                // memory, its parts' contents set by the caller.
+                _ => map_own(page, HOST, libc::PROT_NONE)?,
+            }
+            mirror(page, HOST)?;
         }
         // Fresh pages are made with their protections (their second view
         // readable and writable whatever they are).
@@ -778,7 +810,8 @@ impl Mem {
 
     /// Whether `[start, end)` holds nothing of the guest's and is the
     /// guest's to have: every host page it touches that has no part of the
-    /// guest's is still the room's, and none holds a shared mapping (which
+    /// guest's is still the room's (as this process's index has it,
+    /// [`fwe_kernel::room::free`]), and none holds a shared mapping (which
     /// has its host pages to itself).
     fn free(&self, start: u64, end: u64) -> bool {
         if !self.guests(page_down(start), page_up(end)) || self.vmas.any(start, end) {
@@ -787,7 +820,7 @@ impl Mem {
         let mut page = page_down(start);
         while page < end {
             match self.backing(page) {
-                Ok(Backing::None) if !fwe_kernel::room::all_room(page, HOST) => return false,
+                Ok(Backing::None) if !fwe_kernel::room::free(page, HOST) => return false,
                 Ok(Backing::Shared(..)) | Err(_) => return false,
                 _ => {}
             }
@@ -939,11 +972,23 @@ impl Mem {
         if !removed.is_empty() {
             told(Told::Changed(at, len));
         }
-        if let Err(e) = self.realize(at, end, &before) {
-            let now = self.backings(at, end);
-            self.vmas.remove(at, end);
-            let _ = self.realize(at, end, &now);
-            return err(e);
+        match self.realize(at, end, &before) {
+            Ok(()) => {}
+            // Not the room's (fwe's own memory): what was there stays, as
+            // the host has it still.
+            Err(Unrealized::Taken) => {
+                self.vmas.remove(at, end);
+                for p in removed {
+                    self.vmas.insert(p.start, p.end, p.value);
+                }
+                return err(errno::ENOMEM);
+            }
+            Err(Unrealized::Host(e)) => {
+                let now = self.backings(at, end);
+                self.vmas.remove(at, end);
+                let _ = self.realize(at, end, &now);
+                return err(e);
+            }
         }
         // Private memory's contents: zeros (which fresh host pages hold
         // already), or the file's.
@@ -984,9 +1029,11 @@ impl Mem {
             return 0;
         }
         told(Told::Changed(addr, end - addr));
+        // (No host page is new: none is taken from the room.)
         match self.realize(addr, end, &before) {
             Ok(()) => 0,
-            Err(e) => err(e),
+            Err(Unrealized::Taken) => err(errno::ENOMEM),
+            Err(Unrealized::Host(e)) => err(e),
         }
     }
 
@@ -1711,5 +1758,59 @@ mod tests {
         assert_eq!(m.backing(page), Ok(Backing::Own));
         m.vmas.remove(page, page + HOST);
         assert_eq!(m.backing(page), Ok(Backing::None));
+    }
+
+    /// A mapping's host pages are taken from the room by fwe's index of it
+    /// and given back as the guest lets them go; a mapping over memory that
+    /// is not the room's (fwe's own) fails with `ENOMEM`, the guest's
+    /// memory beside it as it was.
+    #[test]
+    fn a_mapping_takes_its_host_pages_from_the_room_or_changes_nothing() {
+        if !fwe_kernel::alone::in_own_process(
+            module_path!(),
+            "a_mapping_takes_its_host_pages_from_the_room_or_changes_nothing",
+        ) {
+            return;
+        }
+        fwe_kernel::room::hold();
+        start().expect("4 KiB pages on");
+        let rw = mman::PROT_READ | mman::PROT_WRITE;
+        let anon = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS;
+        let fixed = anon | mman::MAP_FIXED;
+        let mut m = mem();
+        // Placed by fwe, written by the guest, read through the second view.
+        let len = 64 << 10;
+        let a = m.mmap(0, len, rw, anon, -1, 0);
+        assert!(a > 0 && (a as u64) < GUEST_TOP, "placed at {a:#x}");
+        let a = a as u64;
+        let (lo, hi) = (page_down(a), page_up(a + len));
+        assert!(!fwe_kernel::room::free(lo, hi - lo), "the room's still");
+        // SAFETY: [guest] the mapping just made, readable and writable.
+        unsafe { ((a + len - 1) as *mut u8).write(7) };
+        assert_eq!(view(a + len - 1, 1)[0], 7);
+        assert_eq!(m.munmap(a, len), 0);
+        assert!(fwe_kernel::room::free(lo, hi - lo), "given back");
+        // Host pages a, b, c, of which fwe holds b.
+        let p = fwe_kernel::room::place(1 << 38, 3 * HOST, HOST).expect("a place");
+        assert!(p + 3 * HOST <= GUEST_TOP, "{p:#x}");
+        // SAFETY: [ptr] the place just taken, nothing else.
+        unsafe {
+            assert_eq!(fwe_kernel::room::unmap(p, HOST), 0);
+            assert_eq!(fwe_kernel::room::unmap(p + 2 * HOST, HOST), 0);
+        }
+        assert_eq!(m.mmap(p, HOST, rw, fixed, -1, 0), p as i64);
+        // SAFETY: [guest] the mapping just made, readable and writable.
+        unsafe { (p as *mut u8).write(9) };
+        assert_eq!(m.mmap(p, 3 * HOST, rw, fixed, -1, 0), -(errno::ENOMEM as i64));
+        assert!(m.vmas.covered(p, p + HOST) && !m.vmas.any(p + HOST, p + 3 * HOST));
+        assert_eq!(view(p, 1)[0], 9, "the guest's memory as it was");
+        assert!(fwe_kernel::room::free(p + 2 * HOST, HOST), "nothing taken");
+        assert!(!fwe_kernel::room::free(p + HOST, HOST), "fwe's still");
+        assert_eq!(m.mmap(p + 2 * HOST, HOST, rw, fixed, -1, 0), (p + 2 * HOST) as i64);
+        assert_eq!(m.munmap(p, 3 * HOST), 0);
+        assert!(fwe_kernel::room::free(p, HOST) && fwe_kernel::room::free(p + 2 * HOST, HOST));
+        drop(m);
+        // SAFETY: [ptr] fwe's place, nothing else.
+        assert_eq!(unsafe { fwe_kernel::room::unmap(p + HOST, HOST) }, 0);
     }
 }
