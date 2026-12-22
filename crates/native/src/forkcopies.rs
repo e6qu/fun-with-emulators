@@ -17,9 +17,19 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 /// Whether the run measures its fork children's copies.
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// The pages as the child was let go: (address, tag or [`FWE`], its
-/// region's start and end, object; 0 for none present).
-static SEEN: Mutex<Vec<(u64, u32, (u64, u64), u64)>> = Mutex::new(Vec::new());
+/// A page as the child was let go.
+struct Seen {
+    at: u64,
+    /// Its tag, or [`FWE`].
+    tag: u32,
+    /// Its region's start and end.
+    region: (u64, u64),
+    /// The memory object it was found in, 0 for none present.
+    object: u64,
+}
+
+/// The pages as the child was let go.
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
 /// The tag standing for fwe's own image.
 const FWE: u32 = u32::MAX;
@@ -172,8 +182,10 @@ pub fn child_begins() {
 fn note_pages() {
     // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
-    let seen: Vec<_> =
-        pages().into_iter().map(|(a, tag, region)| (a, tag, region, object_of(task, a))).collect();
+    let seen: Vec<Seen> = pages()
+        .into_iter()
+        .map(|(at, tag, region)| Seen { at, tag, region, object: object_of(task, at) })
+        .collect();
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = seen;
 }
 
@@ -203,7 +215,7 @@ fn report_copies() {
     let mut line = String::from("exit: fork copies: fwe");
     let mut by_tag = std::collections::BTreeMap::<u32, usize>::new();
     let mut by_region = std::collections::BTreeMap::<(u64, u64, u32), usize>::new();
-    for (a, tag, region, was) in seen {
+    for Seen { at: a, tag, region, object: was } in seen {
         let now = object_of(task, a);
         if now == 0 || now == was {
             continue;
