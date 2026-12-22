@@ -527,10 +527,26 @@ program, or of one, starts a fresh fwe.
 - **The host's pages** are made from the record after each change: a
   host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
   anonymous memory, contents copied in when its parts held different
-  memories), its protection (the parts' strictest, never executable;
+  memories) and its protection (the parts' strictest, never executable;
   none while an exclusive pair to a page of read-only and writable parts
-  is under way, `Mem::exclusive`), and its second view at `MIRROR` above
-  (`mach_vm_remap` of the same memory, inheritance none).
+  is under way, `Mem::exclusive`). A new host page is taken from the room
+  by the process's index of it alone (`room::claim_free`: the record is
+  all of the guest's memory, which no other process shares), with no
+  question to the host; one that is not the room's (fwe's own memory)
+  fails the call with `ENOMEM`, nothing changed.
+- **The second view** of a host page, at `MIRROR` above (`mach_vm_remap`
+  of the same memory, inheritance none), is made as fwe first reaches
+  into the page: by the check of an access through it (`small::valid`),
+  by fwe's own writes of the guest's memory (a file's contents, zeros),
+  by an access it completes; it goes with the page (`Mem::viewed`). A
+  signal handler's access (another process's read of this one's memory,
+  `uaccess::reached`) makes one for itself alone where there is none,
+  `MEM` held. So a mapping made and let go that fwe never touches costs
+  the host one call each way, as at 16 KiB. The second view's place is
+  held from the start inaccessible at most (`Kept::Held`), one host
+  region for all of it that a fork copies nothing of: held at most
+  accessible, the host keeps it as a region of each 128 MiB, about 900
+  that each fork copies.
 - **Faults** in a host page whose protection is stricter than its part's
   are completed by `small::fault` with `crate::memop` on the second view,
   from `on_fault` after the translator's own check. One taken while
@@ -544,8 +560,8 @@ program, or of one, starts a fresh fwe.
   `MEM` is let go. Threads take `MEM` while they hold some of the
   kernel's locks (a futex word read under its table's lock), so a host
   `fork` takes it with them, all at once or not at all
-  (`fwe_kernel::forklock::register`), and the child makes its second view
-  again (`small::forked`).
+  (`fwe_kernel::forklock::register`), and the child makes the second
+  view again where its parent had one (`small::forked`).
 - **Placement:** a shared mapping fwe places goes where its offset falls
   on the host's page as the host maps it, its host pages its own; private
   memory goes against its neighbours, in no shared mapping's host page. A

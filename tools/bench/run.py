@@ -1649,7 +1649,7 @@ def round_profile(name, out, pids):
         mine = sorted(pc for pc in pcs
                       if pc and in_region(regions[pid], pc, lambda r: r[2] == exe))
         if mine:
-            syms = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"]
+            syms = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{lo:#x}"]
                                   + [f"{pc:#x}" for pc in mine], capture_output=True,
                                   text=True, errors="replace").stdout.splitlines()
             for pc, sym in zip(mine, syms):
@@ -2314,6 +2314,21 @@ def shared_cache_function(pc):
     return "shared cache"
 
 
+def debug_info(exe):
+    """What `atos` names `exe`'s functions from: its debug information
+    gathered beside it (`exe.dSYM`, of a build with `split-debuginfo =
+    "packed"`), which has those link-time optimisation keeps out of its
+    symbol table."""
+    # (Cargo's `fwe.dSYM` is that of the build's `deps/fwe-HASH`, its one
+    # file named so.)
+    where = os.path.join(f"{exe}.dSYM", "Contents", "Resources", "DWARF")
+    files = os.listdir(where) if os.path.isdir(where) else []
+    if len(files) != 1:
+        sys.exit(f"{where} holds {files}, not one file: the profiles need fwe built with "
+                 "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed")
+    return os.path.join(where, files[0])
+
+
 def cache_symbol(pc):
     """The function of the host's shared cache at `pc`, as this process's
     loader names it (the cache is at one address in every process), or
@@ -2351,7 +2366,7 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where,
     lo = base[path]
     mine.sort(key=lambda c: -c[1])
     mine = mine[:2000]
-    names = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc, _ in mine],
+    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc, _ in mine],
                            capture_output=True, text=True, errors="replace").stdout.splitlines()
     funcs = collections.Counter()
     for (_, n), sym in zip(mine, names):
@@ -2412,7 +2427,7 @@ def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, base, where
                  or f.startswith("0x") and where(int(f, 16)).startswith(f"{execname}+")])
             for tid, n, frames in ustacks if tid == busiest]
     unique = sorted({f for _, fs in mine for f in fs if isinstance(f, int)})
-    names = subprocess.run(["atos", "-o", exe, "-l", f"{base[path]:#x}"]
+    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{base[path]:#x}"]
                            + [f"{pc:#x}" for pc in unique],
                            capture_output=True, text=True,
                            errors="replace").stdout.splitlines() if unique else []
@@ -2818,7 +2833,8 @@ def phases(name, cmd):
           file=sys.stderr)
     # A later process's translation as it ended, its numbers whole (a
     # fork child's: what it translated that its parent had not).
-    jit = [l for l in r.stderr.splitlines() if "timing: JIT code:" in l
+    # (The mark is the step's it ends: "exit: JIT code: ...".)
+    jit = [l for l in r.stderr.splitlines() if re.match(r"\[fwe \d+\] timing: .*JIT code:", l)
            and not l.startswith(f"[fwe {first}]")]
     if jit:
         print(f"{name}: the last other process's {jit[-1].split('timing: ', 1)[1][:900]}",

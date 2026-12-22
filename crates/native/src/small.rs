@@ -238,9 +238,13 @@ pub fn start() -> Result<(), String> {
     if at < GUEST_TOP {
         ranges.push((at, GUEST_TOP));
     }
+    // The second view's place: inaccessible itself, only mapped over
+    // (`mach_vm_remap`), so held as one region of the host's each
+    // ([`fwe_kernel::host::Kept::Held`]), not one of each 128 MiB, which a
+    // fork copies one by one.
     let mut translations = Vec::new();
     for &(s, e) in &ranges {
-        if !fwe_kernel::room::claim(s + MIRROR, e - s) {
+        if !fwe_kernel::room::claim_kept(s + MIRROR, e - s, fwe_kernel::host::Kept::Held) {
             return Err(format!(
                 "the second view's place {:#x}..{:#x} is taken",
                 s + MIRROR,
@@ -360,63 +364,112 @@ impl PartialEq for Backing {
     }
 }
 
+/// A host page's parts: each one's mapping, by its start, `None` unmapped.
+type Parts<'a> = [Option<(u64, &'a Area)>; 4];
+
+/// A host page as its parts make it.
+struct Page {
+    at: u64,
+    /// How its memory is to be had ([`backing_of`]).
+    backing: Result<Backing, String>,
+    /// Its protection ([`Mem::prot_of`]).
+    prot: i32,
+}
+
 impl Mem {
+    /// Host page `page`'s parts.
+    fn parts_of(&self, page: u64) -> Parts<'_> {
+        std::array::from_fn(|k| self.vmas.get(page + k as u64 * PART).map(|p| (p.start, p.value)))
+    }
+
     /// Host page `page`'s parts: each one's protections, `None` unmapped.
     fn parts(&self, page: u64) -> [Option<u64>; 4] {
-        let mut out = [None; 4];
-        for (k, o) in out.iter_mut().enumerate() {
-            let a = page + k as u64 * PART;
-            *o = self.vmas.get(a).map(|p| p.value.prot);
-        }
-        out
+        self.parts_of(page).map(|p| p.map(|(_, a)| a.prot))
     }
 
     /// How host page `page`'s memory is to be had, as its parts are now:
     /// `Err` with the reason for a layout fwe cannot keep.
     fn backing(&self, page: u64) -> Result<Backing, String> {
-        let mut shared: Option<(Arc<OwnedFd>, u64)> = None;
-        let mut private = false;
-        for k in 0..4 {
-            let a = page + k * PART;
-            let Some(p) = self.vmas.get(a) else { continue };
-            match &p.value.shared {
-                None => private = true,
-                Some(f) => {
-                    // Its offset at the host page's start.
-                    let off = p.value.offset + (a - p.start);
-                    let base =
-                        off.checked_sub(k * PART).ok_or("a shared mapping off the host's page")?;
-                    if base % HOST != 0 {
-                        return Err(format!(
-                            "a shared mapping at {a:#x} of offset {off:#x}, not on the host's 16 KiB page"
-                        ));
+        backing_of(page, &self.parts_of(page))
+    }
+
+    /// The host pages over `[lo, hi)` (on host pages' boundaries) as their
+    /// parts make them, from one walk of the mappings over them.
+    fn layout(&self, lo: u64, hi: u64) -> Vec<Page> {
+        let mut pieces = self.vmas.overlapping(lo, hi);
+        let mut cur = pieces.next();
+        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
+        let mut page = lo;
+        while page < hi {
+            let parts: Parts<'_> = std::array::from_fn(|k| {
+                let a = page + k as u64 * PART;
+                while cur.as_ref().is_some_and(|p| p.end <= a) {
+                    cur = pieces.next();
+                }
+                cur.as_ref().filter(|p| p.start <= a).map(|p| (p.start, p.value))
+            });
+            out.push(Page {
+                at: page,
+                backing: backing_of(page, &parts),
+                prot: self.prot_of(page, &parts),
+            });
+            page += HOST;
+        }
+        out
+    }
+}
+
+/// How host page `page`'s memory is to be had, its parts `parts`: `Err`
+/// with the reason for a layout fwe cannot keep.
+fn backing_of(page: u64, parts: &Parts<'_>) -> Result<Backing, String> {
+    let mut shared: Option<(Arc<OwnedFd>, u64)> = None;
+    let mut private = false;
+    for (k, part) in parts.iter().enumerate() {
+        let k = k as u64;
+        let a = page + k * PART;
+        let Some((start, area)) = part else { continue };
+        match &area.shared {
+            None => private = true,
+            Some(f) => {
+                // Its offset at the host page's start.
+                let off = area.offset + (a - start);
+                let base =
+                    off.checked_sub(k * PART).ok_or("a shared mapping off the host's page")?;
+                if base % HOST != 0 {
+                    return Err(format!(
+                        "a shared mapping at {a:#x} of offset {off:#x}, not on the host's 16 KiB page"
+                    ));
+                }
+                match &shared {
+                    Some((g, b)) if Arc::ptr_eq(g, f) && *b == base => {}
+                    Some(_) => {
+                        return Err(format!("two shared mappings in the host page at {page:#x}"));
                     }
-                    match &shared {
-                        Some((g, b)) if Arc::ptr_eq(g, f) && *b == base => {}
-                        Some(_) => {
-                            return Err(format!(
-                                "two shared mappings in the host page at {page:#x}"
-                            ));
-                        }
-                        None => shared = Some((f.clone(), base)),
-                    }
+                    None => shared = Some((f.clone(), base)),
                 }
             }
         }
-        match (shared, private) {
-            (Some(_), true) => {
-                Err(format!("a shared and a private mapping in the host page at {page:#x}"))
-            }
-            (Some((f, b)), false) => Ok(Backing::Shared(f, b)),
-            (None, true) => Ok(Backing::Own),
-            (None, false) => Ok(Backing::None),
+    }
+    match (shared, private) {
+        (Some(_), true) => {
+            Err(format!("a shared and a private mapping in the host page at {page:#x}"))
         }
+        (Some((f, b)), false) => Ok(Backing::Shared(f, b)),
+        (None, true) => Ok(Backing::Own),
+        (None, false) => Ok(Backing::None),
+    }
+}
+
+impl Mem {
+    /// Host page `page`'s protection, from its parts.
+    fn page_prot(&self, page: u64) -> i32 {
+        self.prot_of(page, &self.parts_of(page))
     }
 
-    /// Host page `page`'s protection, from its parts
+    /// Host page `page`'s protection, its parts `parts`
     /// ([`fwe_pageprot::page_prot`], whose constants are Linux's and the
     /// host's).
-    fn page_prot(&self, page: u64) -> i32 {
+    fn prot_of(&self, page: u64, parts: &Parts<'_>) -> i32 {
         const _: () = assert!(
             fwe_pageprot::PROT_READ == mman::PROT_READ
                 && fwe_pageprot::PROT_WRITE == mman::PROT_WRITE
@@ -424,7 +477,8 @@ impl Mem {
                 && fwe_pageprot::HOST_READ == libc::PROT_READ as u32
                 && fwe_pageprot::HOST_WRITE == libc::PROT_WRITE as u32
         );
-        fwe_pageprot::page_prot(&self.parts(page), self.exclusive.contains(&page)) as i32
+        let prots = parts.map(|p| p.map(|(_, a)| a.prot));
+        fwe_pageprot::page_prot(&prots, self.exclusive.contains(&page)) as i32
     }
 }
 
@@ -513,15 +567,17 @@ fn unmirror(at: u64, len: u64) {
 }
 
 /// Runs of consecutive host pages in `pages` (sorted), as `(start, len)`.
-fn runs(pages: &[u64]) -> Vec<(u64, u64)> {
-    let mut out: Vec<(u64, u64)> = Vec::new();
-    for &p in pages {
-        match out.last_mut() {
-            Some((s, l)) if *s + *l == p => *l += HOST,
-            _ => out.push((p, HOST)),
+fn runs(pages: &[u64]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let &start = pages.get(i)?;
+        let mut n = 1;
+        while pages.get(i + n) == Some(&(start + n as u64 * HOST)) {
+            n += 1;
         }
-    }
-    out
+        i += n;
+        Some((start, n as u64 * HOST))
+    })
 }
 
 impl Mem {
@@ -620,50 +676,55 @@ impl Mem {
         before: &[(u64, Backing)],
     ) -> Result<(), Unrealized> {
         let (lo, hi) = (page_down(start), page_up(end));
+        let now = self.layout(lo, hi);
         let mut fresh = Vec::new();
         let mut gone = Vec::new();
         // New host pages of shared mappings, and those whose shared memory
         // another's replaces or private memory takes the place of.
         let mut made = Vec::new();
         let mut replaced = Vec::new();
-        let mut page = lo;
-        while page < hi {
-            let was = before.iter().find(|(p, _)| *p == page).map(|(_, b)| b.clone());
-            let now = self.backing(page).map_err(|_| Unrealized::Host(errno::EINVAL))?;
-            match (&was, &now) {
+        for p in &now {
+            let was = before.binary_search_by_key(&p.at, |&(q, _)| q).ok().map(|i| &before[i].1);
+            let is = p.backing.as_ref().map_err(|_| Unrealized::Host(errno::EINVAL))?;
+            match (was, is) {
                 (_, Backing::None) => {
                     if !matches!(was, Some(Backing::None) | None) {
-                        gone.push(page);
+                        gone.push(p.at);
                     }
                 }
-                (Some(Backing::None) | None, Backing::Own) => fresh.push(page),
-                (Some(Backing::None) | None, Backing::Shared(..)) => made.push(page),
-                (_, Backing::Shared(..)) if was.as_ref() != Some(&now) => replaced.push(page),
-                (Some(Backing::Shared(..)), Backing::Own) => replaced.push(page),
+                (Some(Backing::None) | None, Backing::Own) => fresh.push(p.at),
+                (Some(Backing::None) | None, Backing::Shared(..)) => made.push(p.at),
+                (_, Backing::Shared(..)) if was != Some(is) => replaced.push(p.at),
+                (Some(Backing::Shared(..)), Backing::Own) => replaced.push(p.at),
                 _ => {}
             }
-            page += HOST;
         }
+        let page = |at: u64| &now[((at - lo) / HOST) as usize];
         // The room's pages first, all or none.
-        let mut new = fresh.clone();
-        new.extend_from_slice(&made);
-        new.sort_unstable();
-        let mut claimed: Vec<(u64, u64)> = Vec::new();
-        for (at, len) in runs(&new) {
+        let merged: Vec<u64>;
+        let new: &[u64] = if made.is_empty() {
+            &fresh
+        } else {
+            let mut v = fresh.clone();
+            v.extend_from_slice(&made);
+            v.sort_unstable();
+            merged = v;
+            &merged
+        };
+        for (k, (at, len)) in runs(new).enumerate() {
             if !fwe_kernel::room::claim_free(at, len) {
-                for (s, l) in claimed {
+                for (s, l) in runs(new).take(k) {
                     fwe_kernel::room::unclaim(s, l);
                 }
                 return Err(Unrealized::Taken);
             }
-            claimed.push((at, len));
         }
-        for page in made.iter().chain(&replaced).copied() {
-            match self.backing(page) {
-                Ok(Backing::Shared(f, off)) => map_shared(page, &f, off)?,
+        for at in made.iter().chain(&replaced).copied() {
+            match &page(at).backing {
+                Ok(Backing::Shared(f, off)) => map_shared(at, f, *off)?,
                 // Shared memory replaced, parts of it private now: fwe's own
                 // memory, its parts' contents set by the caller.
-                _ => map_own(page, HOST, libc::PROT_NONE)?,
+                _ => map_own(at, HOST, libc::PROT_NONE)?,
             }
         }
         // A second view of memory replaced shows the new (one of a page
@@ -674,11 +735,11 @@ impl Mem {
         // Fresh pages are made with their protections.
         let mut i = 0;
         while i < fresh.len() {
-            let prot = self.page_prot(fresh[i]);
+            let prot = page(fresh[i]).prot;
             let mut n = 1;
             while i + n < fresh.len()
                 && fresh[i + n] == fresh[i] + n as u64 * HOST
-                && self.page_prot(fresh[i + n]) == prot
+                && page(fresh[i + n]).prot == prot
             {
                 n += 1;
             }
@@ -691,40 +752,32 @@ impl Mem {
             // now.
             unsafe { fwe_kernel::room::unmap(at, len) };
         }
-        self.protect_but(lo, hi, &fresh);
+        protect_but(&now, &fresh);
         Ok(())
     }
 
     /// Give host pages `[lo, hi)` the protections their parts make.
     fn protect(&self, lo: u64, hi: u64) {
-        self.protect_but(lo, hi, &[]);
-    }
-
-    /// [`protect`](Mem::protect), but for the pages `made` (sorted), made
-    /// with theirs.
-    fn protect_but(&self, lo: u64, hi: u64, made: &[u64]) {
-        let mut page = lo;
-        while page < hi {
-            if !matches!(self.backing(page), Ok(Backing::None))
-                && made.binary_search(&page).is_err()
-            {
-                let prot = self.page_prot(page);
-                // SAFETY: [guest] a guest page of fwe's making.
-                unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, prot) };
-            }
-            page += HOST;
-        }
+        protect_but(&self.layout(lo, hi), &[]);
     }
 
     /// How each host page over `[start, end)` is had now.
     fn backings(&self, start: u64, end: u64) -> Vec<(u64, Backing)> {
-        let mut out = Vec::new();
-        let mut page = page_down(start);
-        while page < end {
-            out.push((page, self.backing(page).unwrap_or(Backing::None)));
-            page += HOST;
+        self.layout(page_down(start), page_up(end))
+            .into_iter()
+            .map(|p| (p.at, p.backing.unwrap_or(Backing::None)))
+            .collect()
+    }
+}
+
+/// Give host pages `pages` the protections their parts make, but for
+/// those `made` (sorted), made with theirs.
+fn protect_but(pages: &[Page], made: &[u64]) {
+    for p in pages {
+        if !matches!(p.backing, Ok(Backing::None)) && made.binary_search(&p.at).is_err() {
+            // SAFETY: [guest] a guest page of fwe's making.
+            unsafe { libc::mprotect(p.at as *mut libc::c_void, HOST as usize, p.prot) };
         }
-        out
     }
 }
 
@@ -929,16 +982,24 @@ impl Mem {
         if !self.guests(page_down(start), page_up(end)) || self.vmas.any(start, end) {
             return false;
         }
-        let mut page = page_down(start);
-        while page < end {
-            match self.backing(page) {
-                Ok(Backing::None) if !fwe_kernel::room::free(page, HOST) => return false,
+        // The host pages with no part of the guest's, by runs.
+        let mut run: Option<(u64, u64)> = None;
+        for p in self.layout(page_down(start), page_up(end)) {
+            match p.backing {
+                Ok(Backing::None) => match &mut run {
+                    Some((s, l)) if *s + *l == p.at => *l += HOST,
+                    _ => {
+                        if run.is_some_and(|(s, l)| !fwe_kernel::room::free(s, l)) {
+                            return false;
+                        }
+                        run = Some((p.at, HOST));
+                    }
+                },
+                Ok(Backing::Own) => {}
                 Ok(Backing::Shared(..)) | Err(_) => return false,
-                _ => {}
             }
-            page += HOST;
         }
-        true
+        run.is_none_or(|(s, l)| fwe_kernel::room::free(s, l))
     }
 
     /// Whether host pages `[lo, hi)` are free whole ([`free`](Mem::free)).
@@ -1069,17 +1130,15 @@ impl Mem {
         let removed = self.vmas.remove(at, end);
         self.vmas.insert(at, end, area.clone());
         // The layout first: undone if fwe cannot keep it.
-        let mut page = page_down(at);
-        while page < end {
-            if let Err(why) = self.backing(page) {
-                self.vmas.remove(at, end);
-                for p in removed {
-                    self.vmas.insert(p.start, p.end, p.value);
-                }
-                note(&format!("mmap at {at:#x}+{len:#x}: {why}"));
-                return err(errno::EINVAL);
+        if let Some(why) =
+            self.layout(page_down(at), page_up(end)).into_iter().find_map(|p| p.backing.err())
+        {
+            self.vmas.remove(at, end);
+            for p in removed {
+                self.vmas.insert(p.start, p.end, p.value);
             }
-            page += HOST;
+            note(&format!("mmap at {at:#x}+{len:#x}: {why}"));
+            return err(errno::EINVAL);
         }
         if !removed.is_empty() {
             told(Told::Changed(at, len));
@@ -1829,7 +1888,7 @@ fn ranges_of_mem() -> Vec<(u64, u64)> {
         }
         last = page;
     }
-    runs(&pages)
+    runs(&pages).collect()
 }
 
 /// In a fork child: the second view, made again where the parent had it
@@ -1887,6 +1946,61 @@ mod tests {
         assert_eq!(m.backing(page), Ok(Backing::Own));
         m.vmas.remove(page, page + HOST);
         assert_eq!(m.backing(page), Ok(Backing::None));
+    }
+
+    /// One walk of the mappings over a range gives each host page what its
+    /// parts looked up one by one give: mappings over several pages, parts
+    /// apart, none, shared ones on and off the host's page.
+    #[test]
+    fn a_ranges_layout_is_each_of_its_pages() {
+        let mut m = Mem::default();
+        let file = Arc::new(OwnedFd::from(std::fs::File::open("/dev/null").expect("/dev/null")));
+        let shared = |offset| Area {
+            prot: mman::PROT_READ,
+            shared: Some(file.clone()),
+            offset,
+            source: None,
+        };
+        let (r, rw, rx) = (
+            mman::PROT_READ,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::PROT_READ | mman::PROT_EXEC,
+        );
+        let lo = 0x10_0000_0000;
+        let p = |k: u64| lo + k * HOST;
+        // 0: one mapping; 1: parts apart, one unmapped; 2: none; 3: shared
+        // on the host's page; 4: shared off it; 5: shared and private; 6-8:
+        // one mapping over three, the middle one's store exclusive.
+        m.vmas.insert(p(0), p(1), area(rw));
+        m.vmas.insert(p(1), p(1) + PART, area(r));
+        m.vmas.insert(p(1) + 2 * PART, p(1) + 3 * PART, area(rx));
+        m.vmas.insert(p(1) + 3 * PART, p(2), area(rw));
+        m.vmas.insert(p(3), p(4), shared(2 * HOST));
+        m.vmas.insert(p(4), p(5), shared(PART));
+        m.vmas.insert(p(5), p(5) + PART, shared(0));
+        m.vmas.insert(p(5) + PART, p(6), area(rw));
+        m.vmas.insert(p(6), p(9), area(rw));
+        m.exclusive.insert(p(7));
+        let pages = m.layout(p(0), p(10));
+        assert_eq!(pages.len(), 10);
+        for (k, page) in pages.iter().enumerate() {
+            let at = p(k as u64);
+            assert_eq!(page.at, at);
+            assert_eq!(page.backing, m.backing(at), "page {k}");
+            assert_eq!(page.prot, m.page_prot(at), "page {k}");
+        }
+        assert_eq!(pages[2].backing, Ok(Backing::None));
+        assert!(matches!(pages[3].backing, Ok(Backing::Shared(_, o)) if o == 2 * HOST));
+        assert!(pages[4].backing.is_err() && pages[5].backing.is_err());
+        assert_eq!(pages[8].prot, libc::PROT_READ | libc::PROT_WRITE);
+        // From inside a mapping: the one before the range's start is found.
+        let inner = m.layout(p(7), p(8));
+        assert_eq!(inner.len(), 1);
+        assert_eq!(inner[0].backing, Ok(Backing::Own));
+        assert_eq!(
+            runs(&[p(0), p(1), p(3), p(5), p(6)]).collect::<Vec<_>>(),
+            [(p(0), 2 * HOST), (p(3), HOST), (p(5), 2 * HOST)]
+        );
     }
 
     /// A mapping's host pages are taken from the room by fwe's index of it

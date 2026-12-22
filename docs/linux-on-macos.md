@@ -1161,8 +1161,8 @@ from, as Linux can return; any other such call fails with `EINVAL`.
     host page refuses faults, and fwe carries the instruction out (a
     load, store or atomic; an exclusive pair as a compare-and-swap) on a
     second view of the memory, then goes on past it.
-  - The second view, 4 TiB above, maps all of the guest's memory
-    readable and writable. fwe's copies of guest memory and the host
+  - The second view, 4 TiB above, maps the guest's memory readable and
+    writable, each host page as fwe first reaches into it. fwe's copies of guest memory and the host
     calls given guest buffers go through it, checked against the guest's
     own protections: a `read` into the read-only 4 KiB page beside a
     writable one fails with `EFAULT`.
