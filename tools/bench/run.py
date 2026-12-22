@@ -1114,6 +1114,19 @@ def macos(a):
             print(f"{name} (micro): fwe's counts: " + "; ".join(counts), file=sys.stderr)
             sampled(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(30 * n)])
             pcs(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(3 * n)])
+    # And the program linked for 4 KiB pages: where its mappings', forks'
+    # and handled faults' time goes under fwe (the host calls each guest
+    # call makes, a fork's steps, the samples).
+    for name, args, _ in MICRO_4K[2:]:
+        env = dict(os.environ, FWE_TIMING="1")
+        r = subprocess.run(fwe + [a.bench_4k] + args[:-1] + [str(int(args[-1]) // 10)],
+                           env=env, capture_output=True, text=True, errors="replace")
+        counts = [l.split("exit: ", 1)[1] for l in r.stderr.splitlines()
+                  if "system calls, by number" in l]
+        print(f"{name}, 4 KiB pages (micro): fwe's counts: " + "; ".join(counts[:1]),
+              file=sys.stderr)
+        pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
+    phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
     # And calls made side by side by threads: where they wait, under fwe
     # and natively.
     par = ["par", "fstat", "3", "300000"]
