@@ -1240,7 +1240,7 @@ pub fn counts() -> Option<String> {
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
              {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times; \
-             {} ms translating, {} ms in ways out, {} waits for the lock ({} ms), held {} ms in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
+             {} us translating, {} us in ways out, {} waits for the lock ({} us), held {} us in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
             STUB_EXITS.load(Ordering::Relaxed),
             X18_BRANCH_EXITS.load(Ordering::Relaxed),
@@ -1264,15 +1264,15 @@ pub fn counts() -> Option<String> {
             DROPPED.load(Ordering::Relaxed),
             REVIVED.load(Ordering::Relaxed),
             FLUSHES.load(Ordering::Relaxed),
-            TRANSLATE_NS.load(Ordering::Relaxed) / 1_000_000,
-            EXIT_NS.load(Ordering::Relaxed) / 1_000_000,
+            TRANSLATE_NS.load(Ordering::Relaxed) / 1_000,
+            EXIT_NS.load(Ordering::Relaxed) / 1_000,
             LOCK_WAITS.load(Ordering::Relaxed),
-            LOCK_WAIT_NS.load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_EXIT].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_FLUSH].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_ENTER].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_GATE].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000_000
+            LOCK_WAIT_NS.load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_EXIT].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_FLUSH].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_ENTER].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_GATE].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000
         ) + &entry_spots()
             + "; "
             + counted.as_deref().unwrap_or_default()
@@ -1942,6 +1942,9 @@ pub fn hold() -> std::sync::MutexGuard<'static, State> {
 )]
 pub fn forked(s: &mut State) {
     kept::forked();
+    if fwe_kernel::timing::on() {
+        forget_counts();
+    }
     let Some(c) = s.cache.as_ref() else { return };
     for k in &c.chunks {
         let mut rx = k.rx;
@@ -1973,6 +1976,47 @@ pub fn forked(s: &mut State) {
                 0
             );
         }
+    }
+}
+
+/// In a fork child, for `FWE_TIMING`: the counts of [`counts`] from 0, so
+/// that the child's report is of its own work, not its parent's too.
+#[cold]
+fn forget_counts() {
+    for c in [
+        &TRANSLATED,
+        &EXITS,
+        &STUB_EXITS,
+        &X18_BRANCH_EXITS,
+        &ENTERED,
+        &EXITS_DIRECT_OUT,
+        &EXITS_INDIRECT_OUT,
+        &EXITS_KNOWN_DIRECT,
+        &EXITS_KNOWN_UNLINKED,
+        &EXITS_KNOWN_INDIRECT,
+        &EXITS_KNOWN_TAKEN,
+        &ENTERED_RETURNS,
+        &RESUMED,
+        &RESUMED_TRAPPED,
+        &ENTERED_CALLS,
+        &ENTERED_DIRECT,
+        &ENTERED_FOLLOWED,
+        &ENTERED_X18_LOST,
+        &CALL_SITES_LINKED,
+        &TRANSLATE_NS,
+        &EXIT_NS,
+        &LINES_FLUSHED,
+        &KEPT,
+        &DROPPED,
+        &REVIVED,
+        &FLUSHES,
+        &LOCK_WAITS,
+        &LOCK_WAIT_NS,
+    ]
+    .into_iter()
+    .chain(&HOLD_NS)
+    {
+        c.store(0, Ordering::Relaxed);
     }
 }
 

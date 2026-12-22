@@ -396,26 +396,31 @@ impl Mem {
     /// The host pages over `[lo, hi)` (on host pages' boundaries) as their
     /// parts make them, from one walk of the mappings over them.
     fn layout(&self, lo: u64, hi: u64) -> Vec<Page> {
+        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
+        out.extend(self.pages(lo, hi));
+        out
+    }
+
+    /// [`layout`](Mem::layout)'s pages one by one, kept nowhere.
+    fn pages(&self, lo: u64, hi: u64) -> impl Iterator<Item = Page> + '_ {
         let mut pieces = self.vmas.overlapping(lo, hi);
         let mut cur = pieces.next();
-        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
         let mut page = lo;
-        while page < hi {
+        std::iter::from_fn(move || {
+            if page >= hi {
+                return None;
+            }
+            let at = page;
             let parts: Parts<'_> = std::array::from_fn(|k| {
-                let a = page + k as u64 * PART;
+                let a = at + k as u64 * PART;
                 while cur.as_ref().is_some_and(|p| p.end <= a) {
                     cur = pieces.next();
                 }
                 cur.as_ref().filter(|p| p.start <= a).map(|p| (p.start, p.value))
             });
-            out.push(Page {
-                at: page,
-                backing: backing_of(page, &parts),
-                prot: self.prot_of(page, &parts),
-            });
             page += HOST;
-        }
-        out
+            Some(Page { at, backing: backing_of(at, &parts), prot: self.prot_of(at, &parts) })
+        })
     }
 }
 
@@ -660,8 +665,9 @@ impl Mem {
     }
 
     /// Bring host pages over `[start, end)` to what their parts are now:
-    /// `before` how each was had before. New ones are taken from the room
-    /// and made; shared ones mapped; ones with no part left given back.
+    /// `before` how each was had before (their [`layout`](Mem::layout)
+    /// then). New ones are taken from the room and made; shared ones
+    /// mapped; ones with no part left given back.
     ///
     /// The room is asked first, by this process's index of it alone
     /// ([`fwe_kernel::room::claim_free`]: the guest's memory is all of
@@ -669,22 +675,30 @@ impl Mem {
     /// space): if a new host page is not the room's (fwe's own memory, a
     /// range the guest named), nothing changes on the host and the error
     /// is [`Unrealized::Taken`].
-    fn realize(
+    fn realize(&mut self, start: u64, end: u64, before: &[Page]) -> Result<(), Unrealized> {
+        let now = self.layout(page_down(start), page_up(end));
+        self.realize_as(start, before, now)
+    }
+
+    /// [`realize`](Mem::realize) from `start`, `now` the pages' layout now.
+    fn realize_as(
         &mut self,
         start: u64,
-        end: u64,
-        before: &[(u64, Backing)],
+        before: &[Page],
+        now: Vec<Page>,
     ) -> Result<(), Unrealized> {
-        let (lo, hi) = (page_down(start), page_up(end));
-        let now = self.layout(lo, hi);
+        let lo = page_down(start);
+        debug_assert_eq!(before.len(), now.len());
         let mut fresh = Vec::new();
         let mut gone = Vec::new();
         // New host pages of shared mappings, and those whose shared memory
         // another's replaces or private memory takes the place of.
         let mut made = Vec::new();
         let mut replaced = Vec::new();
-        for p in &now {
-            let was = before.binary_search_by_key(&p.at, |&(q, _)| q).ok().map(|i| &before[i].1);
+        for (p, q) in now.iter().zip(before) {
+            debug_assert_eq!(p.at, q.at);
+            // (A layout fwe could not keep had none of the host's memory.)
+            let was = q.backing.as_ref().ok();
             let is = p.backing.as_ref().map_err(|_| Unrealized::Host(errno::EINVAL))?;
             match (was, is) {
                 (_, Backing::None) => {
@@ -761,12 +775,9 @@ impl Mem {
         protect_but(&self.layout(lo, hi), &[]);
     }
 
-    /// How each host page over `[start, end)` is had now.
-    fn backings(&self, start: u64, end: u64) -> Vec<(u64, Backing)> {
+    /// The host pages over `[start, end)` as they are had now.
+    fn backings(&self, start: u64, end: u64) -> Vec<Page> {
         self.layout(page_down(start), page_up(end))
-            .into_iter()
-            .map(|p| (p.at, p.backing.unwrap_or(Backing::None)))
-            .collect()
     }
 }
 
@@ -984,7 +995,7 @@ impl Mem {
         }
         // The host pages with no part of the guest's, by runs.
         let mut run: Option<(u64, u64)> = None;
-        for p in self.layout(page_down(start), page_up(end)) {
+        for p in self.pages(page_down(start), page_up(end)) {
             match p.backing {
                 Ok(Backing::None) => match &mut run {
                     Some((s, l)) if *s + *l == p.at => *l += HOST,
@@ -1032,7 +1043,8 @@ fn told(t: Told) {
 
 /// What [`told`] kept, told the translator ([`MEM`] not held).
 fn tell() {
-    for t in TOLD.with(|v| std::mem::take(&mut *v.borrow_mut())) {
+    let mut told = TOLD.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    for t in told.drain(..) {
         match t {
             Told::Code(a, l) => crate::jit::code(a, l),
             Told::Changed(a, l) => {
@@ -1041,6 +1053,14 @@ fn tell() {
             Told::Discarded(a, l) => crate::jit::discarded(a, l),
         }
     }
+    // Its room kept for the next call's (unless the translator was told
+    // more meanwhile, which the next takes).
+    TOLD.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.is_empty() {
+            *v = told;
+        }
+    });
 }
 
 /// Code the guest can run over `[start, end)`: runs by translation.
@@ -1130,9 +1150,8 @@ impl Mem {
         let removed = self.vmas.remove(at, end);
         self.vmas.insert(at, end, area.clone());
         // The layout first: undone if fwe cannot keep it.
-        if let Some(why) =
-            self.layout(page_down(at), page_up(end)).into_iter().find_map(|p| p.backing.err())
-        {
+        let now = self.layout(page_down(at), page_up(end));
+        if let Some(why) = now.iter().find_map(|p| p.backing.as_ref().err()).cloned() {
             self.vmas.remove(at, end);
             for p in removed {
                 self.vmas.insert(p.start, p.end, p.value);
@@ -1143,7 +1162,7 @@ impl Mem {
         if !removed.is_empty() {
             told(Told::Changed(at, len));
         }
-        match self.realize(at, end, &before) {
+        match self.realize_as(at, &before, now) {
             Ok(()) => {}
             // Not the room's (fwe's own memory): what was there stays, as
             // the host has it still.
@@ -1166,14 +1185,15 @@ impl Mem {
         if area.shared.is_none() {
             let r = match &area.source {
                 Some(s) => self.reach(at, end).and_then(|()| fill(at, len, &s.file, s.offset)),
-                None => before.iter().filter(|(_, was)| matches!(was, Backing::Own)).try_for_each(
-                    |(page, _)| -> Result<(), i32> {
-                        let (s, e) = ((*page).max(at), (page + HOST).min(end));
+                None => before
+                    .iter()
+                    .filter(|p| matches!(p.backing, Ok(Backing::Own)))
+                    .try_for_each(|p| -> Result<(), i32> {
+                        let (s, e) = (p.at.max(at), (p.at + HOST).min(end));
                         self.reach(s, e)?;
                         view(s, e - s).fill(0);
                         Ok(())
-                    },
-                ),
+                    }),
             };
             if let Err(e) = r {
                 let now = self.backings(at, end);
@@ -1194,10 +1214,11 @@ impl Mem {
         if addr >= end {
             return 0;
         }
-        let before = self.backings(addr, end);
-        if self.vmas.remove(addr, end).is_empty() {
+        if !self.vmas.any(addr, end) {
             return 0;
         }
+        let before = self.backings(addr, end);
+        self.vmas.clear(addr, end);
         told(Told::Changed(addr, end - addr));
         // (No host page is new: none is taken from the room.)
         match self.realize(addr, end, &before) {

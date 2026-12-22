@@ -2286,10 +2286,9 @@ def host_regions(pid):
 
 def image_base(looks, path):
     """Where the image of file `path` begins in the regions of `looks`
-    (lists of [`host_regions`]): its executable mapping's address less
-    its offset into the file, as `atos -l` takes it. Its lowest mapping
-    is not that: other mappings of the file, to read it, can lie below.
-    None when no look saw it mapped executable."""
+    (lists of [`host_regions`] of one image's life): its executable
+    mapping's address less its offset into the file, as `atos -l` takes
+    it. None when no look saw it mapped executable."""
     return min((lo - off for regions in looks for lo, _, p, _, prot, off in regions
                 if p == path and prot & 4), default=None)
 
@@ -2352,7 +2351,26 @@ def cache_symbol(pc):
     return ""
 
 
-def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, where, total):
+def atos_names(exe, pcs, image_at):
+    """`exe`'s functions at program counters `pcs`, named by `atos`
+    (`{pc: name}`), each from the base of the image it was in
+    (`image_at(pc)`, None for none): a process that started a fresh fwe
+    has had more than one, each at its own slide."""
+    groups = collections.defaultdict(list)
+    for pc in pcs:
+        base = image_at(pc)
+        if base is not None:
+            groups[base].append(pc)
+    names = {}
+    for base, group in groups.items():
+        syms = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{base:#x}"]
+                              + [f"{pc:#x}" for pc in group], capture_output=True, text=True,
+                              errors="replace").stdout.splitlines()
+        names.update(zip(group, (re.sub(r" \(in .*", "", sym).strip() for sym in syms)))
+    return names
+
+
+def breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, total):
     """[`pcs`]'s readings beyond the files: the kernel's most sampled
     stacks (`kstacks`, by thread), in all and in thread `busiest`, and the
     samples in `execname` by function, named by `atos` from the binary
@@ -2371,21 +2389,15 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, where, total
         print(f"{name}: thread {busiest}: kernel {n} samples: {name_frames(frames)}",
               file=sys.stderr)
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _, _ in regions
-                 if p and os.path.basename(p) == execname), None)
     mine = [(pc, n) for pc, n in counts if where(pc).startswith(f"{execname}+")]
-    if not exe or path is None or not mine:
-        return
-    lo = image_base(looks, path)
-    if lo is None:
+    if not exe or not mine:
         return
     mine.sort(key=lambda c: -c[1])
     mine = mine[:2000]
-    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc, _ in mine],
-                           capture_output=True, text=True, errors="replace").stdout.splitlines()
+    names = atos_names(exe, [pc for pc, _ in mine], image_at)
     funcs = collections.Counter()
-    for (_, n), sym in zip(mine, names):
-        funcs[re.sub(r" \(in .*", "", sym).strip()[:100]] += n
+    for pc, n in mine:
+        funcs[names.get(pc, "?")[:100]] += n
     top = "; ".join(f"{f} {n * 100 / total:.1f}%" for f, n in funcs.most_common(15))
     print(f"{name}: {execname} by function: {top}", file=sys.stderr)
     # The host's libraries' samples, named from the shared cache.
@@ -2424,15 +2436,13 @@ def rust_name(sym):
     return "::".join(names[-2:]) or sym
 
 
-def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, where):
+def inclusive(name, execname, cmd, ustacks, busiest, samples, image_at, where):
     """Thread `busiest`'s samples in `execname` (fwe) by function with
     what it calls ([`pcs`]'s user stacks, `samples` the thread's in all),
     named by `atos` from the binary `cmd` ran: where fwe's own work goes,
     whichever of its functions the compiler merged into which."""
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _, _ in regions
-                 if p and os.path.basename(p) == execname), None)
-    if not exe or path is None or not samples or image_base(looks, path) is None:
+    if not exe or not samples:
         return
     # Frames as the sampler wrote them (addresses), or named
     # (`fwe`sym+0x10`).
@@ -2442,11 +2452,7 @@ def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, where):
                  or f.startswith("0x") and where(int(f, 16)).startswith(f"{execname}+")])
             for tid, n, frames in ustacks if tid == busiest]
     unique = sorted({f for _, fs in mine for f in fs if isinstance(f, int)})
-    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{image_base(looks, path):#x}"]
-                           + [f"{pc:#x}" for pc in unique],
-                           capture_output=True, text=True,
-                           errors="replace").stdout.splitlines() if unique else []
-    func = {pc: re.sub(r" \(in .*", "", sym).strip() for pc, sym in zip(unique, names)}
+    func = atos_names(exe, unique, image_at)
     funcs = collections.Counter()
     for n, fs in mine:
         for f in {rust_name(func.get(f, "?") if isinstance(f, int) else f) for f in fs}:
@@ -2706,13 +2712,6 @@ def pcs(name, cmd, share=False, jit_map=None):
                         f"in {spans[k][0]:#x}-{spans[k][1]:#x}"
                         for k, n in kinds.most_common(8))
         print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
-    # Where fwe's own file is mapped (its image, and any other mapping of
-    # it).
-    if looks:
-        mapped = ", ".join(f"{lo:#x}-{hi:#x} protection {prot} at {off:#x}"
-                           for lo, hi, path, _, prot, off in looks[-1]
-                           if os.path.basename(path) == execname)
-        print(f"{name}: {execname}'s file mapped at: {mapped}", file=sys.stderr)
     starts = [[r[0] for r in regions] for regions in looks]
 
     def region(pc):
@@ -2721,6 +2720,16 @@ def pcs(name, cmd, share=False, jit_map=None):
             i = bisect.bisect_right(lows, pc) - 1
             if i >= 0 and pc < regions[i][1]:
                 return regions[i]
+        return None
+
+    def image_at(pc):
+        """The base of the image of the file mapped at `pc`, as the
+        latest look that saw it mapped had it ([`image_base`]): a process
+        that starts a fresh fwe maps it anew, at another slide."""
+        for regions, lows in zip(reversed(looks), reversed(starts)):
+            i = bisect.bisect_right(lows, pc) - 1
+            if i >= 0 and pc < regions[i][1]:
+                return image_base([regions], regions[i][2]) if regions[i][2] else None
         return None
 
     def where(pc):
@@ -2763,7 +2772,7 @@ def pcs(name, cmd, share=False, jit_map=None):
     # What the kernel was doing, and fwe's samples by function: for
     # reading only, so a failure here is said and the run goes on.
     try:
-        breakdown(name, execname, cmd, counts, kstacks, busiest, looks, where, total)
+        breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, total)
     except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
         print(f"{name}: no breakdown: {e!r}", file=sys.stderr)
     # The busiest threads', and any of the four busiest that runs mostly
@@ -2776,7 +2785,7 @@ def pcs(name, cmd, share=False, jit_map=None):
     ranked = sorted(threads.items(), key=lambda t: -t[1].total())
     for tid, pcs_of in ranked[:3] + [t for t in ranked[3:4] if outside(t[1])]:
         try:
-            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), looks, where)
+            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), image_at, where)
         except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
             print(f"{name}: no stacks by function: {e!r}", file=sys.stderr)
     # The unnamed regions most samples are in: their tag and protection.
