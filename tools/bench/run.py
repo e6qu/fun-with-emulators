@@ -1638,8 +1638,8 @@ def round_profile(name, out, pids):
     fwes = {}
     for pid, rs in regions.items():
         r = next((r for r in rs if os.path.basename(r[2]) == "fwe"), None)
-        if r:
-            fwes[pid] = (r[0], r[2])
+        if r and image_base([rs], r[2]) is not None:
+            fwes[pid] = (image_base([rs], r[2]), r[2])
     names = {}
     for pid, (lo, exe) in fwes.items():
         if pid not in profiles:
@@ -2266,7 +2266,8 @@ STUB_TAG = 241
 
 def host_regions(pid):
     """Process `pid`'s regions in address order, (start, end, path or "",
-    user tag, protection): empty once it has ended."""
+    user tag, protection, offset into what is mapped): empty once it has
+    ended."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
     buf = ctypes.create_string_buffer(REGION_SIZE)
     out = []
@@ -2274,12 +2275,23 @@ def host_regions(pid):
     while lib.proc_pidinfo(pid, REGION_INFO, ctypes.c_uint64(at), buf, REGION_SIZE) > 0:
         raw = buf.raw
         prot = struct.unpack_from("<I", raw, 0)[0]
+        offset = struct.unpack_from("<Q", raw, 16)[0]
         tag = struct.unpack_from("<I", raw, 32)[0]
         start, size = struct.unpack_from("<QQ", raw, 80)
         path = raw[248:].split(b"\0", 1)[0].decode(errors="replace")
-        out.append((start, start + size, path, tag, prot))
+        out.append((start, start + size, path, tag, prot, offset))
         at = start + size
     return out
+
+
+def image_base(looks, path):
+    """Where the image of file `path` begins in the regions of `looks`
+    (lists of [`host_regions`]): its executable mapping's address less
+    its offset into the file, as `atos -l` takes it. Its lowest mapping
+    is not that: other mappings of the file, to read it, can lie below.
+    None when no look saw it mapped executable."""
+    return min((lo - off for regions in looks for lo, _, p, _, prot, off in regions
+                if p == path and prot & 4), default=None)
 
 
 def proc_name(pid):
@@ -2340,7 +2352,7 @@ def cache_symbol(pc):
     return ""
 
 
-def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where, total):
+def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, where, total):
     """[`pcs`]'s readings beyond the files: the kernel's most sampled
     stacks (`kstacks`, by thread), in all and in thread `busiest`, and the
     samples in `execname` by function, named by `atos` from the binary
@@ -2359,12 +2371,14 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where,
         print(f"{name}: thread {busiest}: kernel {n} samples: {name_frames(frames)}",
               file=sys.stderr)
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _ in regions
+    path = next((p for regions in looks for _, _, p, _, _, _ in regions
                  if p and os.path.basename(p) == execname), None)
     mine = [(pc, n) for pc, n in counts if where(pc).startswith(f"{execname}+")]
     if not exe or path is None or not mine:
         return
-    lo = base[path]
+    lo = image_base(looks, path)
+    if lo is None:
+        return
     mine.sort(key=lambda c: -c[1])
     mine = mine[:2000]
     names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc, _ in mine],
@@ -2410,15 +2424,15 @@ def rust_name(sym):
     return "::".join(names[-2:]) or sym
 
 
-def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, base, where):
+def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, where):
     """Thread `busiest`'s samples in `execname` (fwe) by function with
     what it calls ([`pcs`]'s user stacks, `samples` the thread's in all),
     named by `atos` from the binary `cmd` ran: where fwe's own work goes,
     whichever of its functions the compiler merged into which."""
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _ in regions
+    path = next((p for regions in looks for _, _, p, _, _, _ in regions
                  if p and os.path.basename(p) == execname), None)
-    if not exe or path is None or not samples:
+    if not exe or path is None or not samples or image_base(looks, path) is None:
         return
     # Frames as the sampler wrote them (addresses), or named
     # (`fwe`sym+0x10`).
@@ -2428,7 +2442,7 @@ def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, base, where
                  or f.startswith("0x") and where(int(f, 16)).startswith(f"{execname}+")])
             for tid, n, frames in ustacks if tid == busiest]
     unique = sorted({f for _, fs in mine for f in fs if isinstance(f, int)})
-    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{base[path]:#x}"]
+    names = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{image_base(looks, path):#x}"]
                            + [f"{pc:#x}" for pc in unique],
                            capture_output=True, text=True,
                            errors="replace").stdout.splitlines() if unique else []
@@ -2683,7 +2697,7 @@ def pcs(name, cmd, share=False, jit_map=None):
     # with the span they lie in.
     if looks:
         kinds, spans = collections.Counter(), {}
-        for lo, hi, path, tag, prot in looks[-1]:
+        for lo, hi, path, tag, prot, _ in looks[-1]:
             k = (os.path.basename(path) or "anonymous", tag, prot, hi - lo)
             kinds[k] += 1
             s = spans.get(k, (lo, hi))
@@ -2692,12 +2706,13 @@ def pcs(name, cmd, share=False, jit_map=None):
                         f"in {spans[k][0]:#x}-{spans[k][1]:#x}"
                         for k, n in kinds.most_common(8))
         print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
-    # A file's offset from the lowest address it is mapped at.
-    base = {}
-    for regions in looks:
-        for lo, _, path, _, _ in regions:
-            if path:
-                base[path] = min(base.get(path, lo), lo)
+    # Where fwe's own file is mapped (its image, and any other mapping of
+    # it).
+    if looks:
+        mapped = ", ".join(f"{lo:#x}-{hi:#x} protection {prot} at {off:#x}"
+                           for lo, hi, path, _, prot, off in looks[-1]
+                           if os.path.basename(path) == execname)
+        print(f"{name}: {execname}'s file mapped at: {mapped}", file=sys.stderr)
     starts = [[r[0] for r in regions] for regions in looks]
 
     def region(pc):
@@ -2714,9 +2729,10 @@ def pcs(name, cmd, share=False, jit_map=None):
         r = region(pc)
         if r is None:
             return "unmapped"
-        lo, _, path, tag, _ = r
+        lo, _, path, tag, _, off = r
         if path:
-            return f"{os.path.basename(path)}+{pc - base[path]:#x}"
+            # (The offset into the file.)
+            return f"{os.path.basename(path)}+{pc - lo + off:#x}"
         if tag == SHARED_CACHE_TAG:
             return shared_cache_name(pc)
         return f"anonymous {lo:#x}+{pc - lo:#x}"
@@ -2747,7 +2763,7 @@ def pcs(name, cmd, share=False, jit_map=None):
     # What the kernel was doing, and fwe's samples by function: for
     # reading only, so a failure here is said and the run goes on.
     try:
-        breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where, total)
+        breakdown(name, execname, cmd, counts, kstacks, busiest, looks, where, total)
     except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
         print(f"{name}: no breakdown: {e!r}", file=sys.stderr)
     # The busiest threads', and any of the four busiest that runs mostly
@@ -2760,13 +2776,13 @@ def pcs(name, cmd, share=False, jit_map=None):
     ranked = sorted(threads.items(), key=lambda t: -t[1].total())
     for tid, pcs_of in ranked[:3] + [t for t in ranked[3:4] if outside(t[1])]:
         try:
-            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), looks, base, where)
+            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), looks, where)
         except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
             print(f"{name}: no stacks by function: {e!r}", file=sys.stderr)
     # The unnamed regions most samples are in: their tag and protection.
     hot = {w for w, _ in by.most_common(8)}
     for regions in looks:
-        for lo, hi, path, tag, prot in regions:
+        for lo, hi, path, tag, prot, _ in regions:
             w = f"anonymous {lo:#x}"
             if not path and w in hot:
                 hot.discard(w)
@@ -2779,7 +2795,7 @@ def pcs(name, cmd, share=False, jit_map=None):
         return None
 
     def fwes(r):
-        _, _, path, tag, _ = r
+        _, _, path, tag, _, _ = r
         return (tag in (STUB_TAG, SHARED_CACHE_TAG)
                 or path.startswith(("/usr/lib/", "/System/"))
                 or os.path.basename(path) == "fwe")
