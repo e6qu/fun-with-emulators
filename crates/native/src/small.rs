@@ -183,10 +183,22 @@ struct Mem {
     /// place inaccessible, fwe's): a mapping made and let go that fwe
     /// never reads or writes costs the host no second view.
     viewed: Vmas<()>,
+    /// Host pages of fwe's own memory the guest has no part of now, oldest
+    /// first, [`HELD_BACK`] at most: inaccessible, their memory held, still
+    /// taken from the room in its index, and free for the guest's next
+    /// mapping, which makes them anew over it ([`Mem::realize_as`]). A
+    /// mapping made and let go at once so takes the host one protection
+    /// change and one map, not two maps, each of which takes one entry of
+    /// its map out and puts another in.
+    held_back: Vec<u64>,
     /// Emptied lists of pages and of host pages, kept for the next call's
     /// ([`Mem::spare_pages`]): a call's layouts allocate nothing.
     spare: std::cell::RefCell<Spare>,
 }
+
+/// How many host pages [`Mem::held_back`] holds at most: past that, the
+/// oldest are the room's again.
+const HELD_BACK: usize = 8;
 
 /// Emptied lists [`Mem`] keeps.
 #[derive(Default)]
@@ -279,6 +291,7 @@ pub fn start() -> Result<(), String> {
         files: Default::default(),
         exclusive: Default::default(),
         viewed: Vmas::default(),
+        held_back: Vec::with_capacity(2 * HELD_BACK),
         spare: Default::default(),
     });
     fwe_kernel::uaccess::set_reacher(reached);
@@ -763,8 +776,9 @@ impl Mem {
 
     /// Bring host pages over `[start, end)` to what their parts are now:
     /// `before` how each was had before (their [`layout`](Mem::layout)
-    /// then). New ones are taken from the room and made; shared ones
-    /// mapped; ones with no part left given back.
+    /// then). New ones are taken from the room (or from those held back)
+    /// and made; shared ones mapped; ones with no part left held back
+    /// ([`Mem::hold_back`]) or given back.
     ///
     /// The room is asked first, by this process's index of it alone
     /// ([`fwe_kernel::room::claim_free`]: the guest's memory is all of
@@ -787,6 +801,9 @@ impl Mem {
         let lo = page_down(start);
         debug_assert_eq!(before.len(), now.len());
         let mut fresh = self.spare_at();
+        // Host pages with no part left: fwe's own memory's, held back
+        // ([`Mem::hold_back`]); shared memory's, let go.
+        let mut idle = self.spare_at();
         let mut gone = self.spare_at();
         // New host pages of shared mappings, and those whose shared memory
         // another's replaces or private memory takes the place of.
@@ -798,6 +815,7 @@ impl Mem {
             let was = q.backing.as_ref().ok();
             let is = p.backing.as_ref().map_err(|_| Unrealized::Host(errno::EINVAL))?;
             match (was, is) {
+                (Some(Backing::Own), Backing::None) => idle.push(p.at),
                 (_, Backing::None) => {
                     if !matches!(was, Some(Backing::None) | None) {
                         gone.push(p.at);
@@ -822,14 +840,21 @@ impl Mem {
             merged = v;
             &merged
         };
-        for (k, (at, len)) in runs(new).enumerate() {
+        // (Those held back are fwe's already.)
+        let mut claimed = self.spare_at();
+        claimed.extend(new.iter().copied().filter(|p| !self.held_back.contains(p)));
+        for (k, (at, len)) in runs(&claimed).enumerate() {
             if !fwe_kernel::room::claim_free(at, len) {
-                for (s, l) in runs(new).take(k) {
+                for (s, l) in runs(&claimed).take(k) {
                     fwe_kernel::room::unclaim(s, l);
                 }
                 return Err(Unrealized::Taken);
             }
         }
+        if claimed.len() < new.len() {
+            self.held_back.retain(|p| new.binary_search(p).is_err());
+        }
+        self.keep_at(claimed);
         lap(HOST_CLAIM);
         for at in made.iter().chain(&replaced).copied() {
             match &page(at).backing {
@@ -865,14 +890,80 @@ impl Mem {
             // now.
             unsafe { fwe_kernel::room::unmap(at, len) };
         }
+        self.hold_back(&idle);
         lap(HOST_GONE);
         protect_but(&now, &fresh);
         lap(HOST_PROTECT);
         self.keep_pages(now);
-        for v in [fresh, gone, made, replaced] {
+        for v in [fresh, idle, gone, made, replaced] {
             self.keep_at(v);
         }
         Ok(())
+    }
+
+    /// Host pages `pages` (sorted) of fwe's own memory, which the guest
+    /// has no part of now, made inaccessible and held back
+    /// ([`Mem::held_back`]), or, more than [`HELD_BACK`] of them, the
+    /// room's again; past [`HELD_BACK`] held, the oldest the room's again.
+    fn hold_back(&mut self, pages: &[u64]) {
+        if pages.is_empty() {
+            return;
+        }
+        let few = pages.len() <= HELD_BACK;
+        for (at, len) in runs(pages) {
+            self.unview(at, len);
+            let r = if few {
+                // SAFETY: [guest] the guest's pages, none of whose parts it
+                // has now: made inaccessible.
+                unsafe { mach::mach_vm_protect(mach::mach_task_self_, at, len, 0, libc::PROT_NONE) }
+            } else {
+                -1
+            };
+            if r == 0 {
+                self.held_back.extend((at..at + len).step_by(HOST as usize));
+            } else {
+                // (Pages the host did not make inaccessible are the room's
+                // again at once, inaccessible so.)
+                // SAFETY: [guest] the guest's pages, none of whose parts it
+                // has now.
+                unsafe { fwe_kernel::room::unmap(at, len) };
+            }
+        }
+        if self.held_back.len() > HELD_BACK {
+            let extra = self.held_back.len() - HELD_BACK;
+            let mut old: Vec<u64> = self.held_back.drain(..extra).collect();
+            old.sort_unstable();
+            for (at, len) in runs(&old) {
+                // SAFETY: [guest] pages held back, none of whose parts the
+                // guest has.
+                unsafe { fwe_kernel::room::unmap(at, len) };
+            }
+        }
+    }
+
+    /// Whether host pages `[at, at + len)` are free for the guest's
+    /// memory: the room's, as this process's index has it
+    /// ([`fwe_kernel::room::free`]), or held back ([`Mem::held_back`]).
+    fn host_free(&self, at: u64, len: u64) -> bool {
+        let end = at + len;
+        let mut inside = [0u64; 2 * HELD_BACK];
+        let mut n = 0;
+        for &p in &self.held_back {
+            if (at..end).contains(&p) {
+                inside[n] = p;
+                n += 1;
+            }
+        }
+        let inside = &mut inside[..n];
+        inside.sort_unstable();
+        let mut from = at;
+        for &p in inside.iter() {
+            if p > from && !fwe_kernel::room::free(from, p - from) {
+                return false;
+            }
+            from = p + HOST;
+        }
+        from >= end || fwe_kernel::room::free(from, end - from)
     }
 
     /// Give host pages `[lo, hi)` the protections their parts make.
@@ -1115,9 +1206,8 @@ impl Mem {
 
     /// Whether `[start, end)` holds nothing of the guest's and is the
     /// guest's to have: every host page it touches that has no part of the
-    /// guest's is still the room's (as this process's index has it,
-    /// [`fwe_kernel::room::free`]), and none holds a shared mapping (which
-    /// has its host pages to itself).
+    /// guest's is still the room's or held back ([`Mem::host_free`]), and
+    /// none holds a shared mapping (which has its host pages to itself).
     fn free(&self, start: u64, end: u64) -> bool {
         let (lo, hi) = (page_down(start), page_up(end));
         if !self.guests(lo, hi) || self.vmas.any(start, end) {
@@ -1145,7 +1235,7 @@ impl Mem {
                 Ok(Backing::None) => match &mut run {
                     Some((s, l)) if *s + *l == at => *l += len,
                     _ => {
-                        if run.is_some_and(|(s, l)| !fwe_kernel::room::free(s, l)) {
+                        if run.is_some_and(|(s, l)| !self.host_free(s, l)) {
                             return false;
                         }
                         run = Some((at, len));
@@ -1155,7 +1245,7 @@ impl Mem {
                 Ok(Backing::Shared(..)) | Err(_) => return false,
             }
         }
-        run.is_none_or(|(s, l)| fwe_kernel::room::free(s, l))
+        run.is_none_or(|(s, l)| self.host_free(s, l))
     }
 
     /// Whether host pages `[lo, hi)` are free whole ([`free`](Mem::free)).
@@ -2311,7 +2401,8 @@ mod tests {
     }
 
     /// A mapping's host pages are taken from the room by fwe's index of it
-    /// and given back as the guest lets them go; a mapping over memory that
+    /// and held back as the guest lets them go, a few at most, the room's
+    /// again past them; a mapping over memory that
     /// is not the room's (fwe's own) fails with `ENOMEM`, the guest's
     /// memory beside it as it was.
     #[test]
@@ -2350,7 +2441,8 @@ mod tests {
         let mut m = mem();
         assert!(!m.viewed.any(lo, hi - HOST), "none kept for it");
         assert_eq!(m.munmap(a, len), 0);
-        assert!(fwe_kernel::room::free(lo, hi - lo), "given back");
+        assert!(!fwe_kernel::room::free(lo, hi - lo), "held back");
+        assert_eq!(m.held_back, (lo..hi).step_by(HOST as usize).collect::<Vec<_>>());
         assert!(m.free(a, a + len) && m.free(a + PART, a + len - PART), "free again");
         assert!(!m.viewed.any(lo, hi), "the second view gone with the memory");
         // Host pages a, b, c, of which fwe holds b.
@@ -2377,6 +2469,24 @@ mod tests {
         assert!(m.free(p + 2 * HOST + PART, p + 3 * HOST) && !m.free(p + 2 * HOST, p + 3 * HOST));
         assert_eq!(m.mmap(p + 2 * HOST, HOST, rw, fixed, -1, 0), (p + 2 * HOST) as i64);
         assert_eq!(m.munmap(p, 3 * HOST), 0);
+        assert!(m.held_back.ends_with(&[p, p + 2 * HOST]), "held back");
+        assert!(m.free(p, p + HOST) && m.free(p + 2 * HOST, p + 3 * HOST), "free for the guest");
+        // More pages let go at once than are held: the room's again at once.
+        let big = (HELD_BACK as u64 + 1) * HOST;
+        let b = m.mmap(0, big, rw, anon, -1, 0);
+        assert!(b > 0, "placed at {b:#x}");
+        let b = b as u64;
+        assert_eq!(m.munmap(b, big), 0);
+        let (lo, hi) = (page_down(b), page_up(b + big));
+        assert!(fwe_kernel::room::free(lo, hi - lo), "given back");
+        // Past as many held as are held at most: the oldest the room's again.
+        let more: Vec<i64> = (0..HELD_BACK).map(|_| m.mmap(0, HOST, rw, anon, -1, 0)).collect();
+        for &c in &more {
+            assert!(c > 0, "placed at {c:#x}");
+            assert_eq!(m.munmap(c as u64, HOST), 0);
+        }
+        assert_eq!(m.held_back.len(), HELD_BACK);
+        assert!(!m.held_back.contains(&p) && !m.held_back.contains(&(p + 2 * HOST)));
         assert!(fwe_kernel::room::free(p, HOST) && fwe_kernel::room::free(p + 2 * HOST, HOST));
         drop(m);
         // SAFETY: [ptr] fwe's place, nothing else.

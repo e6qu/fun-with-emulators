@@ -533,7 +533,14 @@ program, or of one, starts a fresh fwe.
   by the process's index of it alone (`room::claim_free`: the record is
   all of the guest's memory, which no other process shares), with no
   question to the host; one that is not the room's (fwe's own memory)
-  fails the call with `ENOMEM`, nothing changed.
+  fails the call with `ENOMEM`, nothing changed. A host page of fwe's
+  own memory with no part left is held back, inaccessible
+  (`Mem::held_back`, 8 at most, the oldest the room's again past them):
+  free for the guest's next mapping, which makes it anew over itself.
+  So a mapping made and let go at once costs the host one protection
+  change and one map, where giving the page back to the room and taking
+  it again costs two maps, each of which takes one entry of the host's
+  map out and puts another in.
 - **The second view** of a host page, at `MIRROR` above (`mach_vm_remap`
   of the same memory, inheritance none), is made as fwe first reaches
   into the page: by the check of an access through it (`small::valid`),
