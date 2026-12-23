@@ -1924,7 +1924,9 @@ pub fn changed(addr: u64, len: u64) -> bool {
     }
     let mut s = state();
     let end = addr.saturating_add(len);
-    let held = s.regions.range(..end).any(|(_, &e)| e > addr);
+    // (Regions apart: of those that start before `end`, the last ends
+    // last.)
+    let held = s.regions.range(..end).next_back().is_some_and(|(_, &e)| e > addr);
     s.drop_range(addr, len);
     remove(&mut s.regions, addr, len);
     held

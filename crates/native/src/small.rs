@@ -401,6 +401,36 @@ impl Mem {
         out
     }
 
+    /// The host pages over `[lo, hi)` (on host pages' boundaries) as
+    /// [`layout`](Mem::layout) finds them, where `[at, end)` is mapped as
+    /// `area` (`None`: unmapped) and the mappings hold it so: the host pages
+    /// wholly inside it made from `area` alone, only the others walked.
+    fn layout_with(&self, lo: u64, hi: u64, at: u64, end: u64, area: Option<&Area>) -> Vec<Page> {
+        let (inner_lo, inner_hi) = (page_up(at).max(lo), page_down(end).min(hi));
+        if inner_lo >= inner_hi {
+            return self.layout(lo, hi);
+        }
+        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
+        if lo < inner_lo {
+            out.extend(self.pages(lo, inner_lo));
+        }
+        // (A part's mapping by its start: `at` stands for wherever the
+        // mapping holding it starts, its offset counted from there.)
+        let parts: Parts<'_> = [area.map(|a| (at, a)); 4];
+        for page in (inner_lo..inner_hi).step_by(HOST as usize) {
+            out.push(Page {
+                at: page,
+                backing: backing_of(page, &parts),
+                prot: self.prot_of(page, &parts),
+            });
+        }
+        if inner_hi < hi {
+            out.extend(self.pages(inner_hi, hi));
+        }
+        debug_assert!(same_layout(&out, &self.layout(lo, hi)), "layout of {at:#x}-{end:#x}");
+        out
+    }
+
     /// [`layout`](Mem::layout)'s pages one by one, kept nowhere.
     fn pages(&self, lo: u64, hi: u64) -> impl Iterator<Item = Page> + '_ {
         let mut pieces = self.vmas.overlapping(lo, hi);
@@ -422,6 +452,21 @@ impl Mem {
             Some(Page { at, backing: backing_of(at, &parts), prot: self.prot_of(at, &parts) })
         })
     }
+}
+
+/// Whether layouts `a` and `b` say the same of each page (a layout fwe
+/// cannot keep alike, whatever the reason).
+fn same_layout(a: &[Page], b: &[Page]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(p, q)| {
+            p.at == q.at
+                && p.prot == q.prot
+                && match (&p.backing, &q.backing) {
+                    (Ok(x), Ok(y)) => x == y,
+                    (Err(_), Err(_)) => true,
+                    _ => false,
+                }
+        })
 }
 
 /// How host page `page`'s memory is to be had, its parts `parts`: `Err`
@@ -1150,7 +1195,7 @@ impl Mem {
         let removed = self.vmas.remove(at, end);
         self.vmas.insert(at, end, area.clone());
         // The layout first: undone if fwe cannot keep it.
-        let now = self.layout(page_down(at), page_up(end));
+        let now = self.layout_with(page_down(at), page_up(end), at, end, Some(&area));
         if let Some(why) = now.iter().find_map(|p| p.backing.as_ref().err()).cloned() {
             self.vmas.remove(at, end);
             for p in removed {
@@ -1220,8 +1265,9 @@ impl Mem {
         let before = self.backings(addr, end);
         self.vmas.clear(addr, end);
         told(Told::Changed(addr, end - addr));
+        let now = self.layout_with(page_down(addr), page_up(end), addr, end, None);
         // (No host page is new: none is taken from the room.)
-        match self.realize(addr, end, &before) {
+        match self.realize_as(addr, &before, now) {
             Ok(()) => 0,
             Err(Unrealized::Taken) => err(errno::ENOMEM),
             Err(Unrealized::Host(e)) => err(e),
