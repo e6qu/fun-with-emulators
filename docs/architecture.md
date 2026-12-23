@@ -3669,17 +3669,17 @@ mark what holds in one backend only.
 ### Signal delivery and timing
 
 - Another process's `/proc/<pid>/status` (and its threads') lists no
-  signal sets (`SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) while it
-  is stopped (by the host, a job-control stop or a ptrace stop) or a
-  zombie, nor while it does not answer within two seconds (hung, or its
-  handlers held up): they are its own to tell, asked through its mailbox
-  and answered from its wake handler without a lock
-  (`procvm::remote_signals`).
+  signal sets (`SigQ`, `SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`,
+  `SigCgt`) while it is stopped (by the host, a job-control stop or a
+  ptrace stop) or a zombie, nor while it does not answer within two
+  seconds (hung, or its handlers held up): they are its own to tell,
+  asked through its mailbox and answered from its wake handler without a
+  lock (`procvm::remote_signals`).
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
-  all of a user's processes as Linux does. A process queues at most 4096
-  real-time signals whatever its limit. A process at its limit leaves
-  another's signals in its mailbox, so that sender gets `EAGAIN` only
-  once 64 more wait there.
+  all of a user's processes as Linux does, and so does `status`'s
+  `SigQ`. A process queues at most 4096 real-time signals whatever its
+  limit. A process at its limit leaves another's signals in its mailbox,
+  so that sender gets `EAGAIN` only once 64 more wait there.
 - A signal the host lacks reaches only fwe's processes (`EINVAL` to any
   other).
 - A blocked signal whose action the host applies (ignored, or a default

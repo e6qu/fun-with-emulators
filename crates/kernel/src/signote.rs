@@ -596,10 +596,11 @@ pub fn answer_counts() -> Option<String> {
 /// ([`mem_name`]): a header (how many threads it has room for, how many
 /// the process has, 1 once answered, and when it was asked for,
 /// [`ASKED_AT`]), the process's sets (pending against it, ignored,
-/// caught), then each thread's in turn (its [`Tid`] number, its pending
+/// caught) and the signals it holds against its `RLIMIT_SIGPENDING` with
+/// that limit, then each thread's in turn (its [`Tid`] number, its pending
 /// set and its mask), each a word.
 pub const SIGNALS_HEADER: usize = 24;
-pub const SIGNALS_PROCESS: usize = 24;
+pub const SIGNALS_PROCESS: usize = 40;
 pub const SIGNALS_THREAD: usize = 24;
 
 /// In the wake handler: write this process's signal sets into process
@@ -630,6 +631,8 @@ fn answer_signals(caller: i32, token: u64) {
                 put(m, SIGNALS_HEADER, crate::thread::shared_pending());
                 put(m, SIGNALS_HEADER + 8, ignored);
                 put(m, SIGNALS_HEADER + 16, caught);
+                put(m, SIGNALS_HEADER + 24, crate::thread::queued());
+                put(m, SIGNALS_HEADER + 32, crate::rlimits::sigpending());
                 let mut n = 0usize;
                 crate::thread::signal_sets(|tid, pending, blocked| {
                     if n < room {

@@ -2476,6 +2476,8 @@ impl<P: Platform> Kernel<P> {
             blocked,
             ignored,
             caught,
+            queued: thread::queued(),
+            limit: crate::rlimits::sigpending(),
         }
     }
 

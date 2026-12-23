@@ -43,6 +43,7 @@ int waitpid(int pid, int *status, int options);
 void _exit(int code);
 int snprintf(char *s, size_t n, const char *format, ...);
 int strncmp(const char *a, const char *b, size_t n);
+size_t strlen(const char *s);
 int fflush(void *stream);
 
 #define SIGHUP 1
@@ -80,21 +81,24 @@ static void show(const char *who, const char *path) {
     if (fd >= 0) close(fd);
     buf[n < 0 ? 0 : n] = 0;
     printf("%s:", who);
-    static const char *keys[] = {"SigPnd:", "ShdPnd:", "SigBlk:", "SigIgn:", "SigCgt:"};
-    for (unsigned k = 0; k < 5; k++) {
+    static const char *keys[] = {"SigQ:", "SigPnd:", "ShdPnd:", "SigBlk:", "SigIgn:", "SigCgt:"};
+    for (unsigned k = 0; k < 6; k++) {
+        size_t len = strlen(keys[k]);
         char *line = buf;
         int found = 0;
         while (*line && !found) {
-            if (strncmp(line, keys[k], 7) == 0) {
-                char *v = line + 7;
+            if (strncmp(line, keys[k], len) == 0) {
+                char *v = line + len;
                 while (*v == '\t' || *v == ' ') v++;
-                printf(" %.7s %.16s", keys[k], v);
+                int n = 0;
+                while (v[n] && v[n] != '\n') n++;
+                printf(" %s %.*s", keys[k], n, v);
                 found = 1;
             }
             while (*line && *line != '\n') line++;
             if (*line) line++;
         }
-        if (!found) printf(" %.7s none", keys[k]);
+        if (!found) printf(" %s none", keys[k]);
     }
     printf("\n");
 }

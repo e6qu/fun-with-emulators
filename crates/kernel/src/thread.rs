@@ -2544,9 +2544,25 @@ impl Drop for InCall {
 /// allows and the pool holds. Linux counts those of the user's processes;
 /// those of this process are counted here. Async-signal-safe.
 fn room(extra: u64) -> bool {
-    let used = COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64 + extra;
+    let used = held() + extra;
     used < crate::rlimits::sigpending()
         && POOL_USED.load(Ordering::SeqCst) + extra < QUEUE_MAX as u64
+}
+
+/// The signals the process holds against `RLIMIT_SIGPENDING`: each
+/// pending and each queued in its sets, and a signal for each POSIX
+/// timer, which Linux allocates as it makes one.
+fn held() -> u64 {
+    COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64
+}
+
+/// The signals pending and queued, as `status`'s `SigQ` counts them:
+/// those [`held`], and those the host holds pending for the process or
+/// the calling thread (a relayed signal the guest blocks) that no set of
+/// fwe's holds. Async-signal-safe.
+pub fn queued() -> u64 {
+    let host = crate::host::pending_signals() & !pending();
+    held() + u64::from(host.count_ones())
 }
 
 /// Whether signal `sig` sent with `si_code` `code` can be queued: Linux

@@ -2842,11 +2842,12 @@ fn status_lists_each_threads_signal_sets() {
     // Linux's sets: SIGUSR1 (bit 9) raised at the main thread, SIGTERM
     // (bit 14) sent to the process, both blocked by both threads, the
     // thread blocking SIGHUP (bit 0) too; SIGPIPE (bit 12) ignored and
-    // SIGUSR2 (bit 11) caught.
-    let process = "SigPnd: 0000000000000200 ShdPnd: 0000000000004000 SigBlk: 0000000000004200 \
-                   SigIgn: 0000000000001000 SigCgt: 0000000000000800";
-    let thread = "SigPnd: 0000000000000000 ShdPnd: 0000000000004000 SigBlk: 0000000000004201 \
-                  SigIgn: 0000000000001000 SigCgt: 0000000000000800";
+    // SIGUSR2 (bit 11) caught. The two pending count against the
+    // process's `RLIMIT_SIGPENDING` (`SigQ`), whichever thread's status.
+    let process = "SigQ: 2/63432 SigPnd: 0000000000000200 ShdPnd: 0000000000004000 \
+                   SigBlk: 0000000000004200 SigIgn: 0000000000001000 SigCgt: 0000000000000800";
+    let thread = "SigQ: 2/63432 SigPnd: 0000000000000000 ShdPnd: 0000000000004000 \
+                  SigBlk: 0000000000004201 SigIgn: 0000000000001000 SigCgt: 0000000000000800";
     c_guest_prints_on(
         Libc::Musl,
         "statussigs",

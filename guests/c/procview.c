@@ -93,7 +93,7 @@ static int numbers(const char *path, int *out, int max) {
 /* The lines of the file in `buf` that start with one of `keys`, each's
  * tab and newline as a space. */
 static void status_lines(void) {
-    static const char *keys[] = {"State:", "PPid:", "NSpid:", "SigPnd:",
+    static const char *keys[] = {"State:", "PPid:", "NSpid:", "SigQ:", "SigPnd:",
                                  "ShdPnd:", "SigBlk:", "SigCgt:"};
     char *line = buf;
     while (*line) {

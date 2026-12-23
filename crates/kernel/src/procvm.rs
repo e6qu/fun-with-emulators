@@ -441,6 +441,9 @@ pub struct RemoteSignals {
     pub shared: u64,
     pub ignored: u64,
     pub caught: u64,
+    /// Signals it holds against `RLIMIT_SIGPENDING`, and that limit.
+    pub queued: u64,
+    pub limit: u64,
     /// Each thread's [`crate::ids::Tid`] number, pending set and mask.
     pub threads: Vec<(i32, u64, u64)>,
 }
@@ -460,6 +463,8 @@ impl RemoteSignals {
             blocked,
             ignored: self.ignored,
             caught: self.caught,
+            queued: self.queued,
+            limit: self.limit,
         }
     }
 }
@@ -514,6 +519,8 @@ pub fn remote_signals(host: crate::ids::HostPid) -> Option<RemoteSignals> {
             shared: word(m, SIGNALS_HEADER),
             ignored: word(m, SIGNALS_HEADER + 8),
             caught: word(m, SIGNALS_HEADER + 16),
+            queued: word(m, SIGNALS_HEADER + 24),
+            limit: word(m, SIGNALS_HEADER + 32),
             threads: (0..n)
                 .map(|i| (word(m, at(i)) as u32 as i32, word(m, at(i) + 8), word(m, at(i) + 16)))
                 .collect(),
