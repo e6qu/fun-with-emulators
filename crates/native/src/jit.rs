@@ -1179,6 +1179,25 @@ static FLUSHES: AtomicU64 = AtomicU64::new(0);
 /// Blocks made before a fork that the process's fork children made
 /// ([`before_fork`]).
 static FOR_CHILDREN: AtomicU64 = AtomicU64::new(0);
+/// For `FWE_TIMING`: where the first blocks [`TRANSLATED`] counts are,
+/// and the first [`FOR_CHILDREN`] counts.
+static FIRST_MADE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static FIRST_FOR_CHILDREN: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+/// Program address `g` noted in `first` as the `n`th of its kind.
+fn note_first(first: &[AtomicU64; 16], n: u64, g: u64) {
+    if let Some(a) = first.get(n as usize) {
+        a.store(g, Ordering::Relaxed);
+    }
+}
+
+/// The addresses `first` holds, the first `n` of them.
+fn firsts(first: &[AtomicU64; 16], n: u64) -> String {
+    let n = (n as usize).min(first.len());
+    let at: Vec<String> =
+        first[..n].iter().map(|a| format!("{:#x}", a.load(Ordering::Relaxed))).collect();
+    if at.is_empty() { "none".into() } else { at.join(" ") }
+}
 
 /// With `FWE_JIT_MAP` naming a directory, write there (`jit-<pid>.map`)
 /// what the code cache holds as the process ends, for a profile of where
@@ -1326,6 +1345,11 @@ pub fn counts() -> Option<String> {
             HOLD_NS[HOLD_GATE].load(Ordering::Relaxed) / 1_000,
             HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000
         ) + &entry_spots()
+            + &format!(
+                "; the first blocks made at {}; the first made for fork children at {}",
+                firsts(&FIRST_MADE, TRANSLATED.load(Ordering::Relaxed)),
+                firsts(&FIRST_FOR_CHILDREN, FOR_CHILDREN.load(Ordering::Relaxed))
+            )
             + "; "
             + counted.as_deref().unwrap_or_default()
     })
@@ -2034,7 +2058,7 @@ pub fn before_fork() {
             continue;
         }
         if translation(&mut s, g, false).is_some() {
-            FOR_CHILDREN.fetch_add(1, Ordering::Relaxed);
+            note_first(&FIRST_FOR_CHILDREN, FOR_CHILDREN.fetch_add(1, Ordering::Relaxed), g);
         }
         if s.cache.as_ref().map_or(0, |c| c.flushes) != flushes {
             return;
@@ -3137,7 +3161,7 @@ fn place(
         }
     }
     publish_block(&s.blocks[i]);
-    TRANSLATED.fetch_add(1, Ordering::Relaxed);
+    note_first(&FIRST_MADE, TRANSLATED.fetch_add(1, Ordering::Relaxed), s.blocks[i].g);
     lap.step(jitcount::STEP_INDEX);
     link_waiting(s, i);
     lap.step(jitcount::STEP_LINK);

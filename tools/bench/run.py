@@ -1133,6 +1133,7 @@ def macos(a):
                if l.startswith(f"[fwe {first}]") and "exit: JIT code:" in l]
         if own:
             print(f"{name}, 4 KiB pages (micro): its own {own[0][:900]}", file=sys.stderr)
+            print(f"{name}, 4 KiB pages (micro): its own{first_blocks(own[0])}", file=sys.stderr)
         pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
     phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
     fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])
@@ -2426,6 +2427,15 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, to
     print(f"{name}: host libraries: {'; '.join(named)}", file=sys.stderr)
 
 
+def first_blocks(report):
+    """Where the first blocks a JIT report's process made are, and the
+    first it made for its fork children (the end of its line, past what
+    the report's line shows)."""
+    m = re.search(r"; (the first blocks made at [^;]*; the first made for fork children at [^;]*)",
+                  report)
+    return f" {m.group(1)}" if m else ": no blocks' addresses"
+
+
 def hot_pc(name, exe, pc, share, base):
     """One of `exe`'s hottest program counters (`pc`, `share` per cent of
     the samples, its image at `base`): the functions inlined there, with
@@ -2899,6 +2909,11 @@ def phases(name, cmd):
     if jit:
         print(f"{name}: the last other process's {jit[-1].split('timing: ', 1)[1][:900]}",
               file=sys.stderr)
+        print(f"{name}: the last other process's{first_blocks(jit[-1])}", file=sys.stderr)
+        mine = [l for l in r.stderr.splitlines() if l.startswith(f"[fwe {first}]")
+                and "JIT code:" in l]
+        if mine:
+            print(f"{name}: the first process's{first_blocks(mine[-1])}", file=sys.stderr)
 
 
 def fork_parts(name, cmd, native):
