@@ -1204,7 +1204,9 @@ impl Mem {
             note(&format!("mmap at {at:#x}+{len:#x}: {why}"));
             return err(errno::EINVAL);
         }
-        if !removed.is_empty() {
+        // (Translations are of code in a 4 KiB page mapped executable,
+        // each in its page: none where nothing was.)
+        if removed.iter().any(|p| p.value.prot & mman::PROT_EXEC != 0) {
             told(Told::Changed(at, len));
         }
         match self.realize_as(at, &before, now) {
@@ -1263,8 +1265,11 @@ impl Mem {
             return 0;
         }
         let before = self.backings(addr, end);
+        // (Translations only of what was executable, as for `map_area`.)
+        if self.vmas.overlapping(addr, end).any(|p| p.value.prot & mman::PROT_EXEC != 0) {
+            told(Told::Changed(addr, end - addr));
+        }
         self.vmas.clear(addr, end);
-        told(Told::Changed(addr, end - addr));
         let now = self.layout_with(page_down(addr), page_up(end), addr, end, None);
         // (No host page is new: none is taken from the room.)
         match self.realize_as(addr, &before, now) {

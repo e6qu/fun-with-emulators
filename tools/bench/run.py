@@ -2408,6 +2408,8 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, to
         funcs[names.get(pc, "?")[:100]] += n
     top = "; ".join(f"{f} {n * 100 / total:.1f}%" for f, n in funcs.most_common(15))
     print(f"{name}: {execname} by function: {top}", file=sys.stderr)
+    for pc, n in mine[:4]:
+        hot_pc(name, exe, pc, n * 100 / total, image_at(pc))
     # The host's libraries' samples, named from the shared cache.
     libs = collections.Counter()
     for pc, n in counts:
@@ -2422,6 +2424,30 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, to
                              errors="replace").stdout.strip() if dylib else ""
         named.append(f"{w} ({sym or '?'}) {n * 100 / total:.1f}%")
     print(f"{name}: host libraries: {'; '.join(named)}", file=sys.stderr)
+
+
+def hot_pc(name, exe, pc, share, base):
+    """One of `exe`'s hottest program counters (`pc`, `share` per cent of
+    the samples, its image at `base`): the functions inlined there, with
+    their lines (`atos -i`), and the instructions up to it and the one
+    after, as the binary has them."""
+    if base is None:
+        return
+    inlined = subprocess.run(["atos", "-i", "-o", debug_info(exe), "-l", f"{base:#x}", f"{pc:#x}"],
+                             capture_output=True, text=True, errors="replace").stdout.split("\n")
+    def frame(s):
+        # (`SYMBOL (in fwe) (FILE:LINE)`.)
+        m = re.match(r"(\S+)(?: \(in [^)]*\))?(?: \(([^)]*)\))?", s.strip())
+        return f"{rust_name(m.group(1))} {m.group(2) or ''}".strip() if m else s.strip()
+    chain = " < ".join(frame(s) for s in inlined if s.strip())
+    # (The binary's own address: its text from 0x100000000, unslid.)
+    at = pc - base + 0x100000000
+    words = subprocess.run(["objdump", "-d", "--no-show-raw-insn", f"--start-address={at - 24:#x}",
+                            f"--stop-address={at + 8:#x}", exe],
+                           capture_output=True, text=True, errors="replace").stdout
+    code = "; ".join(" ".join(line.split()) for line in words.splitlines()
+                     if re.match(r"\s*[0-9a-f]+:", line))
+    print(f"{name}: {share:.1f}% at {pc - base:#x}: {chain}; {code}", file=sys.stderr)
 
 
 def rust_name(sym):
