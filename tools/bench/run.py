@@ -1134,6 +1134,10 @@ def macos(a):
         if own:
             print(f"{name}, 4 KiB pages (micro): its own {own[0][:900]}", file=sys.stderr)
             print(f"{name}, 4 KiB pages (micro): its own{first_blocks(own[0])}", file=sys.stderr)
+        steps = [l.split("exit: ", 1)[1] for l in lines
+                 if l.startswith(f"[fwe {first}]") and "memory calls by step" in l]
+        if steps:
+            print(f"{name}, 4 KiB pages (micro): {steps[0].split(' +', 1)[0]}", file=sys.stderr)
         pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
     phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
     fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])

@@ -91,6 +91,10 @@ fn mark_exit_counts() {
     if let Some(counts) = jit::counts() {
         fwe_kernel::timing::mark(&format!("exit: {counts}"));
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(counts) = small::counts() {
+        fwe_kernel::timing::mark(&format!("exit: {counts}"));
+    }
 }
 
 /// End the calling guest thread: the last thread ends the process, any other

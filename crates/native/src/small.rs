@@ -53,7 +53,7 @@ use fwe_abi::{err, errno, mman};
 use fwe_kernel::mm::Brk;
 use fwe_kernel::vmas::{Mapping, Vmas};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The guest's page.
@@ -1081,6 +1081,70 @@ thread_local! {
     static TOLD: std::cell::RefCell<Vec<Told>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// For `FWE_TIMING`: the steps of `mmap` and `munmap` ([`lap`]), and the
+/// nanoseconds spent in each and how many times each ran ([`counts`]).
+const STEPS: [&str; 12] = [
+    "lock",
+    "mmap: checks and place",
+    "mmap: what was there",
+    "mmap: record",
+    "mmap: layout",
+    "mmap: host calls",
+    "mmap: contents",
+    "munmap: what was there",
+    "munmap: record",
+    "munmap: layout",
+    "munmap: host calls",
+    "translator told",
+];
+const LOCK: usize = 0;
+const MMAP_PLACE: usize = 1;
+const MMAP_BEFORE: usize = 2;
+const MMAP_RECORD: usize = 3;
+const MMAP_LAYOUT: usize = 4;
+const MMAP_HOST: usize = 5;
+const MMAP_CONTENTS: usize = 6;
+const MUNMAP_BEFORE: usize = 7;
+const MUNMAP_RECORD: usize = 8;
+const MUNMAP_LAYOUT: usize = 9;
+const MUNMAP_HOST: usize = 10;
+const TELL: usize = 11;
+static STEP_NS: [AtomicU64; STEPS.len()] = [const { AtomicU64::new(0) }; STEPS.len()];
+static STEP_RUNS: [AtomicU64; STEPS.len()] = [const { AtomicU64::new(0) }; STEPS.len()];
+
+thread_local! {
+    /// When the current step of a call [`call`] times began.
+    static LAP: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time since the last step of the call being timed, counted for
+/// step `k` (nothing for a call not timed).
+fn lap(k: usize) {
+    LAP.with(|l| {
+        if let Some(t) = l.get() {
+            let now = std::time::Instant::now();
+            STEP_NS[k].fetch_add((now - t).as_nanos() as u64, Ordering::Relaxed);
+            STEP_RUNS[k].fetch_add(1, Ordering::Relaxed);
+            l.set(Some(now));
+        }
+    });
+}
+
+/// For `FWE_TIMING`: the time `mmap` and `munmap` took by step, each
+/// step's mean, if any ran.
+pub fn counts() -> Option<String> {
+    let steps: Vec<String> = STEPS
+        .iter()
+        .zip(STEP_NS.iter().zip(&STEP_RUNS))
+        .filter_map(|(name, (ns, runs))| {
+            let (ns, runs) = (ns.load(Ordering::Relaxed), runs.load(Ordering::Relaxed));
+            (runs > 0).then(|| format!("{name} {} ns x{runs}", ns / runs))
+        })
+        .collect();
+    (!steps.is_empty())
+        .then(|| format!("4 KiB pages' memory calls by step, each's mean: {}", steps.join("; ")))
+}
+
 /// `t` for the translator, once [`MEM`] is let go ([`tell`]).
 fn told(t: Told) {
     TOLD.with(|v| v.borrow_mut().push(t));
@@ -1182,6 +1246,7 @@ impl Mem {
                 None => return err(errno::ENOMEM),
             }
         };
+        lap(MMAP_PLACE);
         self.map_area(at, len, area)
     }
 
@@ -1192,8 +1257,10 @@ impl Mem {
     fn map_area(&mut self, at: u64, len: u64, area: Area) -> i64 {
         let end = at + len;
         let before = self.backings(at, end);
+        lap(MMAP_BEFORE);
         let removed = self.vmas.remove(at, end);
         self.vmas.insert(at, end, area.clone());
+        lap(MMAP_RECORD);
         // The layout first: undone if fwe cannot keep it.
         let now = self.layout_with(page_down(at), page_up(end), at, end, Some(&area));
         if let Some(why) = now.iter().find_map(|p| p.backing.as_ref().err()).cloned() {
@@ -1209,7 +1276,10 @@ impl Mem {
         if removed.iter().any(|p| p.value.prot & mman::PROT_EXEC != 0) {
             told(Told::Changed(at, len));
         }
-        match self.realize_as(at, &before, now) {
+        lap(MMAP_LAYOUT);
+        let realized = self.realize_as(at, &before, now);
+        lap(MMAP_HOST);
+        match realized {
             Ok(()) => {}
             // Not the room's (fwe's own memory): what was there stays, as
             // the host has it still.
@@ -1250,6 +1320,7 @@ impl Mem {
             }
         }
         code_mapped(at, end, area.prot);
+        lap(MMAP_CONTENTS);
         at as i64
     }
 
@@ -1265,14 +1336,19 @@ impl Mem {
             return 0;
         }
         let before = self.backings(addr, end);
+        lap(MUNMAP_BEFORE);
         // (Translations only of what was executable, as for `map_area`.)
         if self.vmas.overlapping(addr, end).any(|p| p.value.prot & mman::PROT_EXEC != 0) {
             told(Told::Changed(addr, end - addr));
         }
         self.vmas.clear(addr, end);
+        lap(MUNMAP_RECORD);
         let now = self.layout_with(page_down(addr), page_up(end), addr, end, None);
+        lap(MUNMAP_LAYOUT);
         // (No host page is new: none is taken from the room.)
-        match self.realize_as(addr, &before, now) {
+        let realized = self.realize_as(addr, &before, now);
+        lap(MUNMAP_HOST);
+        match realized {
             Ok(()) => 0,
             Err(Unrealized::Taken) => err(errno::ENOMEM),
             Err(Unrealized::Host(e)) => err(e),
@@ -1464,14 +1540,20 @@ fn note(text: &str) {
 
 /// A memory system call of the guest's.
 pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
+    if fwe_kernel::timing::on() {
+        LAP.with(|l| l.set(Some(std::time::Instant::now())));
+    }
     let r = call_held(c, brk);
     tell();
+    lap(TELL);
+    LAP.with(|l| l.set(None));
     r
 }
 
 fn call_held(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
     use fwe_kernel::MemCall as C;
     let mut m = mem();
+    lap(LOCK);
     match c {
         C::Brk { addr } => m.brk(brk, addr),
         C::Mmap { addr, len, prot, flags, fd, offset, .. } => {
