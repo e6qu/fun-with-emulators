@@ -1302,7 +1302,10 @@ pub fn counts() -> Option<String> {
             .collect();
         jitcount::report(&blocks, |a| !s.in_region(a) && followable(a))
     });
-    (t > 0).then(|| {
+    // (A fork child that runs only what its parent made for it still has
+    // its ways out and entries to tell.)
+    let went = EXITS.load(Ordering::Relaxed) + ENTERED.load(Ordering::Relaxed);
+    (t > 0 || went > 0).then(|| {
         format!(
             "JIT code: {t} blocks translated, {} exits through fwe ({} from call stubs, {} from `br x18`'s stubs; {} direct and {} \
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \

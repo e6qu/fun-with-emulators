@@ -2760,6 +2760,12 @@ def pcs(name, cmd, share=False, jit_map=None):
                         f"in {spans[k][0]:#x}-{spans[k][1]:#x}"
                         for k, n in kinds.most_common(8))
         print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
+        # A fork copies them one by one: for the fork rows, each of them.
+        if name.startswith("fork+exit+wait"):
+            each = ", ".join(f"{lo:#x}-{hi:#x}/{tag}/{prot}"
+                             + (f" {os.path.basename(path)}" if path else "")
+                             for lo, hi, path, tag, prot, _ in looks[-1])
+            print(f"{name}: its regions at the last: {each}", file=sys.stderr)
     starts = [[r[0] for r in regions] for regions in looks]
 
     def region(pc):

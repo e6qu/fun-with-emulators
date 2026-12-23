@@ -2100,8 +2100,23 @@ pub fn forked() {
         return;
     }
     let mut m = mem();
+    // By spans of views no range the host keeps lies between (whose
+    // second view's place is not fwe's): one host call each, the place
+    // between views held again with them.
+    let mut span: Option<(u64, u64)> = None;
     for p in m.viewed.iter() {
-        unmirror(p.start, p.end - p.start);
+        match &mut span {
+            Some((_, e)) if !m.kept.iter().any(|&(s, _)| *e <= s && s < p.start) => *e = p.end,
+            _ => {
+                if let Some((s, e)) = span {
+                    unmirror(s, e - s);
+                }
+                span = Some((p.start, p.end));
+            }
+        }
+    }
+    if let Some((s, e)) = span {
+        unmirror(s, e - s);
     }
     // The record is the parent's memory: freeing it would write
     // `malloc`'s lists, pages the child does not touch otherwise.
