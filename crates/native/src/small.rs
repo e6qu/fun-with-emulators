@@ -910,21 +910,32 @@ fn protect_but(pages: &[Page], made: &[u64]) {
     }
 }
 
-/// Fresh anonymous memory at host pages `[at, at + len)`, with host
-/// protection `prot`.
+/// Fresh anonymous memory at host pages `[at, at + len)`, in place of
+/// what is there, with host protection `prot`: through the host's
+/// `mach_vm_map` trap (its greatest maximum, the default inheritance), in
+/// which its kernel spends about half the time its `mmap` takes to make
+/// the same.
 fn map_own(at: u64, len: u64, prot: i32) -> Result<(), i32> {
-    // SAFETY: [guest] guest pages fwe took for them.
-    let p = unsafe {
-        libc::mmap(
-            at as *mut libc::c_void,
-            len as usize,
-            prot,
-            libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
-            -1,
+    use crate::mach::{KERN_SUCCESS, VM_FLAGS_FIXED, VM_FLAGS_OVERWRITE, VM_INHERIT_COPY};
+    let mut addr = at;
+    // SAFETY: [guest] guest pages fwe took for them, made anew: anonymous
+    // memory of this task's at exactly `[at, at + len)`.
+    let kr = unsafe {
+        crate::mach::mach_vm_map(
+            crate::mach::task(),
+            &mut addr,
+            len,
             0,
+            VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+            0,
+            0,
+            0,
+            prot,
+            crate::mach::VM_PROT_ALL,
+            VM_INHERIT_COPY,
         )
     };
-    if p == libc::MAP_FAILED { Err(errno::ENOMEM) } else { Ok(()) }
+    if kr == KERN_SUCCESS && addr == at { Ok(()) } else { Err(errno::ENOMEM) }
 }
 
 /// Host page `page` mapped shared from `file` at `offset`.

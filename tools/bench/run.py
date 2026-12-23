@@ -895,6 +895,22 @@ def micro(prefix, bench):
     return r
 
 
+def native_after(row, native, before, rounds=9):
+    """For the log: `native`'s rounds (a command printing one round's
+    figure), each taken right after one round of each of `before`'s (name,
+    command) in turn, `rounds` of each: what a native round's figure is
+    after each, as a row whose rounds are taken in turn with fwe's has
+    one of fwe's before each of its native ones."""
+    took = {name: [] for name, _ in before}
+    for _ in range(rounds):
+        for name, cmd in before:
+            subprocess.run(cmd, capture_output=True, check=True)
+            took[name].append(run_bench([], native[0], native[1:]))
+    print(f"{row}: native rounds by what ran just before each: " + "; ".join(
+        f"after {name} {statistics.median(t):.4g} ("
+        + ", ".join(f"{x:.4g}" for x in t) + ")" for name, t in took.items()), file=sys.stderr)
+
+
 def micro_4k(fwe, guest, native):
     """MICRO_4K's rows: `guest`, linked for 4 KiB pages, under fwe (`fwe`
     its command) and `native` natively, their rounds taken in turn."""
@@ -1141,6 +1157,15 @@ def macos(a):
         pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
     phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
     fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])
+    # The native rounds of both fork rows, each after a round of what
+    # comes before it there (fwe's, with 16 KiB or 4 KiB pages) or after
+    # a native one: whether that moves the native figure.
+    fork = ["fork", "200"]
+    native_after("fork+exit+wait (micro)", [a.native] + fork, [
+        ("fwe's round, 16 KiB pages", fwe + [a.bench] + fork),
+        ("fwe's round, 4 KiB pages", fwe + [a.bench_4k] + fork),
+        ("a native round", [a.native] + fork),
+    ])
     # And calls made side by side by threads: where they wait, under fwe
     # and natively.
     par = ["par", "fstat", "3", "300000"]
