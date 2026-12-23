@@ -783,6 +783,7 @@ impl Mem {
                 return Err(Unrealized::Taken);
             }
         }
+        lap(HOST_CLAIM);
         for at in made.iter().chain(&replaced).copied() {
             match &page(at).backing {
                 Ok(Backing::Shared(f, off)) => map_shared(at, f, *off)?,
@@ -810,13 +811,16 @@ impl Mem {
             map_own(fresh[i], n as u64 * HOST, prot)?;
             i += n;
         }
+        lap(HOST_MADE);
         for (at, len) in runs(&gone) {
             self.unview(at, len);
             // SAFETY: [guest] the guest's pages, none of whose parts it has
             // now.
             unsafe { fwe_kernel::room::unmap(at, len) };
         }
+        lap(HOST_GONE);
         protect_but(&now, &fresh);
+        lap(HOST_PROTECT);
         Ok(())
     }
 
@@ -1115,19 +1119,23 @@ thread_local! {
 
 /// For `FWE_TIMING`: the steps of `mmap` and `munmap` ([`lap`]), and the
 /// nanoseconds spent in each and how many times each ran ([`counts`]).
-const STEPS: [&str; 12] = [
+const STEPS: [&str; 16] = [
     "lock",
     "mmap: checks and place",
     "mmap: what was there",
     "mmap: record",
     "mmap: layout",
-    "mmap: host calls",
+    "mmap: host calls, the rest",
     "mmap: contents",
     "munmap: what was there",
     "munmap: record",
     "munmap: layout",
-    "munmap: host calls",
+    "munmap: host calls, the rest",
     "translator told",
+    "host calls: pages sorted, room claimed",
+    "host calls: pages made",
+    "host calls: pages let go",
+    "host calls: protections",
 ];
 const LOCK: usize = 0;
 const MMAP_PLACE: usize = 1;
@@ -1141,6 +1149,10 @@ const MUNMAP_RECORD: usize = 8;
 const MUNMAP_LAYOUT: usize = 9;
 const MUNMAP_HOST: usize = 10;
 const TELL: usize = 11;
+const HOST_CLAIM: usize = 12;
+const HOST_MADE: usize = 13;
+const HOST_GONE: usize = 14;
+const HOST_PROTECT: usize = 15;
 static STEP_NS: [AtomicU64; STEPS.len()] = [const { AtomicU64::new(0) }; STEPS.len()];
 static STEP_RUNS: [AtomicU64; STEPS.len()] = [const { AtomicU64::new(0) }; STEPS.len()];
 
