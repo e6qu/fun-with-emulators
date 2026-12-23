@@ -1125,6 +1125,14 @@ def macos(a):
                   if "system calls, by number" in l]
         print(f"{name}, 4 KiB pages (micro): fwe's counts: " + "; ".join(counts[:1]),
               file=sys.stderr)
+        # Its own translation as it ended (the first process's: all of
+        # its program runs by translation): its ways out through fwe.
+        lines = r.stderr.splitlines()
+        first = next((m.group(1) for l in lines if (m := re.match(r"\[fwe (\d+)\]", l))), None)
+        own = [l.split("exit: ", 1)[1] for l in lines
+               if l.startswith(f"[fwe {first}]") and "exit: JIT code:" in l]
+        if own:
+            print(f"{name}, 4 KiB pages (micro): its own {own[0][:900]}", file=sys.stderr)
         pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
     phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
     fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])
