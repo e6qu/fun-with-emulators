@@ -2115,6 +2115,25 @@ pub fn forked(s: &mut State) {
     APART.store(true, Ordering::Relaxed);
 }
 
+/// A fork child's way back into its program at `pc` with 4 KiB pages,
+/// whose code runs by translation (the child alone, its only thread
+/// here): the saved entry of `pc`'s translation, made already (its parent
+/// made what its children before made, [`before_fork`]), the program's
+/// `x16` and `x17` (`x16_x17`) put in their slots, as a fetch's entry
+/// ([`enter`]) leaves them. The child goes on there with no fault, and
+/// none of a fetch's work, whose pages it would copy. `None` where `pc`
+/// has no translation: the child's fetch there makes it.
+pub fn forked_entry(pc: u64, x16_x17: (u64, u64)) -> Option<u64> {
+    let s = hold();
+    let &i = s.by_g.get(&pc)?;
+    let b = &s.blocks[i];
+    if b.retired {
+        return None;
+    }
+    park(x16_x17);
+    Some(b.body)
+}
+
 /// Before a fork child starts a thread: each chunk's executable view its
 /// writable one's ([`Chunk::own`]), so that no view is mapped anew while
 /// another thread runs from it.

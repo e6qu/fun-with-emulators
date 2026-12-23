@@ -500,6 +500,10 @@ flowchart TD
     that code. The children after the first find them made: no way out
     through fwe, and no copies of their own of the pages of the tables and
     the code cache that the blocks' entries and words are in.
+  - With 4 KiB pages, whose code always runs by translation, a fork child
+    goes back into its program at the translation of the fork's return
+    (`jit::forked_entry`, `trap::enter_guest_at`), where a jump to the
+    program's own non-executable page would fault and fetch it.
 
 ## Code that changes
 

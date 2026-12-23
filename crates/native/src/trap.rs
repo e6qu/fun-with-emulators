@@ -2293,6 +2293,58 @@ pub unsafe extern "C" fn enter_guest_full(regs: *const Regs) -> ! {
     )
 }
 
+/// [`enter_guest_full`], but at `at` in place of `regs.pc`: a
+/// translation's saved entry (the program's `x16` and `x17` in their
+/// slots, which its words take back), so every register is the
+/// program's. A signal that lands before the jump is delivered at
+/// `regs.pc` ([`finish_entry`]), which the entry marks made as
+/// [`enter_guest_full`]'s does.
+///
+/// # Safety
+/// `regs` MUST point to a valid [`Regs`] describing a runnable guest
+/// context, and `at` MUST be the saved entry of the translation of its
+/// `pc`, with the program's `x16` and `x17` in their slots.
+#[unsafe(naked)]
+pub unsafe extern "C" fn enter_guest_at(regs: *const Regs, at: u64) -> ! {
+    core::arch::naked_asm!(
+        "mov x16, x1",        // the entry -> branch scratch
+        "ldr x1, [x0, #248]", // sp
+        "mov sp, x1",
+        "ldr x2,  [x0, #16]",
+        "ldr x3,  [x0, #24]",
+        "ldr x4,  [x0, #32]",
+        "ldr x5,  [x0, #40]",
+        "ldr x6,  [x0, #48]",
+        "ldr x7,  [x0, #56]",
+        "ldr x8,  [x0, #64]",
+        "ldr x9,  [x0, #72]",
+        "ldr x10, [x0, #80]",
+        "ldr x11, [x0, #88]",
+        "ldr x12, [x0, #96]",
+        "ldr x13, [x0, #104]",
+        "ldr x14, [x0, #112]",
+        "ldr x15, [x0, #120]",
+        "ldr x17, [x0, #136]",
+        "ldr x18, [x0, #144]",
+        "ldr x19, [x0, #152]",
+        "ldr x20, [x0, #160]",
+        "ldr x21, [x0, #168]",
+        "ldr x22, [x0, #176]",
+        "ldr x23, [x0, #184]",
+        "ldr x24, [x0, #192]",
+        "ldr x25, [x0, #200]",
+        "ldr x26, [x0, #208]",
+        "ldr x27, [x0, #216]",
+        "ldr x28, [x0, #224]",
+        "ldr x29, [x0, #232]",
+        "ldr x30, [x0, #240]",
+        "str xzr, [x0, #256]", // the entry made ([`finish_entry`])
+        "ldr x1,  [x0, #8]",
+        "ldr x0,  [x0, #0]",
+        "br x16",
+    )
+}
+
 /// Switch this thread to the guest: set `sp`, clear the general-purpose
 /// registers as Linux does at `execve`, and jump to `entry`.
 #[unsafe(naked)]

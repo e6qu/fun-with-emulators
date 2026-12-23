@@ -575,8 +575,23 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // was being made. (A stop waits on its mailbox, not for a host
         // signal, which stays held until the guest's mask is taken.)
         KERNEL.deliver_pending(&mut regs);
+        // With 4 KiB pages its code runs by translation (its own pages are
+        // never executable): at its translation, as its fetch would go
+        // there, looked up before signals can land.
+        let translated = if crate::small::active() {
+            crate::jit::forked_entry(regs.pc, (regs.x[16], regs.x[17]))
+        } else {
+            None
+        };
         trap::prepare_guest_entry(&regs);
         fwe_kernel::timing::mark("fork: child enters the guest");
+        if let Some(at) = translated {
+            // SAFETY: [guest] `regs` is the parent's runnable context with x0
+            // cleared (or a handler's, a signal delivered), and `at` the
+            // saved entry of the translation of its pc, the program's `x16`
+            // and `x17` in their slots.
+            unsafe { trap::enter_guest_at(&regs, at) }
+        }
         // SAFETY: [guest] `regs` is the parent's runnable context with x0
         // cleared.
         unsafe { trap::enter_guest_full(&regs) }
