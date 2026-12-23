@@ -201,6 +201,33 @@ impl<V: Mapping + Clone> Vmas<V> {
     pub fn find_free(&self, len: u64, lo: u64, hi: u64, align: u64, top_down: bool) -> Option<u64> {
         regions::find_free(&self.map, len, lo, hi, align, top_down)
     }
+
+    /// [`find_free`](Vmas::find_free)'s highest place, looked for from
+    /// `hi` down past the mappings above it alone (the proved walk goes up
+    /// from `lo` through every mapping to `hi`; the test
+    /// `the_walk_down_finds_what_the_proved_walk_finds` holds the two
+    /// alike).
+    pub fn find_free_down(&self, len: u64, lo: u64, hi: u64, align: u64) -> Option<u64> {
+        // The highest place in the gap `[gs, ge)`.
+        let fits = |gs: u64, ge: u64| {
+            let s = ge.checked_sub(len)?;
+            let s = s - s % align;
+            (gs < ge && s >= gs).then_some(s)
+        };
+        let mut top = hi;
+        for (&s, &(e, _)) in self.map.0.range(..hi).rev() {
+            if top <= lo {
+                return None;
+            }
+            if e < top
+                && let Some(at) = fits(e.max(lo), top)
+            {
+                return Some(at);
+            }
+            top = top.min(s);
+        }
+        if top > lo { fits(lo, top) } else { None }
+    }
 }
 
 #[cfg(test)]
@@ -412,5 +439,40 @@ mod tests {
         assert_eq!(v.find_free(0x1000, 0x12000, 0x50000, 0x10000, false), Some(0x20000));
         // Aligned to 64 KiB, 0x18000 bytes fit only past the last mapping.
         assert_eq!(v.find_free(0x18000, 0x0, 0x80000, 0x10000, false), Some(0x40000));
+    }
+
+    /// The walk from the top finds the place the proved walk from the
+    /// bottom finds top-down: random mappings, ranges (some inside a
+    /// mapping, some empty), lengths (some not of whole pages) and
+    /// alignments.
+    #[test]
+    fn the_walk_down_finds_what_the_proved_walk_finds() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        const P: u64 = 0x1000;
+        for _ in 0..2_000 {
+            let mut v: Vmas<M> = Vmas::default();
+            for _ in 0..next(12) {
+                let s = next(64) * P;
+                v.insert(s, s + (1 + next(8)) * P, m(next(3) as u8, 0));
+            }
+            for _ in 0..20 {
+                let lo = next(80) * P;
+                let hi = lo + next(80) * P + next(2) * P / 2;
+                let len = if next(4) == 0 { 1 + next(8 * P) } else { (1 + next(8)) * P };
+                let align = [P, 2 * P, 4 * P, 3 * P][next(4) as usize];
+                assert_eq!(
+                    v.find_free_down(len, lo, hi, align),
+                    v.find_free(len, lo, hi, align, true),
+                    "{len:#x} in {lo:#x}-{hi:#x} on {align:#x}: {:?}",
+                    list(&v)
+                );
+            }
+        }
     }
 }

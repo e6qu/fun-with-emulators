@@ -417,12 +417,17 @@ impl Mem {
         // (A part's mapping by its start: `at` stands for wherever the
         // mapping holding it starts, its offset counted from there.)
         let parts: Parts<'_> = [area.map(|a| (at, a)); 4];
+        // Each page's parts alike: one protection for all (parts mapped
+        // alike are none an exclusive store sets apart), and one backing
+        // but a shared mapping's, whose offset moves along.
+        let prot = self.prot_of(inner_lo, &parts);
+        let alike = area.is_none_or(|a| a.shared.is_none()).then(|| backing_of(inner_lo, &parts));
         for page in (inner_lo..inner_hi).step_by(HOST as usize) {
-            out.push(Page {
-                at: page,
-                backing: backing_of(page, &parts),
-                prot: self.prot_of(page, &parts),
-            });
+            let backing = match &alike {
+                Some(b) => b.clone(),
+                None => backing_of(page, &parts),
+            };
+            out.push(Page { at: page, backing, prot });
         }
         if inner_hi < hi {
             out.extend(self.pages(inner_hi, hi));
@@ -820,9 +825,20 @@ impl Mem {
         protect_but(&self.layout(lo, hi), &[]);
     }
 
-    /// The host pages over `[start, end)` as they are had now.
+    /// The host pages over `[start, end)` as they are had now: where one
+    /// mapping holds all of it, or none any of it, as
+    /// [`layout_with`](Mem::layout_with) makes them (only the host pages
+    /// at its ends walked).
     fn backings(&self, start: u64, end: u64) -> Vec<Page> {
-        self.layout(page_down(start), page_up(end))
+        let (lo, hi) = (page_down(start), page_up(end));
+        match self.vmas.get(start) {
+            Some(p) if p.end >= end => {
+                let area = p.value.at(start - p.start);
+                self.layout_with(lo, hi, start, end, Some(&area))
+            }
+            None if !self.vmas.any(start, end) => self.layout_with(lo, hi, start, end, None),
+            _ => self.layout(lo, hi),
+        }
     }
 }
 
@@ -1018,7 +1034,7 @@ impl Mem {
         }
         let mut top = self.mmap_top;
         loop {
-            let at = self.vmas.find_free(span, self.floor, top, align, true)?;
+            let at = self.vmas.find_free_down(span, self.floor, top, align)?;
             let end = at + span;
             match self.kept.iter().filter(|&&(s, e)| at < e && end > s).map(|&(s, _)| s).min() {
                 // A range the host keeps: below it.
@@ -1035,20 +1051,36 @@ impl Mem {
     /// [`fwe_kernel::room::free`]), and none holds a shared mapping (which
     /// has its host pages to itself).
     fn free(&self, start: u64, end: u64) -> bool {
-        if !self.guests(page_down(start), page_up(end)) || self.vmas.any(start, end) {
+        let (lo, hi) = (page_down(start), page_up(end));
+        if !self.guests(lo, hi) || self.vmas.any(start, end) {
             return false;
         }
-        // The host pages with no part of the guest's, by runs.
+        // The host pages it touches, by how they are had: those wholly
+        // inside it have no part of the guest's (none is mapped in it),
+        // only those it shares at its ends are looked at.
+        let shares = |page: u64| page < start || page + HOST > end;
+        let head = shares(lo).then_some(lo);
+        let tail = (hi - HOST != lo && shares(hi - HOST)).then_some(hi - HOST);
+        let inner_lo = if head.is_some() { lo + HOST } else { lo };
+        let inner_hi = if tail.is_some() { hi - HOST } else { hi };
+        let spans = head
+            .map(|p| (p, HOST, self.backing(p)))
+            .into_iter()
+            .chain(
+                (inner_lo < inner_hi).then(|| (inner_lo, inner_hi - inner_lo, Ok(Backing::None))),
+            )
+            .chain(tail.map(|p| (p, HOST, self.backing(p))));
+        // Those with no part of the guest's, by runs.
         let mut run: Option<(u64, u64)> = None;
-        for p in self.pages(page_down(start), page_up(end)) {
-            match p.backing {
+        for (at, len, backing) in spans {
+            match backing {
                 Ok(Backing::None) => match &mut run {
-                    Some((s, l)) if *s + *l == p.at => *l += HOST,
+                    Some((s, l)) if *s + *l == at => *l += len,
                     _ => {
                         if run.is_some_and(|(s, l)| !fwe_kernel::room::free(s, l)) {
                             return false;
                         }
-                        run = Some((p.at, HOST));
+                        run = Some((at, len));
                     }
                 },
                 Ok(Backing::Own) => {}
@@ -1120,6 +1152,9 @@ thread_local! {
 /// The time since the last step of the call being timed, counted for
 /// step `k` (nothing for a call not timed).
 fn lap(k: usize) {
+    if !fwe_kernel::timing::on() {
+        return;
+    }
     LAP.with(|l| {
         if let Some(t) = l.get() {
             let now = std::time::Instant::now();
@@ -1152,6 +1187,9 @@ fn told(t: Told) {
 
 /// What [`told`] kept, told the translator ([`MEM`] not held).
 fn tell() {
+    if TOLD.with(|v| v.borrow().is_empty()) {
+        return;
+    }
     let mut told = TOLD.with(|v| std::mem::take(&mut *v.borrow_mut()));
     for t in told.drain(..) {
         match t {
@@ -1545,8 +1583,10 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
     }
     let r = call_held(c, brk);
     tell();
-    lap(TELL);
-    LAP.with(|l| l.set(None));
+    if fwe_kernel::timing::on() {
+        lap(TELL);
+        LAP.with(|l| l.set(None));
+    }
     r
 }
 
@@ -2156,6 +2196,21 @@ mod tests {
         let inner = m.layout(p(7), p(8));
         assert_eq!(inner.len(), 1);
         assert_eq!(inner[0].backing, Ok(Backing::Own));
+        // What one mapping holds, or none does, as the walk has it: inside
+        // a mapping, over all of one, a gap and part of one, shared ones,
+        // and what several hold.
+        for (s, e) in [
+            (p(6) + PART, p(9) - PART),
+            (p(6), p(9)),
+            (p(2), p(3)),
+            (p(2) + PART, p(3) - PART),
+            (p(3) + PART, p(4)),
+            (p(4), p(4) + 3 * PART),
+            (p(0), p(2)),
+        ] {
+            let walked = m.layout(page_down(s), page_up(e));
+            assert!(same_layout(&m.backings(s, e), &walked), "{s:#x}-{e:#x}");
+        }
         assert_eq!(
             runs(&[p(0), p(1), p(3), p(5), p(6)]).collect::<Vec<_>>(),
             [(p(0), 2 * HOST), (p(3), HOST), (p(5), 2 * HOST)]
@@ -2203,6 +2258,7 @@ mod tests {
         assert!(!m.viewed.any(lo, hi - HOST), "none kept for it");
         assert_eq!(m.munmap(a, len), 0);
         assert!(fwe_kernel::room::free(lo, hi - lo), "given back");
+        assert!(m.free(a, a + len) && m.free(a + PART, a + len - PART), "free again");
         assert!(!m.viewed.any(lo, hi), "the second view gone with the memory");
         // Host pages a, b, c, of which fwe holds b.
         let p = fwe_kernel::room::place(1 << 38, 3 * HOST, HOST).expect("a place");
@@ -2221,6 +2277,11 @@ mod tests {
         assert_eq!(view(p, 1)[0], 9, "the guest's memory as it was");
         assert!(fwe_kernel::room::free(p + 2 * HOST, HOST), "nothing taken");
         assert!(!fwe_kernel::room::free(p + HOST, HOST), "fwe's still");
+        // Free for the guest: not what is mapped or fwe's, but the rest of
+        // a host page part of which is mapped.
+        assert!(!m.free(p + PART, p + 2 * PART) && !m.free(p + HOST + PART, p + 2 * HOST));
+        assert_eq!(m.mmap(p + 2 * HOST, PART, rw, fixed, -1, 0), (p + 2 * HOST) as i64);
+        assert!(m.free(p + 2 * HOST + PART, p + 3 * HOST) && !m.free(p + 2 * HOST, p + 3 * HOST));
         assert_eq!(m.mmap(p + 2 * HOST, HOST, rw, fixed, -1, 0), (p + 2 * HOST) as i64);
         assert_eq!(m.munmap(p, 3 * HOST), 0);
         assert!(fwe_kernel::room::free(p, HOST) && fwe_kernel::room::free(p + 2 * HOST, HOST));
