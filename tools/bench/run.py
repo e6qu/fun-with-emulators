@@ -2322,6 +2322,30 @@ def host_regions(pid):
     return out
 
 
+def host_region_pages(pid):
+    """Process `pid`'s regions' pages, by where each region starts: those
+    resident, those dirtied, how it is shared (the host's `SM_` mode: 1
+    copy-on-write, 2 private, 3 empty, 4 shared, 5 truly shared, 6 private
+    aliased, 7 shared aliased) and what a fork gives the child (its
+    `VM_INHERIT_` value: 0 shared, 1 copied, 2 none). A fork's time on the
+    host goes by them: it write-protects each copied region's resident
+    pages."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    buf = ctypes.create_string_buffer(REGION_SIZE)
+    out = {}
+    at = 0
+    while lib.proc_pidinfo(pid, REGION_INFO, ctypes.c_uint64(at), buf, REGION_SIZE) > 0:
+        raw = buf.raw
+        inherit = struct.unpack_from("<I", raw, 8)[0]
+        resident = struct.unpack_from("<I", raw, 36)[0]
+        dirtied = struct.unpack_from("<I", raw, 48)[0]
+        mode = struct.unpack_from("<I", raw, 60)[0]
+        start, size = struct.unpack_from("<QQ", raw, 80)
+        out[start] = (resident, dirtied, mode, inherit)
+        at = start + size
+    return out
+
+
 def image_base(looks, path):
     """Where the image of file `path` begins in the regions of `looks`
     (lists of [`host_regions`] of one image's life): its executable
@@ -2734,12 +2758,17 @@ def pcs(name, cmd, share=False, jit_map=None):
     # Its regions from when it runs fwe to its end, each look kept when it
     # differs from the last.
     looks = []
+    # The pages of the regions of the last look, for the fork rows
+    # ([`host_region_pages`]).
+    pages = {}
     while proc.poll() is None:
         if proc_name(proc.pid) == execname:
             regions = host_regions(proc.pid)
             # (A look its end cut short is not kept.)
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
+                if name.startswith("fork+exit+wait"):
+                    pages = host_region_pages(proc.pid) or pages
         time.sleep(0.01)
     # A run that failed is said: its profile is not the work's.
     run_ended(name, "profiled", proc.wait(timeout=300), output)
@@ -2786,11 +2815,26 @@ def pcs(name, cmd, share=False, jit_map=None):
                         for k, n in kinds.most_common(8))
         print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
         # A fork copies them one by one: for the fork rows, each of them.
+        # Each with its pages resident and dirtied, how it is shared and
+        # what the child gets ([`host_region_pages`]): rN dN mN iN.
         if name.startswith("fork+exit+wait"):
-            each = ", ".join(f"{lo:#x}-{hi:#x}/{tag}/{prot}"
+            def held(lo):
+                r = pages.get(lo)
+                return f" r{r[0]} d{r[1]} m{r[2]} i{r[3]}" if r else ""
+            each = ", ".join(f"{lo:#x}-{hi:#x}/{tag}/{prot}{held(lo)}"
                              + (f" {os.path.basename(path)}" if path else "")
                              for lo, hi, path, tag, prot, _ in looks[-1])
             print(f"{name}: its regions at the last: {each}", file=sys.stderr)
+            # The pages a fork write-protects: those resident in the regions
+            # it copies, by tag.
+            copied = collections.Counter()
+            for lo, _, _, tag, _, _ in looks[-1]:
+                r = pages.get(lo)
+                if r and r[3] == 1:
+                    copied[tag] += r[0]
+            top = ", ".join(f"tag {t}: {n}" for t, n in copied.most_common(10))
+            print(f"{name}: pages resident in the regions a fork copies, "
+                  f"{copied.total()}: {top}", file=sys.stderr)
     starts = [[r[0] for r in regions] for regions in looks]
 
     def region(pc):
