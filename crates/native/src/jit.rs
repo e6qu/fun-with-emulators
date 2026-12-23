@@ -98,7 +98,7 @@ use fwe_kernel::jittable::{self, NEAR, RETS, TABLE, TABLE_SIZE, entry_in};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// `udf #0`: an instruction no translation can stand for (an
 /// authenticated branch fwe does not offer); it faults as `SIGILL` at the
@@ -1045,6 +1045,14 @@ pub struct State {
     /// Words of the cache [`State::patch`] changed whose instruction cache
     /// lines are not invalidated yet ([`State::sync_patched`]).
     patched: std::cell::RefCell<Vec<u64>>,
+    /// Where this process's fork children note the blocks they make
+    /// ([`Noted`]), made at its first fork with code translated, and how
+    /// many of its notes it has read ([`before_fork`]).
+    children: Option<fwe_kernel::hostmap::HostMap>,
+    children_read: usize,
+    /// In a fork child, its parent's [`State::children`]: where it notes
+    /// the blocks it makes.
+    parent: Option<fwe_kernel::hostmap::HostMap>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -1067,7 +1075,46 @@ static STATE: Mutex<State> = Mutex::new(State {
     dormant: BTreeMap::new(),
     cache: None,
     patched: std::cell::RefCell::new(Vec::new()),
+    children: None,
+    children_read: 0,
+    parent: None,
 });
+
+/// The program addresses a process's fork children made blocks at, in
+/// memory it shares with them ([`State::children`]): each child adds
+/// those it makes ([`note_for_parent`]), and the parent makes them too
+/// before its next fork ([`before_fork`]), so the children after it find
+/// them made. What is there only says where to look: the parent makes a
+/// block from its own words, where it would run that code, as any other.
+#[repr(C)]
+struct Noted {
+    /// How many were added, past [`NOTED`] those that found no room.
+    count: AtomicU32,
+    at: [AtomicU64; NOTED],
+}
+
+/// The addresses [`Noted`] holds: one 16 KiB page in all.
+const NOTED: usize = (16 << 10) / 8 - 1;
+
+impl Noted {
+    /// The notes in `m`, a [`HostMap::shared`](fwe_kernel::hostmap::HostMap::shared)
+    /// of one's size.
+    fn of(m: &fwe_kernel::hostmap::HostMap) -> &Noted {
+        debug_assert!(m.len() >= std::mem::size_of::<Noted>());
+        // SAFETY: [shared] memory of a `Noted`'s size, page-aligned, which
+        // the processes that share it change only through its atomics.
+        unsafe { &*m.ptr().cast::<Noted>() }
+    }
+}
+
+/// In a fork child, block `g` made: noted for its parent.
+fn note_for_parent(m: &fwe_kernel::hostmap::HostMap, g: u64) {
+    let noted = Noted::of(m);
+    let i = noted.count.fetch_add(1, Ordering::Relaxed) as usize;
+    if let Some(at) = noted.at.get(i) {
+        at.store(g, Ordering::Relaxed);
+    }
+}
 
 /// For `FWE_TIMING`: blocks translated, ways out taken through fwe (a
 /// branch's first time, a lookup's miss), fetches of the program's code
@@ -1129,6 +1176,9 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 static REVIVED: AtomicU64 = AtomicU64::new(0);
 /// Times the code cache was emptied.
 static FLUSHES: AtomicU64 = AtomicU64::new(0);
+/// Blocks made before a fork that the process's fork children made
+/// ([`before_fork`]).
+static FOR_CHILDREN: AtomicU64 = AtomicU64::new(0);
 
 /// With `FWE_JIT_MAP` naming a directory, write there (`jit-<pid>.map`)
 /// what the code cache holds as the process ends, for a profile of where
@@ -1239,7 +1289,8 @@ pub fn counts() -> Option<String> {
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
-             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times; \
+             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times, \
+             {} blocks made that fork children made; \
              {} us translating, {} us in ways out, {} waits for the lock ({} us), held {} us in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
             STUB_EXITS.load(Ordering::Relaxed),
@@ -1264,6 +1315,7 @@ pub fn counts() -> Option<String> {
             DROPPED.load(Ordering::Relaxed),
             REVIVED.load(Ordering::Relaxed),
             FLUSHES.load(Ordering::Relaxed),
+            FOR_CHILDREN.load(Ordering::Relaxed),
             TRANSLATE_NS.load(Ordering::Relaxed) / 1_000,
             EXIT_NS.load(Ordering::Relaxed) / 1_000,
             LOCK_WAITS.load(Ordering::Relaxed),
@@ -1925,12 +1977,67 @@ pub fn reset() {
     s.call_stubs.clear();
     s.waiting.clear();
     s.dormant.clear();
+    // Another program's code: none its parent runs, nor its children of
+    // before.
+    s.parent = None;
+    s.children = None;
+    s.children_read = 0;
 }
 
 /// Held across a `fork`, so that the child's copy of the translations is
 /// whole (no other thread is midway through making one).
 pub fn hold() -> std::sync::MutexGuard<'static, State> {
     lock_state()
+}
+
+/// Before a fork, in the parent: the blocks its fork children made that
+/// it has not, made ([`Noted`]), where it would run that code, so that
+/// the children after this one find them made. A child that runs what its
+/// parent never does (a fork's other side) otherwise makes it afresh each
+/// time, and writes its copies of the pages the blocks' entries are in.
+/// At its first fork with code translated, the memory its children note
+/// them in made.
+pub fn before_fork() {
+    let mut s = state();
+    if s.cache.is_none() {
+        return;
+    }
+    let Some(m) = s.children.as_ref() else {
+        s.children = fwe_kernel::hostmap::HostMap::shared(
+            std::mem::size_of::<Noted>(),
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+        .ok();
+        return;
+    };
+    let (gs, read) = {
+        let noted = Noted::of(m);
+        let count = noted.count.load(Ordering::Relaxed);
+        let upto = (count as usize).min(NOTED);
+        let gs: Vec<u64> = noted.at[s.children_read.min(upto)..upto]
+            .iter()
+            .map(|a| a.load(Ordering::Relaxed))
+            .filter(|&g| g != 0)
+            .collect();
+        // Begun again where no child added one since (one adding one now
+        // might write it over another's, or lose it: a note only says
+        // where to look).
+        let again = noted.count.compare_exchange(count, 0, Ordering::Relaxed, Ordering::Relaxed);
+        (gs, if again.is_ok() { 0 } else { upto })
+    };
+    s.children_read = read;
+    let flushes = s.cache.as_ref().map_or(0, |c| c.flushes);
+    for g in gs {
+        if s.by_g.contains_key(&g) || !(s.in_region(g) || followable(g)) {
+            continue;
+        }
+        if translation(&mut s, g, false).is_some() {
+            FOR_CHILDREN.fetch_add(1, Ordering::Relaxed);
+        }
+        if s.cache.as_ref().map_or(0, |c| c.flushes) != flushes {
+            return;
+        }
+    }
 }
 
 /// In a fork child, with [`hold`]'s guard: the code cache's two views are
@@ -1942,6 +2049,10 @@ pub fn hold() -> std::sync::MutexGuard<'static, State> {
 )]
 pub fn forked(s: &mut State) {
     kept::forked();
+    // Its blocks noted for its parent; its own children's, at its own
+    // first fork (its parent's parent's notes let go).
+    s.parent = s.children.take();
+    s.children_read = 0;
     if fwe_kernel::timing::on() {
         forget_counts();
     }
@@ -2010,6 +2121,7 @@ fn forget_counts() {
         &DROPPED,
         &REVIVED,
         &FLUSHES,
+        &FOR_CHILDREN,
         &LOCK_WAITS,
         &LOCK_WAIT_NS,
     ]
@@ -2934,6 +3046,9 @@ fn place(
     taken: bool,
 ) -> usize {
     let Made { mut room, entry, unsaved, x18, end: _, second, counters } = made;
+    if let Some(m) = &s.parent {
+        note_for_parent(m, g);
+    }
     let origin = if followed { jitcount::FILE } else { jitcount::GENERATED };
     let ahead = MAKING_AHEAD.get();
     if taken {

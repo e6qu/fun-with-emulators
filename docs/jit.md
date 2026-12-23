@@ -488,6 +488,14 @@ flowchart TD
   the child maps each chunk's executable view again from its own copy of
   the writable one (`jit::forked`); an in-place `execve` drops every
   translation (`jit::reset`).
+  - A fork child runs code its parent does not (the fork's other side, up
+    to its `exit` or `execve`), and its blocks go with it. So each child
+    notes the address of each block it makes in a page it shares with its
+    parent (`jit::Noted`), and the parent makes those blocks before its
+    next fork (`jit::before_fork`), from its own words, where it would run
+    that code. The children after the first find them made: no way out
+    through fwe, and no copies of their own of the pages of the tables and
+    the code cache that the blocks' entries and words are in.
 
 ## Code that changes
 

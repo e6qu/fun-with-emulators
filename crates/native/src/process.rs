@@ -402,6 +402,10 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             true => region::private_parts(&fwe_kernel::mm::tracked()),
         };
         fwe_kernel::timing::mark("fork: prepared");
+        // What children of before made, made here, so that this one finds
+        // it made.
+        crate::jit::before_fork();
+        fwe_kernel::timing::mark("fork: blocks children made, made");
         // A fault signal sent to the child before it is set up is kept
         // for it (`trap::post_early`).
         trap::FORKING.store(host::pid().get(), Ordering::SeqCst);
