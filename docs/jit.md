@@ -484,10 +484,14 @@ flowchart TD
   retired (kept, found by no lookup, never linked), and each chunk
   holding no retired block is reused. The code is translated again as it
   runs.
-- **Fork and exec:** `fork` holds the translator's lock (`jit::hold`), and
-  the child maps each chunk's executable view again from its own copy of
-  the writable one (`jit::forked`); an in-place `execve` drops every
-  translation (`jit::reset`).
+- **Fork and exec:** `fork` holds the translator's lock (`jit::hold`).
+  The child's two views of each chunk are copies of their own, each with
+  the parent's words as the fork found them, so they hold the same words
+  until the child writes to the cache. Before its first write to a chunk,
+  or before it starts a thread, the child maps that chunk's executable
+  view again from its own copy of the writable one (`Chunk::own`,
+  `jit::own_views`). A child that writes nothing there maps nothing. An
+  in-place `execve` drops every translation (`jit::reset`).
   - A fork child runs code its parent does not (the fork's other side, up
     to its `exit` or `execve`), and its blocks go with it. So each child
     notes the address of each block it makes in a page it shares with its

@@ -183,7 +183,21 @@ struct Mem {
     /// place inaccessible, fwe's): a mapping made and let go that fwe
     /// never reads or writes costs the host no second view.
     viewed: Vmas<()>,
+    /// Emptied lists of pages and of host pages, kept for the next call's
+    /// ([`Mem::spare_pages`]): a call's layouts allocate nothing.
+    spare: std::cell::RefCell<Spare>,
 }
+
+/// Emptied lists [`Mem`] keeps.
+#[derive(Default)]
+struct Spare {
+    pages: Vec<Vec<Page>>,
+    at: Vec<Vec<u64>>,
+}
+
+/// How many emptied lists of each kind [`Mem`] keeps: as many as a call
+/// holds at once.
+const SPARE: usize = 4;
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
 
@@ -265,6 +279,7 @@ pub fn start() -> Result<(), String> {
         files: Default::default(),
         exclusive: Default::default(),
         viewed: Vmas::default(),
+        spare: Default::default(),
     });
     fwe_kernel::uaccess::set_reacher(reached);
     // Taken with the kernel's own across a host fork, all at once: threads
@@ -396,7 +411,7 @@ impl Mem {
     /// The host pages over `[lo, hi)` (on host pages' boundaries) as their
     /// parts make them, from one walk of the mappings over them.
     fn layout(&self, lo: u64, hi: u64) -> Vec<Page> {
-        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
+        let mut out = self.spare_pages((hi.saturating_sub(lo) / HOST) as usize);
         out.extend(self.pages(lo, hi));
         out
     }
@@ -410,7 +425,7 @@ impl Mem {
         if inner_lo >= inner_hi {
             return self.layout(lo, hi);
         }
-        let mut out = Vec::with_capacity((hi.saturating_sub(lo) / HOST) as usize);
+        let mut out = self.spare_pages((hi.saturating_sub(lo) / HOST) as usize);
         if lo < inner_lo {
             out.extend(self.pages(lo, inner_lo));
         }
@@ -434,6 +449,38 @@ impl Mem {
         }
         debug_assert!(same_layout(&out, &self.layout(lo, hi)), "layout of {at:#x}-{end:#x}");
         out
+    }
+
+    /// An empty list of pages with room for `n`, one let go before if
+    /// there is one ([`Mem::keep_pages`]).
+    fn spare_pages(&self, n: usize) -> Vec<Page> {
+        let mut v = self.spare.borrow_mut().pages.pop().unwrap_or_default();
+        v.reserve(n);
+        v
+    }
+
+    /// `v` emptied and kept for [`Mem::spare_pages`].
+    fn keep_pages(&self, mut v: Vec<Page>) {
+        v.clear();
+        let mut spare = self.spare.borrow_mut();
+        if spare.pages.len() < SPARE {
+            spare.pages.push(v);
+        }
+    }
+
+    /// An empty list of host pages, one let go before if there is one
+    /// ([`Mem::keep_at`]).
+    fn spare_at(&self) -> Vec<u64> {
+        self.spare.borrow_mut().at.pop().unwrap_or_default()
+    }
+
+    /// `v` emptied and kept for [`Mem::spare_at`].
+    fn keep_at(&self, mut v: Vec<u64>) {
+        v.clear();
+        let mut spare = self.spare.borrow_mut();
+        if spare.at.len() < SPARE {
+            spare.at.push(v);
+        }
     }
 
     /// [`layout`](Mem::layout)'s pages one by one, kept nowhere.
@@ -739,12 +786,12 @@ impl Mem {
     ) -> Result<(), Unrealized> {
         let lo = page_down(start);
         debug_assert_eq!(before.len(), now.len());
-        let mut fresh = Vec::new();
-        let mut gone = Vec::new();
+        let mut fresh = self.spare_at();
+        let mut gone = self.spare_at();
         // New host pages of shared mappings, and those whose shared memory
         // another's replaces or private memory takes the place of.
-        let mut made = Vec::new();
-        let mut replaced = Vec::new();
+        let mut made = self.spare_at();
+        let mut replaced = self.spare_at();
         for (p, q) in now.iter().zip(before) {
             debug_assert_eq!(p.at, q.at);
             // (A layout fwe could not keep had none of the host's memory.)
@@ -821,12 +868,18 @@ impl Mem {
         lap(HOST_GONE);
         protect_but(&now, &fresh);
         lap(HOST_PROTECT);
+        self.keep_pages(now);
+        for v in [fresh, gone, made, replaced] {
+            self.keep_at(v);
+        }
         Ok(())
     }
 
     /// Give host pages `[lo, hi)` the protections their parts make.
     fn protect(&self, lo: u64, hi: u64) {
-        protect_but(&self.layout(lo, hi), &[]);
+        let pages = self.layout(lo, hi);
+        protect_but(&pages, &[]);
+        self.keep_pages(pages);
     }
 
     /// The host pages over `[start, end)` as they are had now: where one
@@ -1369,6 +1422,7 @@ impl Mem {
                 return err(e);
             }
         }
+        self.keep_pages(before);
         code_mapped(at, end, area.prot);
         lap(MMAP_CONTENTS);
         at as i64
@@ -1397,6 +1451,7 @@ impl Mem {
         lap(MUNMAP_LAYOUT);
         // (No host page is new: none is taken from the room.)
         let realized = self.realize_as(addr, &before, now);
+        self.keep_pages(before);
         lap(MUNMAP_HOST);
         match realized {
             Ok(()) => 0,

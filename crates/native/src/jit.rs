@@ -945,9 +945,28 @@ struct Chunk {
     end: u64,
     /// Holds retired translations: nothing new goes in it.
     retired: bool,
+    /// In a fork child that has written nothing to it, while it has one
+    /// thread: its executable view a copy of its own, apart from the
+    /// writable one (each the parent's words as the fork found them),
+    /// mapped anew from the writable one before anything is written to it
+    /// ([`Chunk::own`]).
+    apart: std::cell::Cell<bool>,
 }
 
+/// Whether a chunk's views can be apart ([`Chunk::apart`]): set in a fork
+/// child, cleared once each is its own.
+static APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Chunk {
+    /// Its executable view mapped anew from its writable one, if the two
+    /// are apart (a fork child's, [`forked`]): what is written to the one
+    /// is then what runs from the other.
+    fn own(&self) {
+        if self.apart.replace(false) {
+            remap_rx(self.rw, self.rx);
+        }
+    }
+
     /// Where a block of `hot` and `cold` bytes goes in it: its parts'
     /// offsets and the end of the segment they are in; in the current
     /// segment if they fit, else in the next. Each part 8-byte aligned, as
@@ -1636,6 +1655,7 @@ impl State {
         let c = self.cache.as_ref().expect("a code cache");
         let k =
             c.chunks.iter().find(|k| (k.rx..k.rx + chunk_size()).contains(&at)).expect("a chunk");
+        k.own();
         // SAFETY: [ptr] a word of the cache, through its writable view.
         unsafe { ((at - k.rx + k.rw) as *mut u32).write_volatile(w) };
         self.patched.borrow_mut().push(at);
@@ -2070,8 +2090,11 @@ pub fn before_fork() {
 }
 
 /// In a fork child, with [`hold`]'s guard: the code cache's two views are
-/// copies of their own now, so the executable one is mapped anew from the
-/// writable one, which the child's translations are written to.
+/// copies of their own now, each the parent's words as the fork found
+/// them: apart until the child first writes to the cache, or starts a
+/// thread ([`own_views`]), when the executable one is mapped anew from the
+/// writable one ([`Chunk::own`]). A child that writes nothing there maps
+/// nothing.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -2087,35 +2110,59 @@ pub fn forked(s: &mut State) {
     }
     let Some(c) = s.cache.as_ref() else { return };
     for k in &c.chunks {
-        let mut rx = k.rx;
-        let (mut cur, mut max) = (0, 0);
-        // SAFETY: [ffi] fwe's own code cache in this process: a chunk's
-        // executable view replaced by a second mapping of its writable one,
-        // at the same place.
-        unsafe {
-            let task = mach::mach_task_self_;
-            assert_eq!(
-                mach::mach_vm_remap(
-                    task,
-                    &mut rx,
-                    chunk_size(),
-                    0,
-                    mach::VM_FLAGS_FIXED_OVERWRITE,
-                    task,
-                    k.rw,
-                    0,
-                    &mut cur,
-                    &mut max,
-                    mach::VM_INHERIT_COPY,
-                ),
-                0
-            );
-            assert_eq!(rx, k.rx);
-            assert_eq!(
-                mach::mach_vm_protect(task, rx, chunk_size(), 0, libc::PROT_READ | libc::PROT_EXEC),
-                0
-            );
+        k.apart.set(true);
+    }
+    APART.store(true, Ordering::Relaxed);
+}
+
+/// Before a fork child starts a thread: each chunk's executable view its
+/// writable one's ([`Chunk::own`]), so that no view is mapped anew while
+/// another thread runs from it.
+pub fn own_views() {
+    if !APART.load(Ordering::Relaxed) {
+        return;
+    }
+    let s = hold();
+    if let Some(c) = s.cache.as_ref() {
+        for k in &c.chunks {
+            k.own();
         }
+    }
+    APART.store(false, Ordering::Relaxed);
+}
+
+/// A chunk's executable view `rx` replaced by a second mapping of its
+/// writable one `rw`, at the same place, executable.
+#[cold]
+fn remap_rx(rw: u64, rx: u64) {
+    let mut at = rx;
+    let (mut cur, mut max) = (0, 0);
+    // SAFETY: [ffi] fwe's own code cache in this process, no thread running
+    // from the view replaced ([`own_views`]): a chunk's executable view
+    // replaced by a second mapping of its writable one, at the same place.
+    unsafe {
+        let task = mach::mach_task_self_;
+        assert_eq!(
+            mach::mach_vm_remap(
+                task,
+                &mut at,
+                chunk_size(),
+                0,
+                mach::VM_FLAGS_FIXED_OVERWRITE,
+                task,
+                rw,
+                0,
+                &mut cur,
+                &mut max,
+                mach::VM_INHERIT_COPY,
+            ),
+            0
+        );
+        assert_eq!(at, rx);
+        assert_eq!(
+            mach::mach_vm_protect(task, rx, chunk_size(), 0, libc::PROT_READ | libc::PROT_EXEC),
+            0
+        );
     }
 }
 
@@ -3459,7 +3506,15 @@ fn new_chunk() -> Chunk {
     assert!(n < MAX_CHUNKS, "fwe's code cache is full");
     CHUNK_RX[n].store(rx, Ordering::Relaxed);
     CHUNK_COUNT.store(n as u64 + 1, Ordering::Release);
-    let mut k = Chunk { rw, rx, hot: 0, cold: 0, end: 0, retired: false };
+    let mut k = Chunk {
+        rw,
+        rx,
+        hot: 0,
+        cold: 0,
+        end: 0,
+        retired: false,
+        apart: std::cell::Cell::new(false),
+    };
     k.empty();
     k
 }
@@ -3713,6 +3768,7 @@ fn write(c: &mut Cache, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     let k = &mut c.chunks[c.current];
     let (h, cl) = (4 * hot.len() as u64, 4 * cold.len() as u64);
     let (at, at_cold, end) = k.fit(h, cl).expect("a block placed where cache_next made room");
+    k.own();
     for (off, words) in [(at, hot), (at_cold, cold)] {
         for (i, &w) in words.iter().enumerate() {
             // SAFETY: [ptr] inside the chunk's writable view.

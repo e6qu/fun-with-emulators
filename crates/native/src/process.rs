@@ -458,6 +458,9 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             trap::FORKING.store(0, Ordering::SeqCst);
         }
         fwe_kernel::timing::mark(if pid == 0 { "fork: child" } else { "fork: parent" });
+        if pid == 0 && fwe_kernel::timing::on() {
+            trap::mark_child_calls();
+        }
         let e = if pid < 0 { fwe_kernel::host::last_error() } else { 0 };
         // The child's pid: in the child, its own namespace's; in the
         // parent, as the parent sees it.

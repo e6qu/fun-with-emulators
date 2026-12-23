@@ -619,6 +619,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let regs = &mut b.regs;
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
     KERNEL.before_call(nr, &args);
+    if fwe_kernel::timing::on() {
+        mark_child_call(nr, "entered");
+    }
     let began = fwe_kernel::timing::guest_call_began();
     if untraced_clone {
         let a = if nr == CLONE {
@@ -658,6 +661,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         KERNEL.syscall(regs);
     }
     fwe_kernel::timing::guest_call_done(nr, began);
+    if fwe_kernel::timing::on() {
+        mark_child_call(nr, "returned");
+    }
     b.ran = 1;
     // A changed mask is the host thread's now (the guest's is in force in
     // its code): a signal it unblocks that is pending is seen below. (A
@@ -1543,6 +1549,45 @@ const ESR_EC_INSTRUCTION_ABORT_LOWER: u32 = 0x20;
 /// The pid of a process forking, from before its host `fork` until its
 /// child is set up (in the child) or the fork has returned (in the
 /// parent); 0 otherwise.
+/// For `FWE_TIMING`: how many of a fork child's first system calls
+/// through the gate were marked ([`mark_child_call`]); none are marked
+/// in a process no fork made.
+static CHILD_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// How many of a fork child's first system calls [`mark_child_call`]
+/// marks.
+const CHILD_CALLS_MARKED: u32 = 8;
+
+/// For `FWE_TIMING`, in a fork child: its first system calls through the
+/// gate marked as each is `entered` and `returned`, so that its steps show
+/// the guest's run between them.
+pub fn mark_child_calls() {
+    CHILD_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For `FWE_TIMING`: system call `nr` `what` (entered, returned), marked
+/// if it is one of a fork child's first ([`mark_child_calls`]).
+#[cold]
+#[inline(never)]
+fn mark_child_call(nr: u64, what: &str) {
+    use std::io::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = CHILD_CALLS.load(Relaxed);
+    if n >= CHILD_CALLS_MARKED * 2 {
+        return;
+    }
+    CHILD_CALLS.store(n + 1, Relaxed);
+    // Made on the stack, as a mark is: no page written but the mark's.
+    let mut name = [0u8; 64];
+    let mut at = std::io::Cursor::new(&mut name[..]);
+    let call = fwe_abi::syscall_name(nr).unwrap_or("another");
+    let _ = write!(at, "fork child: {call} {what}");
+    let len = at.position() as usize;
+    fwe_kernel::timing::mark(
+        std::str::from_utf8(&name[..len]).unwrap_or("fork child: a system call"),
+    );
+}
+
 pub static FORKING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// A signal another process sent a fork child before it was set up (one
