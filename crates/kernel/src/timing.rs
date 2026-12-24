@@ -425,6 +425,38 @@ pub fn ipc_wakes() -> (u64, u64) {
     (IPC_WOKEN.load(Relaxed), IPC_RETRIED.load(Relaxed))
 }
 
+/// In a fork child, with [`on`]: the counts [`calls_and_signals`] reports
+/// its parent's, so that it reports its own (a count already 0 left
+/// unwritten, its page not copied for it).
+#[cold]
+#[inline(never)]
+pub fn forked() {
+    let counts: [&[AtomicU64]; 17] = [
+        &CALLS,
+        &CALL_NS,
+        &CALL_MAX_NS,
+        &SIGNALS,
+        &HOST_UNIX,
+        &HOST_MACH,
+        &CALL_MAX_CPU_NS,
+        &CALL_MAX_RUNNABLE_NS,
+        &CALL_MAX_OTHERS_NS,
+        &CALL_MAX_SWITCHES,
+        &LOCK_WAITS,
+        &LOCK_WAIT_NS,
+        &LOCK_WAIT_MAX_NS,
+        &TRAPS,
+        &FAULTS,
+        &FAULT_NS,
+        &FAULT_MAX_NS,
+    ];
+    for c in counts.into_iter().flatten() {
+        if c.load(Relaxed) != 0 {
+            c.store(0, Relaxed);
+        }
+    }
+}
+
 /// The calls that took longest (number, count, milliseconds), the signals
 /// taken (number, count), what the traps and faults among them were for,
 /// the IPC waiters woken, and the Vulkan commands run

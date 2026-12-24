@@ -655,6 +655,9 @@ fn fork_with_signals_held(
         let pid = fork();
         if pid == 0 {
             crate::forkcopies::child_begins();
+            if fwe_kernel::timing::on() {
+                fwe_kernel::timing::forked();
+            }
         }
         fwe_kernel::timing::mark("fork: host fork returned");
         // What a failed fork left, kept for the caller across the calls

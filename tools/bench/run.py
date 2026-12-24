@@ -2989,6 +2989,15 @@ def phases(name, cmd):
         print(f"{name}: the last other process's {jit[-1].split('timing: ', 1)[1][:900]}",
               file=sys.stderr)
         print(f"{name}: the last other process's{first_blocks(jit[-1])}", file=sys.stderr)
+    # A later process's own system calls and signals, and its 4 KiB pages'
+    # memory calls, faults completed and second views made, as it ended.
+    for kind in (r"exit: \d+ system calls", r"exit: 4 KiB pages' memory calls"):
+        theirs = [l for l in r.stderr.splitlines() if re.match(rf"\[fwe \d+\] timing: {kind}", l)
+                  and not l.startswith(f"[fwe {first}]")]
+        if theirs:
+            print(f"{name}: the last other process's {theirs[-1].split('timing: ', 1)[1][:1500]}",
+                  file=sys.stderr)
+    if jit:
         mine = [l for l in r.stderr.splitlines() if l.startswith(f"[fwe {first}]")
                 and "JIT code:" in l]
         if mine:

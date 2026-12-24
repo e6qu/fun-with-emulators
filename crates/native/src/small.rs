@@ -333,6 +333,9 @@ fn reached(addr: u64, len: u64, f: &mut dyn FnMut() -> bool) -> Option<bool> {
     let mut page = lo;
     while page < hi {
         if unseen(page) {
+            if fwe_kernel::timing::on() {
+                REACHED[2].fetch_add(1, Ordering::Relaxed);
+            }
             let _ = mirror(page, HOST);
         }
         page += HOST;
@@ -710,6 +713,9 @@ impl Mem {
                 pages.push(page);
             }
             page += HOST;
+        }
+        if fwe_kernel::timing::on() && !pages.is_empty() {
+            note_reach(pages.len());
         }
         self.view_pages(&pages)?;
         for (at, len) in runs(&pages) {
@@ -1350,6 +1356,34 @@ fn note_fault(m: &Mem, addr: u64, insn: u32, pc: u64) {
     e.0 += 1;
 }
 
+/// For `FWE_TIMING`: how many times [`Mem::reach`] made second views,
+/// of how many host pages, and how many host pages' second view a signal
+/// handler's access had for a moment ([`reached`]).
+static REACHED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// [`Mem::reach`] making the second view of `pages` host pages, counted.
+#[cold]
+fn note_reach(pages: usize) {
+    REACHED[0].fetch_add(1, Ordering::Relaxed);
+    REACHED[1].fetch_add(pages as u64, Ordering::Relaxed);
+}
+
+/// In a fork child, for `FWE_TIMING`: the counts its parent's, so that it
+/// reports its own (the parent's map forgotten, as freeing it would write
+/// `malloc`'s lists).
+#[cold]
+#[inline(never)]
+fn forget_parents_counts() {
+    for c in STEP_NS.iter().chain(&STEP_RUNS).chain(&REACHED) {
+        c.store(0, Ordering::Relaxed);
+    }
+    // (Held by no thread of the parent's at the fork, as a fault notes
+    // under [`MEM`], which the fork held; tried, all the same.)
+    if let Ok(mut spots) = FAULT_SPOTS.try_lock() {
+        std::mem::forget(std::mem::take(&mut *spots));
+    }
+}
+
 /// The places [`FAULT_SPOTS`] holds most faults of.
 fn fault_spots() -> String {
     let spots = FAULT_SPOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1371,7 +1405,8 @@ fn fault_spots() -> String {
 }
 
 /// For `FWE_TIMING`: the time `mmap` and `munmap` took by step, each
-/// step's mean, if any ran; and where the faults fwe completed were.
+/// step's mean, if any ran; where the faults fwe completed were; and how
+/// often second views were made ([`Mem::reach`]).
 pub fn counts() -> Option<String> {
     let steps: Vec<String> = STEPS
         .iter()
@@ -1382,9 +1417,12 @@ pub fn counts() -> Option<String> {
         })
         .collect();
     let faults = fault_spots();
-    (!steps.is_empty() || !faults.is_empty()).then(|| {
+    let [reaches, pages, moments] = REACHED.each_ref().map(|c| c.load(Ordering::Relaxed));
+    (!steps.is_empty() || !faults.is_empty() || reaches > 0 || moments > 0).then(|| {
         format!(
-            "4 KiB pages' memory calls by step, each's mean: {}; faults completed, the most: {}",
+            "4 KiB pages' memory calls by step, each's mean: {}; faults completed, the most: {}; \
+             second views made {reaches} times, of {pages} host pages, and {moments} for a \
+             signal handler's access",
             steps.join("; "),
             if faults.is_empty() { "none" } else { &faults }
         )
@@ -2337,6 +2375,9 @@ pub fn forked() {
     // The record is the parent's memory: freeing it would write
     // `malloc`'s lists, pages the child does not touch otherwise.
     std::mem::forget(std::mem::take(&mut m.viewed));
+    if fwe_kernel::timing::on() {
+        forget_parents_counts();
+    }
 }
 
 #[cfg(test)]
