@@ -1540,30 +1540,31 @@ sequenceDiagram
     participant S as stopping thread
     participant M as its mailbox
     participant P as parent
-    S->>O: mark the stop, wake
-    O->>O: wait for the kernel lock<br/>S keeps, or the mark
+    S->>O: publish the stop, hold<br/>the program's code, wake
+    O->>M: each parks on park_word<br/>at its signals
     S->>S: wait until none runs<br/>the program's code
     S->>M: note the stop
     S->>P: SIGCHLD through<br/>the parent's mailbox
-    S->>M: sleep on park_word
-    Note over S,M: a continue or an<br/>attach wakes it
+    S->>M: park on park_word
+    Note over O,M: a continue, a kill or<br/>an attach wakes each
 ```
 
-- **The other threads:** each woken goes into fwe and waits for the
-  kernel lock the stopping thread keeps; one in a call that takes no lock
-  (a cache flush through the gate) waits on the stop's mark before it goes
-  back into the program's code (`quiesce::hold_out`). The mark is set
-  before the stopping thread looks for threads in the program's code, and
-  each thread marks itself there before it reads the mark, so none runs
-  the program's code through the stop
-  ([verify/tla/JobStop.tla](../verify/tla/JobStop.tla)).
-- **Where a process stops:** only where it takes the signal, at the end of
-  a call or in its handler, and only once none of its threads holds a
-  lock of shared memory (`procstore::Holding`: the process store's records
-  and areas, the file store's arenas, the shared records, the seqpacket
-  locks). A thread that holds none takes none meanwhile
-  (`procstore::stop_holding_nothing`). A fork child counts none of the
-  locks its parent held: a group member's child keeps its copy of the
+- **The other threads:** each woken comes to its signals (one in the
+  program's code in its wake's handler, one in a host call as the call
+  ends), where it sees the stop and parks, holding no lock, as the
+  stopping thread does (`signal::park`). One with nothing to deliver (a
+  call through the gate) is held at its entry into the program's code
+  (`quiesce::hold`), which sends it to its signals first. The stop is
+  published before the hold, and each thread marks itself in the
+  program's code before it reads the hold, so none runs the program's
+  code through the stop ([verify/tla/JobStop.tla](../verify/tla/JobStop.tla),
+  [verify/tla/GroupStop.tla](../verify/tla/GroupStop.tla)).
+- **Where a process stops:** only where each thread takes its signals, at
+  the end of a call or in its handler, where it holds no lock of shared
+  memory (`procstore::Holding`: the process store's records and areas,
+  the file store's arenas, the shared records, the seqpacket locks); one
+  that holds one goes on to let it go first. A fork child counts none of
+  the locks its parent held: a group member's child keeps its copy of the
   group's lock held for the parent (`keylock::Held::leave_held`), not as
   its own.
 - **`SIGSTOP` between fwe's processes** goes through the mailbox, dated by
@@ -1572,10 +1573,10 @@ sequenceDiagram
   count a pending stop signal was sent at is kept beside that count in the
   process's mailbox: a new process starts both afresh, an `execve` keeps
   both.
-- **The stop is fwe's** (`signal::job_stop`):
-  - The stopping thread wakes the others, which then wait for the kernel
-    lock it keeps (a thread in the program's code takes its wake under
-    that lock, one in a host call ends the call to).
+- **The stop is fwe's** (`signal::begin_group`, `signal::park`), as Linux's
+  group stop:
+  - The stopping thread publishes the stop under the kernel lock, holds
+    the program's code and wakes the others, then parks without the lock.
   - It waits until none of them runs the program's code (each thread's
     flag of `crates/native/src/quiesce.rs`), waking again any still
     there: Linux tells of a group stop only once every thread has
@@ -1583,14 +1584,20 @@ sequenceDiagram
   - It notes the stop in its mailbox (its signal, and a count of stops and
     of continues, which a `wait` takes each once) and tells its parent
     with `SIGCHLD` through the parent's mailbox.
-  - It sleeps on a word of its mailbox that every continue and every
-    tracer's attach move on and wake (`signote::park_word`), taking the
-    signals queued for it each time it looks.
-  - A continue ends the stop, and so does an attach, whose `SIGSTOP` it
-    then stops for, traced. A `SIGKILL` ends it there as anywhere: its
-    relay, pending on the host, ends the sleep, and so does its posting
-    for the process by whichever thread the relay landed on, which moves
-    the word on, so a look between the two misses neither
+  - Each thread sleeps on a word of its mailbox that every continue, every
+    `SIGKILL` and every tracer's attach move on and wake
+    (`signote::park_word`), taking the signals queued for the process
+    each time it looks.
+  - A continue ends the stop: the first thread to see it lets every
+    thread back into the program's code and tells the parent, once. A
+    tracer's attach takes only its thread out of the stop, which then
+    stops for the tracer's `SIGSTOP` (or, seized, a group-stop), and runs
+    on once resumed; the others stay stopped. A thread traced as the stop
+    begins stops for its tracer once, a group-stop. A `SIGKILL` ends the
+    process from the stop as from anywhere: its relay, pending on the
+    host, ends the sleep, and so does its posting for the process by
+    whichever thread the relay landed on, which moves the word on, so a
+    look between the two misses neither
     ([verify/tla/StopKill.tla](../verify/tla/StopKill.tla)).
 - **A parent's `wait`** for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
@@ -1600,7 +1607,9 @@ sequenceDiagram
 - **Host stops:** only a process whose parent is a living process that is
   not fwe's (the first of a run, under a shell that needs to see it stop)
   stops on the host, which then ends the stop at the host's `SIGCONT`
-  alone. macOS's own stop can leave a process suspended though shown as
+  alone, once none of its threads holds a lock of shared memory (a thread
+  that holds none takes none meanwhile, `procstore::stop_holding_nothing`).
+  macOS's own stop can leave a process suspended though shown as
   running when a `SIGCONT` comes as it stops (macOS sets the process
   stopped before it suspends it).
 - **The host's `SIGCONT`** is caught: one from a process that is not fwe's

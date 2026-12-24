@@ -333,7 +333,8 @@ impl<P: Platform> KernelLock<P> {
 
     /// Act on the ready pending signals before returning to the guest
     /// ([`Kernel::deliver_step`]), each tracer's stop they make served
-    /// without the lock ([`KernelLock::serve_stop`]).
+    /// without the lock ([`KernelLock::serve_stop`]), and each park in a
+    /// job-control stop ([`crate::signal::park`]).
     #[cfg_attr(
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -347,9 +348,18 @@ impl<P: Platform> KernelLock<P> {
                 Some(k) => k.deliver_step(regs, carried.take()),
                 None => return,
             };
-            let Some(met) = met else { return };
-            let r = self.serve_stop(regs, met.stop);
-            carried = met.after(r);
+            let Some(mut met) = met else { return };
+            carried = loop {
+                match met {
+                    crate::signal::Met::Trace { stop, then } => {
+                        break then.after(self.serve_stop(regs, stop));
+                    }
+                    crate::signal::Met::Park(p) => match crate::signal::park(p) {
+                        Some(m) => met = m,
+                        None => break None,
+                    },
+                }
+            };
         }
     }
 
@@ -500,6 +510,11 @@ impl<P: Platform> Kernel<P> {
     /// [`KernelLock::deliver_pending`].
     pub(crate) fn settle_shared(&self) -> bool {
         let (pending, _, saved) = thread::after_call(crate::host::WAKE_SIGNAL);
+        // In a job-control stop each thread comes to its signals, to take
+        // part in it.
+        if crate::signal::group_stop_stands() {
+            return false;
+        }
         // With nothing pending there is nothing for a signalfd and nothing
         // to deliver.
         if pending != 0 {

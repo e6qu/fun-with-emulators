@@ -319,16 +319,6 @@ impl Platform for NativePlatform {
         }
     }
 
-    fn wait_others_out_of_guest(&mut self) {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        quiesce::hold_out(|| fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL));
-    }
-
-    fn others_into_guest(&mut self) {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        quiesce::let_in();
-    }
-
     fn others_hold(&self, addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         return mmgroup::others_hold(addr, len, guest);
@@ -439,7 +429,7 @@ fn hold_others_out() {
     if LIVE_THREADS.load(std::sync::atomic::Ordering::SeqCst) > 1 {
         let wake = || fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL);
         wake();
-        quiesce::hold_out(wake);
+        quiesce::hold_for_end(wake);
     }
 }
 

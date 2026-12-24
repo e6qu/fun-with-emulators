@@ -2406,8 +2406,11 @@ fn a_process_that_stops_itself_is_always_continued() {
 /// thread stands still, `/proc` shows `T`, each stop and continue is
 /// reported once to `wait` and told with `SIGCHLD` (none with
 /// `SA_NOCLDSTOP`), a storm of them is all reported, and `SIGKILL` ends a
-/// stopped child at once. fwe's notes (its failed calls, each wait and its
-/// wakes, each signal posted and delivered) are shown should it fail.
+/// stopped child at once; a tracer's attach to each thread of a stopped
+/// child but its main one stops it for the tracer, the others still, and
+/// one resumed runs while the others stay stopped (verify/tla/GroupStop.tla).
+/// fwe's notes (its failed calls, each wait and its wakes, each signal
+/// posted and delivered) are shown should it fail.
 #[test]
 fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     for libc in [Libc::Musl, Libc::Glibc] {
@@ -2426,7 +2429,8 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
             "stop: reported 1, threads still 1, state T; continue: reported 1, threads on 1\n\
              SIGCHLD: stopped 1 (status 19), continued 1 (status 18), from the child 1\n\
              SIGTSTP: 1\nstorm: 300 of 300\nSA_NOCLDSTOP: reported 1, SIGCHLDs 0\n\
-             killed while stopped: 1\n",
+             killed while stopped: 1\n\
+             attached in a stop: 2 of 2, threads still 1; one resumed runs 1, the others still 1\n",
             "{libc:?}: {err}"
         );
         assert_eq!(out.status.code(), Some(0), "{libc:?}: {err}");

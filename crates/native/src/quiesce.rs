@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 struct Slot {
     port: AtomicU32,
     in_guest: AtomicBool,
+    /// The job-control stop ([`EPOCH`]) the thread was let into guest code
+    /// in: traced, its tracer resumed it ([`fwe_kernel::signal::StopEntry`]).
+    let_in_stop: AtomicU64,
 }
 
 /// Every slot handed out. Slots are never freed, only reused.
@@ -35,11 +38,16 @@ static SLOTS: Mutex<Vec<&'static Slot>> = Mutex::new(Vec::new());
 
 /// Why threads wait before entering guest code: a fork is copying memory,
 /// or the code cache is being emptied ([`FORK`]: briefly, so they yield
-/// until it is over); the process is in a job-control stop ([`JOB`]: they
-/// sleep on this word until it ends, [`hold_out`]).
+/// until it is over); the process is in a job-control stop ([`JOB`]: the
+/// kernel says what each does, [`hold`]); the process ends ([`END`]: they
+/// sleep on this word for good, [`hold_for_end`]).
 static HELD_OUT: AtomicU64 = AtomicU64::new(0);
 const FORK: u64 = 1;
 const JOB: u64 = 2;
+const END: u64 = 4;
+
+/// The job-control stops held: each [`hold`] begins the next.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Wait until what `held` ([`HELD_OUT`] as read) holds threads out of guest
 /// code for is over.
@@ -94,6 +102,7 @@ fn mine() -> &'static Slot {
             let s: &'static Slot = Box::leak(Box::new(Slot {
                 port: AtomicU32::new(0),
                 in_guest: AtomicBool::new(false),
+                let_in_stop: AtomicU64::new(0),
             }));
             slots.push(s);
             s
@@ -111,8 +120,11 @@ pub fn register() {
     mine();
 }
 
-/// This thread is about to run guest code. Waits while a fork is copying
-/// memory.
+/// This thread is about to run guest code, with signals blocked. Waits
+/// while a fork is copying memory; in a job-control stop, does what the
+/// kernel says ([`in_stop`]): one to come to its signals first enters with
+/// fwe's wake signal pending for it, which it takes as it gets there,
+/// where it delivers.
 pub fn enter() {
     let Some(slot) = MINE.get() else { return };
     loop {
@@ -121,8 +133,32 @@ pub fn enter() {
         if held == 0 {
             return;
         }
+        if let Some(deliver) = in_stop(slot, held) {
+            if deliver {
+                fwe_kernel::thread::wake_self(fwe_kernel::host::WAKE_SIGNAL);
+            }
+            return;
+        }
         slot.in_guest.store(false, SeqCst);
         wait_let_in(held);
+    }
+}
+
+/// A thread about to enter guest code while `held` ([`HELD_OUT`] as read)
+/// holds it, in a job-control stop alone: whether it comes to its signals
+/// first (`Some(true)`) or enters, let in (`Some(false)`); `None` if it
+/// waits.
+fn in_stop(slot: &Slot, held: u64) -> Option<bool> {
+    if held != JOB {
+        return None;
+    }
+    match fwe_kernel::signal::stop_entry() {
+        fwe_kernel::signal::StopEntry::Enter => {
+            slot.let_in_stop.store(EPOCH.load(SeqCst), SeqCst);
+            Some(false)
+        }
+        fwe_kernel::signal::StopEntry::Deliver => Some(true),
+        fwe_kernel::signal::StopEntry::Wait => None,
     }
 }
 
@@ -132,12 +168,15 @@ pub fn mine_addr() -> u64 {
     std::ptr::from_ref(mine()) as u64
 }
 
-/// [`enter`], for this thread's slot at `slot` ([`mine_addr`]).
+/// [`enter`], for this thread's slot at `slot` ([`mine_addr`]), from the
+/// system-call gate: `false` if the thread is to come to its signals
+/// first (out of guest code still), which the gate's trap does.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn enter_at(slot: u64) {
+#[must_use = "a thread to deliver first does not enter"]
+pub fn enter_at(slot: u64) -> bool {
     // SAFETY: [ptr] a slot is never freed (a thread that ends frees it for
     // reuse).
     let slot = unsafe { &*(slot as *const Slot) };
@@ -145,7 +184,15 @@ pub fn enter_at(slot: u64) {
         slot.in_guest.store(true, SeqCst);
         let held = HELD_OUT.load(SeqCst);
         if held == 0 {
-            return;
+            return true;
+        }
+        match in_stop(slot, held) {
+            Some(false) => return true,
+            Some(true) => {
+                slot.in_guest.store(false, SeqCst);
+                return false;
+            }
+            None => {}
         }
         slot.in_guest.store(false, SeqCst);
         wait_let_in(held);
@@ -165,19 +212,26 @@ pub fn leave() {
     }
 }
 
-/// Wait until no other guest thread runs guest code: each was sent
-/// `wake` (a thread in guest code leaves it for its handler, and waits
-/// there for the kernel lock this one holds), and is sent it again while
-/// it is still there (one that started since had none).
-pub fn wait_others_out(wake: impl Fn()) {
+/// Wait until no other guest thread runs guest code (but, for a
+/// job-control stop, one it let in, [`in_stop`]; or until the stop is
+/// over, [`let_in`], continued as it began): each was sent `wake` (a
+/// thread in guest code leaves it for its handler, and comes to its
+/// signals there), and is sent it again while it is still there (one that
+/// started since had none).
+fn wait_others_out(wake: impl Fn(), for_stop: bool) {
     let me = MINE.get().map(std::ptr::from_ref);
+    let epoch = if for_stop { EPOCH.load(SeqCst) } else { u64::MAX };
     // fwe's work, which `/proc` shows running, once it waits.
     let mut busy = None;
     for round in 0u32.. {
+        if for_stop && HELD_OUT.load(SeqCst) & JOB == 0 {
+            return;
+        }
         let running = slots().iter().any(|s| {
             Some(std::ptr::from_ref(*s)) != me
                 && s.port.load(SeqCst) != 0
                 && s.in_guest.load(SeqCst)
+                && s.let_in_stop.load(SeqCst) != epoch
         });
         if !running {
             return;
@@ -190,20 +244,35 @@ pub fn wait_others_out(wake: impl Fn()) {
     }
 }
 
-/// This process's job-control stop: no other thread enters guest code
-/// until [`let_in`], and those in it leave it ([`wait_others_out`]). The
-/// mark is set before the look at the threads, as each thread marks itself
-/// in guest code before it reads the mark ([`enter`]): either the look sees
-/// a thread in guest code (and wakes it again), or the thread sees the stop
-/// (and sleeps until it ends). A thread out of guest code with no lock of
-/// the stopper's to wait for (one in a call that takes none, a cache flush
-/// say) would otherwise go back into guest code through the stop.
-pub fn hold_out(wake: impl Fn()) {
+/// This process's job-control stop (the kernel's
+/// [`fwe_kernel::signal::GuestHold`]): until [`let_in`], a thread entering
+/// guest code asks the kernel what to do ([`in_stop`]). The mark is set
+/// before the look at the threads ([`wait_out`]), as each thread marks
+/// itself in guest code before it reads the mark ([`enter`]): either the
+/// look sees a thread in guest code (and wakes it again), or the thread
+/// sees the stop. A thread out of guest code with nothing to deliver (one
+/// in a call made through the gate) would otherwise go back into guest
+/// code through the stop.
+pub fn hold() {
+    EPOCH.fetch_add(1, SeqCst);
     HELD_OUT.fetch_or(JOB, SeqCst);
-    wait_others_out(wake);
 }
 
-/// The job-control stop is over: the threads [`hold_out`] held enter guest
+/// The job-control stop [`hold`] holds: wait until every other thread is
+/// out of guest code, each woken to come to its signals.
+pub fn wait_out() {
+    wait_others_out(|| fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL), true);
+}
+
+/// This process ends: no other thread enters guest code again, and those
+/// in it leave it, each sent `wake` ([`wait_others_out`]); a job-control
+/// stop's end lets none in.
+pub fn hold_for_end(wake: impl Fn()) {
+    HELD_OUT.fetch_or(END, SeqCst);
+    wait_others_out(wake, false);
+}
+
+/// The job-control stop is over: the threads [`hold`] held enter guest
 /// code again.
 pub fn let_in() {
     if HELD_OUT.fetch_and(!JOB, SeqCst) & JOB != 0 {
@@ -309,6 +378,10 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     let pid = fork();
     HELD_OUT.fetch_and(!FORK, SeqCst);
     if pid == 0 {
+        // A job-control stop of the parent's is not the child's.
+        if HELD_OUT.load(SeqCst) & JOB != 0 {
+            HELD_OUT.fetch_and(!JOB, SeqCst);
+        }
         // (Only what is set is written: a written page is a copy.)
         for slot in slots.iter() {
             if slot.in_guest.load(SeqCst) {

@@ -820,6 +820,7 @@ fn wait_timer() -> i32 {
 pub fn forked() {
     PROCESS.clear();
     crate::signote::job_reset();
+    crate::signal::forget_group();
     crate::signote::forked();
     crate::procstore::not_busy();
     with_own(Pending::clear);
@@ -2404,6 +2405,13 @@ pub fn post_thread(tid: i32, sig: u64, info: SigInfo) -> Option<libc::pthread_t>
     let r = threads.iter().find(|r| r.tid == tid)?;
     r.pending.post(sig, info);
     Some(r.host)
+}
+
+/// Send host signal `sig` to this thread: taken as it unblocks it.
+/// Async-signal-safe.
+pub fn wake_self(sig: libc::c_int) {
+    // SAFETY: [ffi] this thread, live.
+    unsafe { libc::pthread_kill(libc::pthread_self(), sig) };
 }
 
 /// Send host signal `sig` to every other registered thread, to interrupt

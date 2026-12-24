@@ -572,10 +572,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         b.ran = 1;
         b.seen = b.signals.load(SeqCst);
         let (pending, mask) = thread::state();
-        if pending & !mask != 0 {
+        if pending & !mask != 0 || !crate::quiesce::enter_at(b.slot) {
             return 1;
         }
-        crate::quiesce::enter_at(b.slot);
         return 0;
     }
     let nr = b.regs.x[8];
@@ -686,8 +685,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
             pending & !mask == 0
         };
     if plain_return {
-        crate::quiesce::enter_at(b.slot);
-        return 0;
+        return if crate::quiesce::enter_at(b.slot) { 0 } else { 1 };
     }
     // A signal's handler returned (`rt_sigreturn`): on where its frame
     // says, every register as it left them, by translation, rather than
@@ -697,9 +695,11 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         && thread::deliverable() == 0
         && let Some((t, g)) = crate::jit::resume(b.regs.pc)
     {
+        if !crate::quiesce::enter_at(b.slot) {
+            return 1;
+        }
         set_guest_x18(b.regs.x[18]);
         (b.jit_t, b.jit_g) = (t, g);
-        crate::quiesce::enter_at(b.slot);
         return 2;
     }
     1
@@ -747,9 +747,8 @@ extern "C" fn fwe_exit_call(b: *mut crate::gate::Block) -> u64 {
     b.seen = b.signals.load(SeqCst);
     let (pending, mask) = thread::state();
     match into {
-        Some((t, g)) if pending & !mask == 0 => {
+        Some((t, g)) if pending & !mask == 0 && crate::quiesce::enter_at(b.slot) => {
             (b.jit_t, b.jit_g) = (t, g);
-            crate::quiesce::enter_at(b.slot);
             0
         }
         _ => 1,
@@ -900,7 +899,7 @@ fn is_brk(word: u32) -> bool {
 /// otherwise wait for the thread's next system call.
 fn settle(regs: &mut Regs) {
     reblock();
-    if thread::deliverable() != 0 {
+    if thread::deliverable() != 0 || fwe_kernel::signal::group_stop_stands() {
         // Going on in a stub (past an `mrs` emulated in one) or in a
         // translation (a way out's target): a handler's frame holds the
         // program's state, as at the instruction fwe's code stands for. A
@@ -1983,7 +1982,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
 /// ([`crate::end_of_signal`]): its default action, unblocked, taken
 /// before the handler returns. A return would make for the program's code,
 /// which the end holds every thread out of, this one too
-/// ([`crate::quiesce::hold_out`]): the thread would wait there for good,
+/// ([`crate::quiesce::hold_for_end`]): the thread would wait there for good,
 /// its signal pending (verify/tla/ProcessEnd.tla, `DieAtOnce`).
 fn die_of_fault(sig: libc::c_int) -> ! {
     restore_default(sig);
@@ -2240,6 +2239,12 @@ pub fn install_thread_altstack() {
 pub fn install_handlers() {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::jit::configure();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fwe_kernel::signal::set_guest_hold(fwe_kernel::signal::GuestHold {
+        hold: crate::quiesce::hold,
+        wait_out: crate::quiesce::wait_out,
+        let_in: crate::quiesce::let_in,
+    });
     install_thread_altstack();
     note_host_code();
     install(libc::SIGTRAP, on_sigtrap);

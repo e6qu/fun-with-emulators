@@ -5,7 +5,11 @@
  * SIGCHLD tells of them (CLD_STOPPED, CLD_CONTINUED, with the child's pid
  * and the signal) unless SA_NOCLDSTOP asks for none, a stop of SIGTSTP is
  * reported as SIGTSTP's, stops and continues in a storm are all reported,
- * and SIGKILL ends a stopped child at once.
+ * and SIGKILL ends a stopped child at once. A debugger's attach to a
+ * thread of a stopped child, each but its main one (one of them, at
+ * least, did not take the stop), stops that thread for the tracer while
+ * the others stay stopped; one the tracer resumes runs, the others still
+ * stopped.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -33,10 +37,14 @@ int close(int fd);
 ssize_t read(int fd, void *buf, size_t n);
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
 int snprintf(char *s, size_t n, const char *format, ...);
+long ptrace(int request, ...);
+long syscall(long n, ...);
+unsigned alarm(unsigned s);
 int printf(const char *format, ...);
 void _exit(int status);
 
 #define SIGKILL 9
+#define SIGALRM 14
 #define SIGCHLD 17
 #define SIGCONT 18
 #define SIGSTOP 19
@@ -51,9 +59,13 @@ void _exit(int status);
 #define MAP_SHARED 1
 #define MAP_ANONYMOUS 0x20
 #define ROUNDS 300
+#define PTRACE_CONT 7
+#define PTRACE_ATTACH 16
+#define WALL 0x40000000
+#define SYS_gettid 178
 
 /* Bumped by the child's threads: [0] its main thread's, [1] and [2] the
- * others'. Shared with the parent. */
+ * others', whose thread ids are at [5] and [6]. Shared with the parent. */
 static volatile long *count;
 
 /* What the parent's SIGCHLD handler saw, and how often it ran. */
@@ -79,6 +91,18 @@ static void *bump(void *arg) {
     for (;;)
         count[i]++;
     return 0;
+}
+
+/* [`bump`], its thread id told first. */
+static void *bump_named(void *arg) {
+    count[4 + (long)arg] = syscall(SYS_gettid);
+    return bump(arg);
+}
+
+static void on_alarm(int sig, int *info, void *ctx) {
+    (void)sig;
+    (void)info;
+    (void)ctx;
 }
 
 /* The state letter of process `pid` in /proc. */
@@ -192,5 +216,47 @@ int main(void) {
     kill(child, SIGKILL);
     int ended = waitpid(child, &status, 0) == child && (status & 0x7f) == SIGKILL;
     printf("killed while stopped: %d\n", ended);
+
+    count[0] = count[1] = count[2] = 0;
+    int second = fork();
+    if (second == 0) {
+        pthread_t t;
+        pthread_create(&t, 0, bump_named, (void *)1);
+        pthread_create(&t, 0, bump_named, (void *)2);
+        bump(0);
+    }
+    while (count[0] == 0 || count[1] == 0 || count[2] == 0 || count[5] == 0 || count[6] == 0)
+        usleep(1000);
+    /* An alarm, without SA_RESTART, ends a wait that never returns. */
+    struct sigaction sa = {0};
+    sa.handler = on_alarm;
+    sa.flags = SA_SIGINFO;
+    sigaction(SIGALRM, &sa, 0);
+    alarm(10);
+    kill(second, SIGSTOP);
+    waitpid(second, &status, WUNTRACED);
+    int attached = 0;
+    for (int k = 1; k <= 2; k++) {
+        int tid = (int)count[4 + k], st = 0;
+        if (ptrace(PTRACE_ATTACH, tid, 0, 0) == 0 && waitpid(tid, &st, WALL) == tid &&
+            (st & 0xff) == 0x7f)
+            attached++;
+    }
+    long held[3] = {count[0], count[1], count[2]};
+    usleep(50000);
+    int stand = count[0] == held[0] && count[1] == held[1] && count[2] == held[2];
+    ptrace(PTRACE_CONT, (int)count[5], 0, 0);
+    int runs = 0;
+    for (int i = 0; i < 5000 && !runs; i++) {
+        usleep(1000);
+        runs = count[1] != held[1];
+    }
+    int others = count[0] == held[0] && count[2] == held[2];
+    printf("attached in a stop: %d of 2, threads still %d; one resumed runs %d, the others still %d\n",
+           attached, stand, runs, others);
+    kill(second, SIGKILL);
+    for (int w = 0; w != second && w >= 0;)
+        w = waitpid(-1, &status, WALL);
+    alarm(0);
     return 0;
 }
