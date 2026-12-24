@@ -2100,8 +2100,10 @@ and of the cgroup tree.
   share. An open or truncation that conflicts with a lease, as its holder
   has it, signals its holder and waits until the lease is released or
   downgraded, or for `fs.lease-break-time` seconds, after which the lease
-  becomes what the break makes it (`EWOULDBLOCK` if non-blocking). A
-  signal the opener takes ends the wait with `EINTR`
+  becomes what the break makes it (`EWOULDBLOCK` if non-blocking).
+  Meanwhile its holder changes it only to what the break makes it or
+  releases it (`EAGAIN` otherwise). A signal the opener takes ends the
+  wait with `EINTR`
   ([LeaseBreak](../verify/tla/LeaseBreak.tla)).
 
 ### /proc and /sys

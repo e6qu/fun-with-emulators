@@ -21,12 +21,20 @@
 (*                    has, as Linux's `leases_conflict`; FALSE, by what    *)
 (*                    the break makes it, so a reader opens while the     *)
 (*                    write lease stands.                                  *)
+(*   Refuses        - the holder's change of the lease during a break     *)
+(*                    succeeds only to one the opener does not conflict   *)
+(*                    with, else `EAGAIN`, as Linux's                     *)
+(*                    `check_conflicting_open` counts the waiting opener; *)
+(*                    FALSE, a downgrade to a read lease succeeds while a *)
+(*                    writer waits.                                       *)
 (*                                                                         *)
 (* Properties: no open beside a lease it conflicts with (`NoConflict`);   *)
+(* during a break, no lease granted that the opener conflicts with but    *)
+(* the write lease it breaks (`NoneGranted`);                             *)
 (* once a signal is sent to the opener, its open ends, opened or          *)
 (* interrupted (`Ends`).                                                   *)
 (***************************************************************************)
-CONSTANTS LooksAtSignals, ByLease
+CONSTANTS LooksAtSignals, ByLease, Refuses
 
 VARIABLES
     o,       \* the opener: "look", "sleep", "opened", "interrupted"
@@ -61,7 +69,9 @@ Sleep ==
 (* The holder, told: it downgrades to a read lease (a break to read), or  *)
 (* lets go.                                                               *)
 Downgrade ==
-    /\ target = "read" /\ kind' = "read" /\ target' = ""
+    /\ target \in IF Refuses THEN {"read"} ELSE {"read", "none"}
+    /\ kind' = "read"
+    /\ target' = IF target = "read" THEN "" ELSE target
     /\ UNCHANGED <<o, want, signal>>
 
 LetGo ==
@@ -82,6 +92,8 @@ Fair == WF_vars(Look) /\ WF_vars(Sleep)
 Spec == Init /\ [][Next]_vars /\ Fair
 
 NoConflict == o = "opened" => ~Conflicts(kind)
+
+NoneGranted == target # "" /\ kind # "write" => ~Conflicts(kind)
 
 Ends == signal ~> o \in {"opened", "interrupted"}
 =============================================================================

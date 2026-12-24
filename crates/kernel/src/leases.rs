@@ -136,9 +136,9 @@ pub fn get(fd: i32) -> i16 {
 }
 
 /// `F_SETLEASE` of `kind` on descriptor `fd` (of file `dev`, `ino`), the
-/// checks of the caller and its own descriptors made. A lease being
-/// broken stays so, but for a change to what the break makes it, or
-/// below (Linux's `lease_clear_pending`).
+/// checks of the caller and its own descriptors made. While the lease is
+/// being broken, it changes only to what the break makes it, or below
+/// (Linux's `lease_clear_pending`), else `EAGAIN`.
 pub fn set(fd: i32, dev: u64, ino: u64, kind: i16) -> Result<(), i32> {
     let r = record().ok_or(errno::ENOMEM)?;
     let (pid, start) = me();
@@ -157,7 +157,14 @@ pub fn set(fd: i32, dev: u64, ino: u64, kind: i16) -> Result<(), i32> {
         match i {
             Some(i) => {
                 let e = &mut l.0[i];
-                if e.breaking.is_some_and(|(to, _)| to == kind) {
+                if let Some((to, _)) = e.breaking {
+                    // The waiting opener conflicts with any lease but a
+                    // read one it opens to read: Linux's
+                    // `check_conflicting_open` counts its open
+                    // (verify/tla/LeaseBreak.tla, `Refuses`).
+                    if to == fcntl::F_UNLCK || kind == fcntl::F_WRLCK {
+                        return Err(errno::EAGAIN);
+                    }
                     e.breaking = None;
                 }
                 e.kind = kind;
