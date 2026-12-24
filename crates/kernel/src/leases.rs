@@ -206,7 +206,10 @@ pub fn closed(fd: i32) {
 
 /// An open of file `dev`, `ino` (to write, or a truncation, if `write`) is
 /// about to happen: break the leases it conflicts with, and wait until they
-/// are let go, downgraded or taken away (`EWOULDBLOCK` if `nonblock`).
+/// are let go, downgraded or taken away (`EWOULDBLOCK` if `nonblock`). The
+/// wait ends for a signal the caller takes, a `SIGKILL` among them
+/// (`EINTR`, which a handler with `SA_RESTART` runs the call again for), as
+/// Linux's `break_lease` waits interruptibly (verify/tla/LeaseBreak.tla).
 pub fn break_for(dev: u64, ino: u64, write: bool, nonblock: bool) -> Result<(), i32> {
     let Some(r) = existing() else { return Ok(()) };
     if !r.get().0.iter().any(|e| e.dev == dev && e.ino == ino) {
@@ -250,6 +253,9 @@ pub fn break_for(dev: u64, ino: u64, write: bool, nonblock: bool) -> Result<(), 
         }
         if nonblock {
             return Err(errno::EWOULDBLOCK);
+        }
+        if crate::thread::wait_ends() {
+            return Err(errno::EINTR);
         }
         // An open waits for the lease's break, as Linux's sleeps.
         crate::procstore::guest_sleep(std::time::Duration::from_millis(10));
