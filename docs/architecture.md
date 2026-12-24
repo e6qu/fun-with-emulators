@@ -2086,9 +2086,12 @@ and of the cgroup tree.
   Anything else is stale, so a handle never reaches past the guest's
   view.
 - **Leases** (`crates/kernel/src/leases.rs`): a record all fwe processes
-  share. An open or truncation that conflicts with a lease signals its
-  holder and waits until the lease is released or downgraded, or for
-  `fs.lease-break-time` seconds (`EWOULDBLOCK` if non-blocking).
+  share. An open or truncation that conflicts with a lease, as its holder
+  has it, signals its holder and waits until the lease is released or
+  downgraded, or for `fs.lease-break-time` seconds, after which the lease
+  becomes what the break makes it (`EWOULDBLOCK` if non-blocking). A
+  signal the opener takes ends the wait with `EINTR`
+  ([LeaseBreak](../verify/tla/LeaseBreak.tla)).
 
 ### /proc and /sys
 
