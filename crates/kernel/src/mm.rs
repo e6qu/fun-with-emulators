@@ -1531,292 +1531,6 @@ pub mod region {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    fn map(len: usize, prot: libc::c_int, flags: libc::c_int) -> u64 {
-        // SAFETY: [ffi] a fresh anonymous mapping for the test.
-        let p =
-            unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags | libc::MAP_ANON, -1, 0) };
-        assert_ne!(p, libc::MAP_FAILED);
-        p as u64
-    }
-
-    /// Let go of a test's own mapping, which the host placed.
-    fn unmap(at: u64, len: usize) {
-        #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
-        // SAFETY: [ffi] the test's own mapping, which nothing uses after.
-        unsafe {
-            libc::munmap(at as *mut libc::c_void, len)
-        };
-    }
-
-    /// A word of a file shared through two mappings, one of them from an
-    /// offset into the file, is the same memory to both: the same object,
-    /// at its offset in it.
-    #[test]
-    fn a_shared_mapping_tells_its_offset_in_its_object() {
-        let page = host_page_size() as usize;
-        let mut file = std::env::temp_dir();
-        file.push(format!("fwe-sharing-{}", std::process::id()));
-        let f = std::fs::File::create_new(&file).expect("made");
-        let _ = std::fs::remove_file(&file);
-        f.set_len(3 * page as u64).expect("sized");
-        use std::os::fd::AsRawFd;
-        let mapped = |offset: usize, len: usize| {
-            // SAFETY: [shared] a fresh shared mapping of the test's own file.
-            let p = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    f.as_raw_fd(),
-                    offset as libc::off_t,
-                )
-            };
-            assert_ne!(p, libc::MAP_FAILED);
-            // SAFETY: [ptr] the mapping just made; touched so it has an object.
-            unsafe { (p as *mut u8).write_volatile(1) };
-            p as u64
-        };
-        let whole = mapped(0, 3 * page);
-        let second = mapped(page, page);
-        let in_whole = region::sharing(whole + page as u64 + 8).expect("mapped");
-        let in_second = region::sharing(second + 8).expect("mapped");
-        assert_eq!(in_second.map(|(_, offset)| offset), Some(page as u64 + 8));
-        assert_eq!(in_whole, in_second);
-        let r = region::query(second).expect("mapped");
-        assert!(!r.private() && r.tag == 0, "{r:?}");
-        unmap(whole, 3 * page);
-        unmap(second, page);
-    }
-
-    /// A place held as the break's is ([`crate::host::Kept::Held`]) is one
-    /// region of the host's however large, accessible at most as nothing,
-    /// and the break grows over it as over any place.
-    #[test]
-    fn a_held_place_is_one_region_the_break_grows_over() {
-        const LEN: u64 = 1 << 30;
-        let page = host_page_size();
-        // A free gigabyte: taken where the host puts it, let go, and held.
-        let at = map(LEN as usize, libc::PROT_NONE, libc::MAP_PRIVATE);
-        unmap(at, LEN as usize);
-        crate::host::reserve_fixed(at, LEN, crate::host::Kept::Held).expect("held");
-        unsafe extern "C" {
-            static mach_task_self_: libc::mach_port_t;
-        }
-        // SAFETY: [ffi] this task's own port.
-        let task = unsafe { mach_task_self_ };
-        assert_eq!(region::tags_of(task, at, LEN), vec![(at, at + LEN, crate::room::PLACE_TAG)]);
-        let r = region::query(at).expect("held");
-        assert_eq!((r.start, r.size, r.protection, r.max_protection), (at, LEN, 0, 0), "{r:?}");
-        assert!(crate::mm::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
-        // SAFETY: [ptr] the page just mapped readable and writable.
-        unsafe { (at as *mut u8).write_volatile(1) };
-        let rest = region::query(at + page).expect("held");
-        assert_eq!((rest.start, rest.size, rest.max_protection), (at + page, LEN - page, 0));
-        unmap(at, LEN as usize);
-    }
-
-    /// A region tells its memory tag, and whether a file backs it, from
-    /// its map entry.
-    #[test]
-    fn a_region_tells_its_tag_and_pager() {
-        let page = host_page_size() as usize;
-        const TAG: libc::c_int = 250;
-        // SAFETY: [ffi] a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
-        let tagged = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                2 * page,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                TAG << 24,
-                0,
-            )
-        };
-        assert_ne!(tagged, libc::MAP_FAILED);
-        let tagged = tagged as u64;
-        unsafe extern "C" {
-            static mach_task_self_: libc::mach_port_t;
-        }
-        // SAFETY: [ffi] this task's own port.
-        let task = unsafe { mach_task_self_ };
-        assert_eq!(
-            region::tags_of(task, tagged, 2 * page as u64),
-            vec![(tagged, tagged + 2 * page as u64, TAG as u32)]
-        );
-        let r = region::query(tagged).expect("mapped");
-        assert!(r.private_anonymous() && r.max_protection & libc::PROT_WRITE != 0, "{r:?}");
-        let exe = std::fs::File::open(std::env::current_exe().expect("exe")).expect("opened");
-        use std::os::fd::AsRawFd;
-        // SAFETY: [ffi] a fresh read-only mapping of the test's own executable.
-        let file = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                page,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE,
-                exe.as_raw_fd(),
-                0,
-            )
-        };
-        assert_ne!(file, libc::MAP_FAILED);
-        // SAFETY: [ptr] the mapping just made, touched so its pager is there.
-        let _ = unsafe { (file as *const u8).read_volatile() };
-        let r = region::query(file as u64).expect("mapped");
-        assert!(r.private() && !r.private_anonymous(), "{r:?}");
-        let objects = region::objects(file as u64, page as u64);
-        assert!(objects.len() == 1 && objects[0].file_backed && objects[0].id != 0, "{objects:?}");
-        unmap(tagged, 2 * page);
-        unmap(file as u64, page);
-    }
-
-    /// Private anonymous memory reads back as zero after `MADV_DONTNEED`;
-    /// shared memory keeps its contents; protections are preserved.
-    #[test]
-    fn tracking_merges_and_splits_ranges() {
-        // Far from anything the tests map, so concurrent tests do not
-        // interfere with the ranges checked here.
-        let base = 0x7a00_0000_0000;
-        let here = |t: Vec<(u64, u64)>| -> Vec<(u64, u64)> {
-            t.into_iter().filter(|&(s, _)| (base..base + 0x10_0000).contains(&s)).collect()
-        };
-        track(base, 0x4000);
-        track(base + 0x4000, 0x4000);
-        track(base + 0x10000, 0x4000);
-        assert_eq!(here(tracked()), vec![(base, 0x8000), (base + 0x10000, 0x4000)]);
-        untrack(base + 0x2000, 0x1000);
-        assert_eq!(
-            here(tracked()),
-            vec![(base, 0x2000), (base + 0x3000, 0x5000), (base + 0x10000, 0x4000)]
-        );
-        untrack(base, 0x20000);
-        assert_eq!(here(tracked()), vec![]);
-    }
-
-    /// The latest mapping is kept apart and put in the set when anything
-    /// else comes; unmapped at once it never goes in, and what it replaced
-    /// goes all the same.
-    #[test]
-    fn latest_mapping_goes_in_unless_unmapped_at_once() {
-        let s = Space::new();
-        let fresh = |host, len| Latest { host, len, fresh: true };
-        let guest = |s: &Space| s.lock_as_they_are().guest.clone().into_iter().collect::<Vec<_>>();
-        s.mapped(fresh(0x10000, 0x8000), false);
-        assert!(guest(&s).is_empty());
-        s.mapped(fresh(0x20000, 0x4000), false);
-        assert_eq!(guest(&s), vec![(0x10000, 0x18000)]);
-        s.unmapped(0x20000, 0x20000, 0x4000);
-        assert!(!s.latest.is_kept());
-        assert_eq!(guest(&s), vec![(0x10000, 0x18000)]);
-        // Fixed over the middle of the first, then unmapped: the middle
-        // goes.
-        s.mapped(Latest { host: 0x12000, len: 0x2000, fresh: false }, false);
-        s.unmapped(0x12000, 0x12000, 0x2000);
-        assert_eq!(guest(&s), vec![(0x10000, 0x12000), (0x14000, 0x18000)]);
-        // Unmapped other than whole: it went in first.
-        s.mapped(fresh(0x30000, 0x4000), false);
-        s.unmapped(0x30000, 0x30000, 0x2000);
-        assert_eq!(
-            s.lock().guest.clone().into_iter().collect::<Vec<_>>(),
-            vec![(0x10000, 0x12000), (0x14000, 0x18000), (0x32000, 0x34000)]
-        );
-        // A marked range: mappings take the lock, and their marks go with
-        // them.
-        s.mapped(fresh(0x40000, 0x4000), false);
-        s.lock().dont_fork.insert(0x40000, 0x44000);
-        assert!(s.marked.load(Ordering::Acquire));
-        s.mapped(fresh(0x50000, 0x4000), false);
-        s.unmapped(0x40000, 0x40000, 0x4000);
-        assert!(!s.marked.load(Ordering::Acquire), "the mark went with its range");
-        s.unmapped(0x50000, 0x50000, 0x4000);
-        assert_eq!(
-            s.lock().guest.clone().into_iter().collect::<Vec<_>>(),
-            vec![(0x10000, 0x12000), (0x14000, 0x18000), (0x32000, 0x34000)]
-        );
-    }
-
-    /// Locked memory is wired on the host, and unwired again.
-    #[test]
-    fn locked_memory_is_wired_on_the_host() {
-        let len = 1 << 16;
-        let at = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
-        let rw = mman::PROT_READ | mman::PROT_WRITE;
-        crate::maps::record().mapped(at, len as u64, rw, false, None);
-        assert!(wire(at, len as u64, true), "wired");
-        assert!(wire(at, len as u64, false), "unwired");
-        unmap(at, len);
-        crate::maps::record().unmapped(at, len as u64);
-    }
-
-    /// Private memory set to be shared on fork is written by the child for
-    /// the parent to see (what a `vfork` child does), and goes back to
-    /// being copied; `private_parts` leaves `MAP_SHARED` memory out.
-    #[test]
-    fn private_memory_can_be_shared_with_a_fork_child() {
-        let len = 1 << 15;
-        let private = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
-        let shared = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
-        let ranges = [(private, len as u64), (shared, len as u64)];
-        assert_eq!(region::private_parts(&ranges), vec![(private, len as u64)]);
-        let child_writes = |value: u8| {
-            // SAFETY: [ffi] the child only writes into the mapping and exits.
-            let pid = unsafe { libc::fork() };
-            if pid == 0 {
-                // SAFETY: [ffi] as above.
-                unsafe {
-                    (private as *mut u8).write(value);
-                    libc::_exit(0)
-                }
-            }
-            assert!(pid > 0);
-            let mut status = 0;
-            // SAFETY: [ffi] reaping the child just made.
-            unsafe { libc::waitpid(pid, &mut status, 0) };
-            // SAFETY: [ptr] reading inside the mapping.
-            unsafe { (private as *const u8).read() }
-        };
-        region::set_shared_on_fork(private, len as u64, true);
-        assert_eq!(child_writes(7), 7);
-        region::set_shared_on_fork(private, len as u64, false);
-        assert_eq!(child_writes(9), 7);
-        assert!(region::query(private).unwrap().private());
-        unmap(private, len);
-        unmap(shared, len);
-    }
-
-    #[test]
-    fn dontneed_zero_fills_private_and_keeps_shared() {
-        let len = 1 << 16;
-        let private = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
-        let shared = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
-        let none = map(len, libc::PROT_NONE, libc::MAP_PRIVATE);
-        // SAFETY: [ptr] writing inside the mappings just made.
-        unsafe {
-            (private as *mut u8).write(0xaa);
-            (shared as *mut u8).write(0xbb);
-        }
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
-        let pieces = [(private, Some(rw)), (shared, None), (none, Some(libc::PROT_NONE))]
-            .map(|(host, fresh)| Discard { host, len: len as u64, fresh });
-        assert_eq!(dontneed(pieces), 0);
-        // SAFETY: [ptr] reading inside the mappings.
-        unsafe {
-            assert_eq!((private as *const u8).read(), 0);
-            assert_eq!((shared as *const u8).read(), 0xbb);
-        }
-        let r = region::query(none).unwrap();
-        assert_eq!(r.protection & 7, 0, "PROT_NONE must survive");
-        assert!(r.private_anonymous());
-        unmap(private, len);
-        unmap(shared, len);
-        unmap(none, len);
-    }
-}
-
 /// The executable sections of the ELF file open at `fd`, as file-offset
 /// ranges (its executable segments' without section headers), or `None` if
 /// it is not a readable regular ELF (then the caller translates the whole
@@ -5131,4 +4845,290 @@ pub fn low_memory_at_end(status: i32) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = status;
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn map(len: usize, prot: libc::c_int, flags: libc::c_int) -> u64 {
+        // SAFETY: [ffi] a fresh anonymous mapping for the test.
+        let p =
+            unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags | libc::MAP_ANON, -1, 0) };
+        assert_ne!(p, libc::MAP_FAILED);
+        p as u64
+    }
+
+    /// Let go of a test's own mapping, which the host placed.
+    fn unmap(at: u64, len: usize) {
+        #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
+        // SAFETY: [ffi] the test's own mapping, which nothing uses after.
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, len)
+        };
+    }
+
+    /// A word of a file shared through two mappings, one of them from an
+    /// offset into the file, is the same memory to both: the same object,
+    /// at its offset in it.
+    #[test]
+    fn a_shared_mapping_tells_its_offset_in_its_object() {
+        let page = host_page_size() as usize;
+        let mut file = std::env::temp_dir();
+        file.push(format!("fwe-sharing-{}", std::process::id()));
+        let f = std::fs::File::create_new(&file).expect("made");
+        let _ = std::fs::remove_file(&file);
+        f.set_len(3 * page as u64).expect("sized");
+        use std::os::fd::AsRawFd;
+        let mapped = |offset: usize, len: usize| {
+            // SAFETY: [shared] a fresh shared mapping of the test's own file.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    f.as_raw_fd(),
+                    offset as libc::off_t,
+                )
+            };
+            assert_ne!(p, libc::MAP_FAILED);
+            // SAFETY: [ptr] the mapping just made; touched so it has an object.
+            unsafe { (p as *mut u8).write_volatile(1) };
+            p as u64
+        };
+        let whole = mapped(0, 3 * page);
+        let second = mapped(page, page);
+        let in_whole = region::sharing(whole + page as u64 + 8).expect("mapped");
+        let in_second = region::sharing(second + 8).expect("mapped");
+        assert_eq!(in_second.map(|(_, offset)| offset), Some(page as u64 + 8));
+        assert_eq!(in_whole, in_second);
+        let r = region::query(second).expect("mapped");
+        assert!(!r.private() && r.tag == 0, "{r:?}");
+        unmap(whole, 3 * page);
+        unmap(second, page);
+    }
+
+    /// A place held as the break's is ([`crate::host::Kept::Held`]) is one
+    /// region of the host's however large, accessible at most as nothing,
+    /// and the break grows over it as over any place.
+    #[test]
+    fn a_held_place_is_one_region_the_break_grows_over() {
+        const LEN: u64 = 1 << 30;
+        let page = host_page_size();
+        // A free gigabyte: taken where the host puts it, let go, and held.
+        let at = map(LEN as usize, libc::PROT_NONE, libc::MAP_PRIVATE);
+        unmap(at, LEN as usize);
+        crate::host::reserve_fixed(at, LEN, crate::host::Kept::Held).expect("held");
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        // SAFETY: [ffi] this task's own port.
+        let task = unsafe { mach_task_self_ };
+        assert_eq!(region::tags_of(task, at, LEN), vec![(at, at + LEN, crate::room::PLACE_TAG)]);
+        let r = region::query(at).expect("held");
+        assert_eq!((r.start, r.size, r.protection, r.max_protection), (at, LEN, 0, 0), "{r:?}");
+        assert!(crate::mm::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
+        // SAFETY: [ptr] the page just mapped readable and writable.
+        unsafe { (at as *mut u8).write_volatile(1) };
+        let rest = region::query(at + page).expect("held");
+        assert_eq!((rest.start, rest.size, rest.max_protection), (at + page, LEN - page, 0));
+        unmap(at, LEN as usize);
+    }
+
+    /// A region tells its memory tag, and whether a file backs it, from
+    /// its map entry.
+    #[test]
+    fn a_region_tells_its_tag_and_pager() {
+        let page = host_page_size() as usize;
+        const TAG: libc::c_int = 250;
+        // SAFETY: [ffi] a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
+        let tagged = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                TAG << 24,
+                0,
+            )
+        };
+        assert_ne!(tagged, libc::MAP_FAILED);
+        let tagged = tagged as u64;
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        // SAFETY: [ffi] this task's own port.
+        let task = unsafe { mach_task_self_ };
+        assert_eq!(
+            region::tags_of(task, tagged, 2 * page as u64),
+            vec![(tagged, tagged + 2 * page as u64, TAG as u32)]
+        );
+        let r = region::query(tagged).expect("mapped");
+        assert!(r.private_anonymous() && r.max_protection & libc::PROT_WRITE != 0, "{r:?}");
+        let exe = std::fs::File::open(std::env::current_exe().expect("exe")).expect("opened");
+        use std::os::fd::AsRawFd;
+        // SAFETY: [ffi] a fresh read-only mapping of the test's own executable.
+        let file = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                exe.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(file, libc::MAP_FAILED);
+        // SAFETY: [ptr] the mapping just made, touched so its pager is there.
+        let _ = unsafe { (file as *const u8).read_volatile() };
+        let r = region::query(file as u64).expect("mapped");
+        assert!(r.private() && !r.private_anonymous(), "{r:?}");
+        let objects = region::objects(file as u64, page as u64);
+        assert!(objects.len() == 1 && objects[0].file_backed && objects[0].id != 0, "{objects:?}");
+        unmap(tagged, 2 * page);
+        unmap(file as u64, page);
+    }
+
+    /// Private anonymous memory reads back as zero after `MADV_DONTNEED`;
+    /// shared memory keeps its contents; protections are preserved.
+    #[test]
+    fn tracking_merges_and_splits_ranges() {
+        // Far from anything the tests map, so concurrent tests do not
+        // interfere with the ranges checked here.
+        let base = 0x7a00_0000_0000;
+        let here = |t: Vec<(u64, u64)>| -> Vec<(u64, u64)> {
+            t.into_iter().filter(|&(s, _)| (base..base + 0x10_0000).contains(&s)).collect()
+        };
+        track(base, 0x4000);
+        track(base + 0x4000, 0x4000);
+        track(base + 0x10000, 0x4000);
+        assert_eq!(here(tracked()), vec![(base, 0x8000), (base + 0x10000, 0x4000)]);
+        untrack(base + 0x2000, 0x1000);
+        assert_eq!(
+            here(tracked()),
+            vec![(base, 0x2000), (base + 0x3000, 0x5000), (base + 0x10000, 0x4000)]
+        );
+        untrack(base, 0x20000);
+        assert_eq!(here(tracked()), vec![]);
+    }
+
+    /// The latest mapping is kept apart and put in the set when anything
+    /// else comes; unmapped at once it never goes in, and what it replaced
+    /// goes all the same.
+    #[test]
+    fn latest_mapping_goes_in_unless_unmapped_at_once() {
+        let s = Space::new();
+        let fresh = |host, len| Latest { host, len, fresh: true };
+        let guest = |s: &Space| s.lock_as_they_are().guest.clone().into_iter().collect::<Vec<_>>();
+        s.mapped(fresh(0x10000, 0x8000), false);
+        assert!(guest(&s).is_empty());
+        s.mapped(fresh(0x20000, 0x4000), false);
+        assert_eq!(guest(&s), vec![(0x10000, 0x18000)]);
+        s.unmapped(0x20000, 0x20000, 0x4000);
+        assert!(!s.latest.is_kept());
+        assert_eq!(guest(&s), vec![(0x10000, 0x18000)]);
+        // Fixed over the middle of the first, then unmapped: the middle
+        // goes.
+        s.mapped(Latest { host: 0x12000, len: 0x2000, fresh: false }, false);
+        s.unmapped(0x12000, 0x12000, 0x2000);
+        assert_eq!(guest(&s), vec![(0x10000, 0x12000), (0x14000, 0x18000)]);
+        // Unmapped other than whole: it went in first.
+        s.mapped(fresh(0x30000, 0x4000), false);
+        s.unmapped(0x30000, 0x30000, 0x2000);
+        assert_eq!(
+            s.lock().guest.clone().into_iter().collect::<Vec<_>>(),
+            vec![(0x10000, 0x12000), (0x14000, 0x18000), (0x32000, 0x34000)]
+        );
+        // A marked range: mappings take the lock, and their marks go with
+        // them.
+        s.mapped(fresh(0x40000, 0x4000), false);
+        s.lock().dont_fork.insert(0x40000, 0x44000);
+        assert!(s.marked.load(Ordering::Acquire));
+        s.mapped(fresh(0x50000, 0x4000), false);
+        s.unmapped(0x40000, 0x40000, 0x4000);
+        assert!(!s.marked.load(Ordering::Acquire), "the mark went with its range");
+        s.unmapped(0x50000, 0x50000, 0x4000);
+        assert_eq!(
+            s.lock().guest.clone().into_iter().collect::<Vec<_>>(),
+            vec![(0x10000, 0x12000), (0x14000, 0x18000), (0x32000, 0x34000)]
+        );
+    }
+
+    /// Locked memory is wired on the host, and unwired again.
+    #[test]
+    fn locked_memory_is_wired_on_the_host() {
+        let len = 1 << 16;
+        let at = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
+        let rw = mman::PROT_READ | mman::PROT_WRITE;
+        crate::maps::record().mapped(at, len as u64, rw, false, None);
+        assert!(wire(at, len as u64, true), "wired");
+        assert!(wire(at, len as u64, false), "unwired");
+        unmap(at, len);
+        crate::maps::record().unmapped(at, len as u64);
+    }
+
+    /// Private memory set to be shared on fork is written by the child for
+    /// the parent to see (what a `vfork` child does), and goes back to
+    /// being copied; `private_parts` leaves `MAP_SHARED` memory out.
+    #[test]
+    fn private_memory_can_be_shared_with_a_fork_child() {
+        let len = 1 << 15;
+        let private = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
+        let shared = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let ranges = [(private, len as u64), (shared, len as u64)];
+        assert_eq!(region::private_parts(&ranges), vec![(private, len as u64)]);
+        let child_writes = |value: u8| {
+            // SAFETY: [ffi] the child only writes into the mapping and exits.
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                // SAFETY: [ffi] as above.
+                unsafe {
+                    (private as *mut u8).write(value);
+                    libc::_exit(0)
+                }
+            }
+            assert!(pid > 0);
+            let mut status = 0;
+            // SAFETY: [ffi] reaping the child just made.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            // SAFETY: [ptr] reading inside the mapping.
+            unsafe { (private as *const u8).read() }
+        };
+        region::set_shared_on_fork(private, len as u64, true);
+        assert_eq!(child_writes(7), 7);
+        region::set_shared_on_fork(private, len as u64, false);
+        assert_eq!(child_writes(9), 7);
+        assert!(region::query(private).unwrap().private());
+        unmap(private, len);
+        unmap(shared, len);
+    }
+
+    #[test]
+    fn dontneed_zero_fills_private_and_keeps_shared() {
+        let len = 1 << 16;
+        let private = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
+        let shared = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let none = map(len, libc::PROT_NONE, libc::MAP_PRIVATE);
+        // SAFETY: [ptr] writing inside the mappings just made.
+        unsafe {
+            (private as *mut u8).write(0xaa);
+            (shared as *mut u8).write(0xbb);
+        }
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let pieces = [(private, Some(rw)), (shared, None), (none, Some(libc::PROT_NONE))]
+            .map(|(host, fresh)| Discard { host, len: len as u64, fresh });
+        assert_eq!(dontneed(pieces), 0);
+        // SAFETY: [ptr] reading inside the mappings.
+        unsafe {
+            assert_eq!((private as *const u8).read(), 0);
+            assert_eq!((shared as *const u8).read(), 0xbb);
+        }
+        let r = region::query(none).unwrap();
+        assert_eq!(r.protection & 7, 0, "PROT_NONE must survive");
+        assert!(r.private_anonymous());
+        unmap(private, len);
+        unmap(shared, len);
+        unmap(none, len);
+    }
 }

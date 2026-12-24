@@ -388,6 +388,7 @@ static GROUP_GEN: AtomicU64 = AtomicU64::new(0);
 static GROUP_AT: AtomicU64 = AtomicU64::new(0);
 /// The stop signal's `siginfo`, which a tracer's group-stop reports. Taken
 /// under the kernel lock only.
+// fork: taken under the kernel lock only, which a fork holds.
 static GROUP_INFO: std::sync::Mutex<Option<SigInfo>> = std::sync::Mutex::new(None);
 /// The turn of the stop's telling: its parent told of the stop, then of
 /// its continue, each once and in that order ([`tell_stopped`],
@@ -637,9 +638,10 @@ pub(crate) fn park(p: Park) -> Option<Met> {
         let looked = look(p.g);
         if noting {
             crate::trace::note_to_file(&format!(
-                "job stop: thread {} looked (word {seen}, pending {:#x}, {})",
+                "job stop: thread {} looked (word {seen}, pending {:#x}, attach {}, {})",
                 thread::tid(),
                 thread::pending(),
+                crate::ptrace::attach_noted(),
                 match looked {
                     Look::Stay => "stays",
                     Look::Leave => "leaves",

@@ -1728,6 +1728,25 @@ pub fn attach_waiting() -> Option<bool> {
     (tracer_alive(&mb) && !ended(&mb)).then(|| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
 }
 
+/// What [`attach_waiting`] finds, for fwe's notes: this thread traced, no
+/// mailbox of its id, its tracer gone, its tracing ended, or an attach (by
+/// `PTRACE_SEIZE` or not) waiting.
+pub fn attach_noted() -> String {
+    let id = self_id();
+    let what = if traced() {
+        "traced"
+    } else {
+        match open(mailbox_tag(id), None) {
+            None => "no mailbox",
+            Some(mb) if !tracer_alive(&mb) => "its tracer gone",
+            Some(mb) if ended(&mb) => "ended",
+            Some(mb) if mb.word(W_SEIZED).load(Ordering::Acquire) == 1 => "seized",
+            Some(_) => "waiting",
+        }
+    };
+    format!("{what} as {id}")
+}
+
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer
 /// sent as it attached, or any signal once seized (its mailbox names a
 /// live tracer).

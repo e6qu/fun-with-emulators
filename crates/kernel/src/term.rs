@@ -116,165 +116,6 @@ pub fn tcflsh(fd: i32, arg: u64) -> i64 {
     imp::tcflsh(fd, arg)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use fwe_abi::ioctl;
-    use fwe_abi::term::*;
-
-    /// Open a pty slave, flip it into raw mode through the translation, and
-    /// confirm the change reads back. Exercises the host `termios` passthrough
-    /// on Linux and the field-by-field translation on macOS.
-    #[test]
-    fn raw_mode_round_trip() {
-        let mut master = 0i32;
-        let mut slave = 0i32;
-        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
-        let r = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if r != 0 {
-            eprintln!("skipping: openpty unavailable");
-            return;
-        }
-
-        let mut t = [0u8; TERMIOS_SIZE];
-        let arg = t.as_mut_ptr() as u64;
-        // SAFETY: [guest] `t` is a writable Linux termios.
-        assert_eq!(unsafe { tcgetattr(slave, arg) }, 0);
-
-        // A fresh pty is in cooked mode: ICANON and ECHO are set.
-        let lflag = u32::from_ne_bytes(t[12..16].try_into().unwrap());
-        assert_ne!(lflag & ICANON, 0, "fresh pty should be canonical");
-        assert_ne!(lflag & ECHO, 0, "fresh pty should echo");
-
-        // Clear them (raw) and set VMIN=1/VTIME=0.
-        t[12..16].copy_from_slice(&(lflag & !(ICANON | ECHO)).to_ne_bytes());
-        t[17 + VMIN] = 1;
-        t[17 + VTIME] = 0;
-        // SAFETY: [guest] `t` is a readable Linux termios (pointer re-derived
-        // after the edits so the writes above are observed).
-        assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
-
-        // Read back and confirm the raw settings stuck.
-        let mut t2 = [0u8; TERMIOS_SIZE];
-        // SAFETY: [guest] `t2` is a writable Linux termios.
-        assert_eq!(unsafe { tcgetattr(slave, t2.as_mut_ptr() as u64) }, 0);
-        let lflag2 = u32::from_ne_bytes(t2[12..16].try_into().unwrap());
-        assert_eq!(lflag2 & (ICANON | ECHO), 0, "raw mode should clear ICANON/ECHO");
-        assert_eq!(t2[17 + VMIN], 1, "VMIN should round-trip");
-
-        crate::host::sys::close(master);
-        crate::host::sys::close(slave);
-    }
-
-    /// A pty's drains are Linux's: `TCSETSW`, `TCSETSF` and `TCSBRK` do not
-    /// wait for the other side to read what was written (here it never
-    /// does), `TCSETSF` throws the queued input away, and `TCXONC` and
-    /// `TCFLSH` take Linux's arguments; a file is no terminal to them.
-    #[test]
-    fn a_ptys_drain_does_not_wait_for_its_reader() {
-        let (mut master, mut slave) = (0i32, 0i32);
-        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
-        let r = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // Output the master never reads, and input the slave never reads.
-            // SAFETY: [ffi] plain writes of a local buffer to the pty made
-            // here.
-            unsafe {
-                assert_eq!(libc::write(slave, b"unread output".as_ptr().cast(), 13), 13);
-                assert_eq!(libc::write(master, b"typed\n".as_ptr().cast(), 6), 6);
-            }
-            let mut t = [0u8; TERMIOS_SIZE];
-            // SAFETY: [guest] `t` is a writable, then readable, Linux termios.
-            unsafe {
-                assert_eq!(tcgetattr(slave, t.as_mut_ptr() as u64), 0);
-                assert_eq!(tcsetattr(slave, ioctl::TCSETSW, t.as_ptr() as u64), 0);
-            }
-            assert_eq!(tcsbrk(slave, ioctl::TCSBRK, 1), 0);
-            let queued = || {
-                let mut n = 0i32;
-                // SAFETY: [ffi] FIONREAD writes the int it is given.
-                assert_eq!(unsafe { libc::ioctl(slave, libc::FIONREAD, &mut n) }, 0);
-                n
-            };
-            // Linux hands typed input to the slave's side a moment later.
-            let mut p = libc::pollfd { fd: slave, events: libc::POLLIN, revents: 0 };
-            assert_eq!(crate::host::sys::poll(std::slice::from_mut(&mut p), 5000), 1);
-            assert_eq!(queued(), 6, "the typed line waits for the slave");
-            // SAFETY: [guest] one pollfd, as the count says.
-            assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETSF, t.as_ptr() as u64) }, 0);
-            assert_eq!(queued(), 0, "TCSETSF throws queued input away");
-            done.send(()).unwrap();
-        });
-        let waited = finished.recv_timeout(std::time::Duration::from_secs(10));
-        assert!(waited.is_ok(), "a drain waited for the pty's reader");
-        assert_eq!(tcxonc(slave, TCOON), 0);
-        assert_eq!(tcxonc(slave, 7), -(fwe_abi::errno::EINVAL as i64));
-        assert_eq!(tcflsh(slave, TCIOFLUSH), 0);
-        assert_eq!(tcflsh(slave, 7), -(fwe_abi::errno::EINVAL as i64));
-        let file = std::fs::File::open("/dev/null").unwrap();
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
-        assert_eq!(tcflsh(fd, TCIFLUSH), -(fwe_abi::errno::ENOTTY as i64));
-        assert_eq!(tcsbrk(fd, ioctl::TCSBRK, 1), -(fwe_abi::errno::ENOTTY as i64));
-        crate::host::sys::close(master);
-        crate::host::sys::close(slave);
-    }
-
-    /// A control character Linux disables (0) is disabled on the host, not
-    /// NUL, and reads back as Linux's 0; `VMIN` 0 stays a count of 0.
-    #[cfg(not(target_os = "linux"))]
-    #[test]
-    fn a_disabled_control_character_is_the_hosts() {
-        let (mut master, mut slave) = (0i32, 0i32);
-        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
-        let r = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
-        let mut t = [0u8; TERMIOS_SIZE];
-        // SAFETY: [guest] `t` is a writable Linux termios.
-        assert_eq!(unsafe { tcgetattr(slave, t.as_mut_ptr() as u64) }, 0);
-        t[17 + VLNEXT] = 0;
-        t[17 + VMIN] = 0;
-        // SAFETY: [guest] `t` is a readable Linux termios.
-        assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
-        let mut host: libc::termios = crate::host::sys::zeroed();
-        // SAFETY: [ffi] plain host call on the pty made here.
-        assert_eq!(unsafe { libc::tcgetattr(slave, &mut host) }, 0);
-        assert_eq!(host.c_cc[libc::VLNEXT], libc::_POSIX_VDISABLE as libc::cc_t);
-        assert_eq!(host.c_cc[libc::VMIN], 0);
-        let mut back = [0xaau8; TERMIOS_SIZE];
-        // SAFETY: [guest] `back` is a writable Linux termios.
-        assert_eq!(unsafe { tcgetattr(slave, back.as_mut_ptr() as u64) }, 0);
-        assert_eq!((back[17 + VLNEXT], back[17 + VMIN]), (0, 0));
-        crate::host::sys::close(master);
-        crate::host::sys::close(slave);
-    }
-}
-
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use crate::guest;
@@ -582,5 +423,164 @@ mod imp {
             return tty_error();
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fwe_abi::ioctl;
+    use fwe_abi::term::*;
+
+    /// Open a pty slave, flip it into raw mode through the translation, and
+    /// confirm the change reads back. Exercises the host `termios` passthrough
+    /// on Linux and the field-by-field translation on macOS.
+    #[test]
+    fn raw_mode_round_trip() {
+        let mut master = 0i32;
+        let mut slave = 0i32;
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if r != 0 {
+            eprintln!("skipping: openpty unavailable");
+            return;
+        }
+
+        let mut t = [0u8; TERMIOS_SIZE];
+        let arg = t.as_mut_ptr() as u64;
+        // SAFETY: [guest] `t` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, arg) }, 0);
+
+        // A fresh pty is in cooked mode: ICANON and ECHO are set.
+        let lflag = u32::from_ne_bytes(t[12..16].try_into().unwrap());
+        assert_ne!(lflag & ICANON, 0, "fresh pty should be canonical");
+        assert_ne!(lflag & ECHO, 0, "fresh pty should echo");
+
+        // Clear them (raw) and set VMIN=1/VTIME=0.
+        t[12..16].copy_from_slice(&(lflag & !(ICANON | ECHO)).to_ne_bytes());
+        t[17 + VMIN] = 1;
+        t[17 + VTIME] = 0;
+        // SAFETY: [guest] `t` is a readable Linux termios (pointer re-derived
+        // after the edits so the writes above are observed).
+        assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
+
+        // Read back and confirm the raw settings stuck.
+        let mut t2 = [0u8; TERMIOS_SIZE];
+        // SAFETY: [guest] `t2` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, t2.as_mut_ptr() as u64) }, 0);
+        let lflag2 = u32::from_ne_bytes(t2[12..16].try_into().unwrap());
+        assert_eq!(lflag2 & (ICANON | ECHO), 0, "raw mode should clear ICANON/ECHO");
+        assert_eq!(t2[17 + VMIN], 1, "VMIN should round-trip");
+
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
+    }
+
+    /// A pty's drains are Linux's: `TCSETSW`, `TCSETSF` and `TCSBRK` do not
+    /// wait for the other side to read what was written (here it never
+    /// does), `TCSETSF` throws the queued input away, and `TCXONC` and
+    /// `TCFLSH` take Linux's arguments; a file is no terminal to them.
+    #[test]
+    fn a_ptys_drain_does_not_wait_for_its_reader() {
+        let (mut master, mut slave) = (0i32, 0i32);
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Output the master never reads, and input the slave never reads.
+            // SAFETY: [ffi] plain writes of a local buffer to the pty made
+            // here.
+            unsafe {
+                assert_eq!(libc::write(slave, b"unread output".as_ptr().cast(), 13), 13);
+                assert_eq!(libc::write(master, b"typed\n".as_ptr().cast(), 6), 6);
+            }
+            let mut t = [0u8; TERMIOS_SIZE];
+            // SAFETY: [guest] `t` is a writable, then readable, Linux termios.
+            unsafe {
+                assert_eq!(tcgetattr(slave, t.as_mut_ptr() as u64), 0);
+                assert_eq!(tcsetattr(slave, ioctl::TCSETSW, t.as_ptr() as u64), 0);
+            }
+            assert_eq!(tcsbrk(slave, ioctl::TCSBRK, 1), 0);
+            let queued = || {
+                let mut n = 0i32;
+                // SAFETY: [ffi] FIONREAD writes the int it is given.
+                assert_eq!(unsafe { libc::ioctl(slave, libc::FIONREAD, &mut n) }, 0);
+                n
+            };
+            // Linux hands typed input to the slave's side a moment later.
+            let mut p = libc::pollfd { fd: slave, events: libc::POLLIN, revents: 0 };
+            assert_eq!(crate::host::sys::poll(std::slice::from_mut(&mut p), 5000), 1);
+            assert_eq!(queued(), 6, "the typed line waits for the slave");
+            // SAFETY: [guest] one pollfd, as the count says.
+            assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETSF, t.as_ptr() as u64) }, 0);
+            assert_eq!(queued(), 0, "TCSETSF throws queued input away");
+            done.send(()).unwrap();
+        });
+        let waited = finished.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(waited.is_ok(), "a drain waited for the pty's reader");
+        assert_eq!(tcxonc(slave, TCOON), 0);
+        assert_eq!(tcxonc(slave, 7), -(fwe_abi::errno::EINVAL as i64));
+        assert_eq!(tcflsh(slave, TCIOFLUSH), 0);
+        assert_eq!(tcflsh(slave, 7), -(fwe_abi::errno::EINVAL as i64));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        assert_eq!(tcflsh(fd, TCIFLUSH), -(fwe_abi::errno::ENOTTY as i64));
+        assert_eq!(tcsbrk(fd, ioctl::TCSBRK, 1), -(fwe_abi::errno::ENOTTY as i64));
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
+    }
+
+    /// A control character Linux disables (0) is disabled on the host, not
+    /// NUL, and reads back as Linux's 0; `VMIN` 0 stays a count of 0.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_disabled_control_character_is_the_hosts() {
+        let (mut master, mut slave) = (0i32, 0i32);
+        // SAFETY: [ffi] valid out pointers; the rest are NULL (defaults).
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        let mut t = [0u8; TERMIOS_SIZE];
+        // SAFETY: [guest] `t` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, t.as_mut_ptr() as u64) }, 0);
+        t[17 + VLNEXT] = 0;
+        t[17 + VMIN] = 0;
+        // SAFETY: [guest] `t` is a readable Linux termios.
+        assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
+        let mut host: libc::termios = crate::host::sys::zeroed();
+        // SAFETY: [ffi] plain host call on the pty made here.
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut host) }, 0);
+        assert_eq!(host.c_cc[libc::VLNEXT], libc::_POSIX_VDISABLE as libc::cc_t);
+        assert_eq!(host.c_cc[libc::VMIN], 0);
+        let mut back = [0xaau8; TERMIOS_SIZE];
+        // SAFETY: [guest] `back` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, back.as_mut_ptr() as u64) }, 0);
+        assert_eq!((back[17 + VLNEXT], back[17 + VMIN]), (0, 0));
+        crate::host::sys::close(master);
+        crate::host::sys::close(slave);
     }
 }
