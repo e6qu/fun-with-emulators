@@ -1587,7 +1587,10 @@ sequenceDiagram
   - Each thread sleeps on a word of its mailbox that every continue, every
     `SIGKILL` and every tracer's attach move on and wake
     (`signote::park_word`), taking the signals queued for the process
-    each time it looks.
+    each time it looks. One thread takes the queue out at a time, and one
+    that posts a signal to another thread moves the word on after it, so
+    a thread whose look came while another took its signal out wakes to
+    see it.
   - A continue ends the stop: the first thread to see it lets every
     thread back into the program's code and tells the parent, once. A
     tracer's attach takes only its thread out of the stop, which then

@@ -689,8 +689,12 @@ fn notify_parent(code: i32, status: i32) {
 /// child's stop or continue (`SIGCHLD` with `CLD_STOPPED` or
 /// `CLD_CONTINUED`) for its `wait`, which is woken, as a signal unless the
 /// process asked for none of those ([`host::sigchld_nocldstop`]) or
-/// ignores `SIGCHLD`. Async-signal-safe.
+/// ignores `SIGCHLD`. One for another thread, in a job-control stop,
+/// moves the park word on after it is posted: that thread might have
+/// looked before it was, and sleeps on the word ([`park`];
+/// verify/tla/GroupStop.tla, `DrainWakes`). Async-signal-safe.
 pub fn take_notes() {
+    let mut others = false;
     crate::signote::drain(|lsig, note| {
         let info = host::sent_info(lsig, note);
         if lsig == signal::SIGCHLD {
@@ -707,10 +711,14 @@ pub fn take_notes() {
         match crate::ids::Tid::new(note.tid) {
             Some(t) => {
                 thread::post_directed(t, lsig, info);
+                others |= t.get() != thread::tid();
             }
             None => thread::post_landed(lsig, info),
         }
     });
+    if others && GROUP.load(Ordering::SeqCst) != 0 {
+        crate::signote::nudge_stopped(host::pid_now());
+    }
 }
 
 /// Whether Linux signal `sig` is relayed through the host: it has a host
@@ -1093,7 +1101,7 @@ impl<P: Platform> Kernel<P> {
     /// Act on the ready pending signals before returning to the guest:
     /// ignored ones are dropped, default actions are taken, and the first
     /// one with a handler enters it; `carried` first, a signal a tracer
-    /// already chose ([`Met::after`]). Ends a finished `rt_sigsuspend` by
+    /// already chose ([`Then::after`]). Ends a finished `rt_sigsuspend` by
     /// restoring the mask it replaced, if no handler did. A traced
     /// thread's stop, and a thread's park in a job-control stop, are not
     /// served here: each is returned, for the caller to serve without the
