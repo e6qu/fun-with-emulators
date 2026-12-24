@@ -11369,11 +11369,14 @@ const INOTIFY: &str = "watch: true, nothing yet true\n\
 const FILECTL: &str = "created: 1, then 0\n\
     ofd: locked 0, other open refused true, released through a duplicate 0, then 0\n\
     io signal: the chosen one, for the descriptor true\n\
-    lease: set 0, broken true, to read, downgraded 0, the other open done true\n";
+    io signal of another thread: taken by it true, at once true\n\
+    lease: set 0, broken true, to read, downgraded 0, the other open done true\n\
+    lease kept: set 0, the other open interrupted true, at once true\n";
 
 /// `fcntl` on open files: open-file-description locks, `F_CREATED_QUERY`,
-/// an `F_SETSIG` signal for `SIGIO`, and a lease another process's open
-/// breaks.
+/// an `F_SETSIG` signal for `SIGIO` (one another thread owns among them,
+/// which takes it at once), a lease another process's open breaks, and an
+/// open waiting on a lease kept, which a signal ends with `EINTR`.
 #[test]
 fn file_control_locks_signals_and_leases() {
     let out = fwe(&rust_guest("filectl"), &[]);
