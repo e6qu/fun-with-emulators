@@ -1730,11 +1730,13 @@ The rest:
   instruction can go next (a branch's target and the next instruction, a
   register's address), stops when one is hit, and puts the instructions
   back.
-- **Attaching** makes the target's mailbox and sends it `SIGSTOP` as
-  fwe's; the target starts being traced as it takes it. A target in a
-  job-control stop starts being traced there, without being continued:
-  its stop goes on as one its tracer sees (the `SIGSTOP`'s stop for an
-  attach, `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
+- **Attaching** makes the target's mailbox and sends `SIGSTOP` as fwe's
+  to the thread attached to (a process's main thread, for an attach of
+  the process, as Linux sends it to the task); the target starts being
+  traced as it takes it. A thread of a process in a job-control stop
+  starts being traced there, the others stopped still: its stop goes on
+  as one its tracer sees (the `SIGSTOP`'s stop for an attach,
+  `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
   continue. Only a process of fwe's can be traced.
 - **A tracer that ends** leaves its tracees detached: a stop its `wait`
   took goes on with no signal, one it did not take with the signal it was

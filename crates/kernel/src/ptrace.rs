@@ -2153,10 +2153,20 @@ impl<P: crate::Platform> crate::Kernel<P> {
                 return err(e);
             }
             let Some(target) = HostPid::new(target) else { return err(errno::ESRCH) };
-            let r = crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            // For its main thread, whose attach it is, as Linux sends it to
+            // the task: taken by another thread of the process, it would be
+            // that thread's job-control stop, and the main thread's attach
+            // never served.
+            let me = (crate::host::pid().get(), crate::creds::real_uid());
+            let stop = fwe_abi::signal::SIGSTOP;
+            let main = crate::ids::Tid::main_of(target);
+            let r = crate::signote::queue_thread_from(target, main, stop, code, 0, me);
             // In a job-control stop, it stops again for its tracer.
             crate::signote::nudge_stopped(target);
-            return r;
+            return match r {
+                Ok(()) => 0,
+                Err(e) => err(e),
+            };
         }
         if request == PTRACE_INTERRUPT {
             return match interrupt(target) {
