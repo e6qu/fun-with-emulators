@@ -1903,11 +1903,27 @@ pub fn set_stack(lowest: u64) {
     mem().mmap_top = lowest.saturating_sub(STACK_GAP) & !(HOST - 1);
 }
 
+/// Where a program's memory is writable from for its whole run, as a
+/// 4 KiB page: the end of what it makes read-only after its relocations
+/// (`PT_GNU_RELRO`), else its first writable segment's start, else its
+/// first page. Put on a host page's start, the data past it (glibc's
+/// locks, which a fork child resets, among it) shares no host page with
+/// read-only memory, and its writes run on the host instead of being
+/// completed by fwe.
+fn writable_from(elf: &fwe_elf::Elf<'_>) -> u64 {
+    elf.relro_end()
+        .or_else(|| elf.loads().find(|ph| ph.writable()).map(|ph| ph.vaddr))
+        .unwrap_or_else(|| elf.bounds().0)
+        & !(PART - 1)
+}
+
 /// Load `elf` (whose file's bytes it holds) as a program or its dynamic
 /// linker, at `hint` for a position-independent one: each loadable
 /// segment's pages copied from the file and given its protections, its
 /// code run by translation. A program is placed on its segments' largest
-/// alignment, as Linux places one; a dynamic linker (`interp`) on a 4 KiB
+/// alignment, as Linux places one, at the offset within the host page
+/// that starts one where its writable data begins for good
+/// ([`writable_from`]); a dynamic linker (`interp`) on a 4 KiB
 /// page, which is all its segments need here (an alignment past it is for
 /// larger pages), against the mapping before it, so that no unmapped part
 /// is left in its last host page, which would leave the page inaccessible
@@ -1928,8 +1944,21 @@ pub fn load(
         } else {
             loads.iter().map(|ph| ph.align).filter(|a| a.is_power_of_two()).fold(PART, u64::max)
         };
-        let at = place(hint, span, align).ok_or("no room for the program")?;
-        at - lo
+        if interp {
+            place(hint, span, align).ok_or("no room for the program")? - lo
+        } else {
+            // Room for each offset within a host page, the highest that
+            // both the alignment and the program's writable data take
+            // (or the lowest, the alignment's, if none does).
+            let room = HOST - PART;
+            let low = place(hint, span + room, align).ok_or("no room for the program")?;
+            let k = writable_from(elf).saturating_sub(lo) % HOST;
+            let at = (0..=room / PART)
+                .map(|i| low + room - i * PART)
+                .find(|&a| (a + k).is_multiple_of(HOST) && a.is_multiple_of(align))
+                .unwrap_or(low);
+            at - lo
+        }
     } else {
         if !mem().free(lo, hi) {
             return Err(format!("its addresses {lo:#x}..{hi:#x} are not free"));

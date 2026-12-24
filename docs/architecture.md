@@ -573,7 +573,11 @@ program, or of one, starts a fresh fwe.
   memory made fresh: a child that touches little of it remaps little.
 - **Placement:** a shared mapping fwe places goes where its offset falls
   on the host's page as the host maps it, its host pages its own; private
-  memory goes against its neighbours, in no shared mapping's host page. A
+  memory goes against its neighbours, in no shared mapping's host page.
+  A program goes at the offset within a host page that starts one where
+  its memory is writable from for its whole run (the end of its
+  `PT_GNU_RELRO`, else its first writable segment), so that its data
+  shares no host page with memory made read-only. A
   shared mapping made of several pieces of a file reserves its range as
   shared memory placed so (`Platform::shared_reservations`).
 - **`vfork`:** the child shares the host pages the guest's memory is in

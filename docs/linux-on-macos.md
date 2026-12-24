@@ -1148,7 +1148,11 @@ from, as Linux can return; any other such call fails with `EINVAL`.
   - `AT_PAGESZ` is 4096, and the address space is 39 bits (512 GiB), a
     configuration Linux on arm64 has: the program two thirds of the way
     up, the stack at the top, mappings placed down from below it, each
-    against the one before, as Linux places them.
+    against the one before, as Linux places them. Of the 4 KiB offsets
+    within a host page the program's alignment allows, it takes the one
+    that starts a host page where its memory is writable from for good
+    (the end of `PT_GNU_RELRO`), so that its data shares no host page
+    with memory it makes read-only.
   - Each 16 KiB host page holds four guest pages. Private memory
     (anonymous, or a file's, copied in from any 4 KiB offset) is fwe's
     own; a shared mapping (of a file or of shared memory) has its host

@@ -2294,15 +2294,15 @@ fn a_stopped_process_holds_no_shared_state() {
 }
 
 /// A program linked for 4 KiB pages runs natively with them: `AT_PAGESZ`
-/// 4096, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
+/// 4096, its data placed on host pages of its own, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
 /// other protections apart from its neighbours, their accesses (plain,
 /// atomic, exclusive, a `read`'s) as Linux makes them, a file mapped at a
 /// 4 KiB offset, code beside a page of other protections, a fork child's
 /// copy, shared mappings fwe places, a read-only file mapped shared, a
 /// private file mapping grown, and a vfork child's write
 /// (`guests/c/smallpages.c`); and a static PIE linked so, whose segments
-/// share one 16 KiB host page (read-only, code and data: no access on the
-/// host), its code run from there.
+/// share 16 KiB host pages with one another or with nothing (no access on
+/// the host), its code run from there.
 #[test]
 fn four_kib_pages_natively() {
     let hello = build_asm_as(
@@ -2321,7 +2321,7 @@ fn four_kib_pages_natively() {
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout(&out).ends_with("17 of 17 cases ok\n"), "{}{err}", stdout(&out));
+    assert!(stdout(&out).ends_with("18 of 18 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }

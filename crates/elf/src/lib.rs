@@ -34,6 +34,7 @@ pub const PT_PHDR: u32 = 6;
 pub const PT_TLS: u32 = 7;
 pub const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 pub const PT_GNU_STACK: u32 = 0x6474_e551;
+pub const PT_GNU_RELRO: u32 = 0x6474_e552;
 pub const PT_GNU_PROPERTY: u32 = 0x6474_e553;
 /// `GNU_PROPERTY_AARCH64_FEATURE_1_AND` bits: the binary is built for BTI
 /// (its indirect branch targets are landing pads), and for PAC.
@@ -417,6 +418,13 @@ impl<'a> Elf<'a> {
         (lo, hi)
     }
 
+    /// Where the memory the program makes read-only after its relocations
+    /// (`PT_GNU_RELRO`) ends, if it has such: its writable data past it
+    /// stays writable.
+    pub fn relro_end(&self) -> Option<u64> {
+        self.phdrs.iter().find(|ph| ph.kind == PT_GNU_RELRO).map(|ph| ph.vaddr + ph.memsz)
+    }
+
     /// Virtual address of the program header table once loaded, if the
     /// table is covered by a loadable segment.
     pub fn phdr_vaddr(&self) -> Option<u64> {
@@ -712,6 +720,25 @@ mod tests {
         assert_eq!(build_id(&d[..0x110]), None);
         let without = image(ET_DYN, &[load(PF_R, 0, 0, 0x200, 0x200)], 0x200);
         assert_eq!(build_id(&without), None);
+    }
+
+    /// The end of `PT_GNU_RELRO`, where there is one.
+    #[test]
+    fn reads_where_relro_ends() {
+        let relro = ProgramHeader {
+            kind: PT_GNU_RELRO,
+            flags: PF_R,
+            offset: 0x100,
+            vaddr: 0x10100,
+            filesz: 0x80,
+            memsz: 0x4f00,
+            align: 1,
+        };
+        let rw = load(PF_R | PF_W, 0x100, 0x10100, 0x100, 0x8000);
+        let d = image(ET_DYN, &[load(PF_R, 0, 0, 0x100, 0x100), rw, relro], 0x200);
+        assert_eq!(Elf::parse(&d).unwrap().relro_end(), Some(0x15000));
+        let d = image(ET_DYN, &[load(PF_R, 0, 0, 0x100, 0x100), rw], 0x200);
+        assert_eq!(Elf::parse(&d).unwrap().relro_end(), None);
     }
 
     #[test]
