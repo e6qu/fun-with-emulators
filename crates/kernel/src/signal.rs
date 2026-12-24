@@ -206,7 +206,10 @@ pub(crate) fn siginfo_parse(b: &[u8; 128]) -> (u64, SigInfo) {
 /// A `SIGIO` the host raised for an owned descriptor's readiness (one no
 /// process sent) is, as on Linux, the signal that descriptor's `F_SETSIG`
 /// chose, carrying the descriptor and its events (`POLL_IN` and the like);
-/// the host knows only `SIGIO`.
+/// the host knows only `SIGIO`. The signal is posted anew, for the
+/// process or a thread, and the threads that could take it are woken: the
+/// thread that routes it might block it, and its target might wait in a
+/// call that no signal of its own interrupts (verify/tla/RoutedSignal.tla).
 fn route_io_signal() {
     if thread::pending() & bit(signal::SIGIO) == 0 {
         return;
@@ -216,18 +219,19 @@ fn route_io_signal() {
     // descriptor's signal ([`crate::dnotify`]).
     if info.code == crate::dnotify::POLL_MSG && info.poll.is_none() {
         crate::dnotify::post(info.value as u32 as i32);
+        thread::wake_others(host::WAKE_SIGNAL);
         return;
     }
     // Only the host's own: another process's (a lease break's) names it.
     if info.code != signal::SI_KERNEL || info.pid != 0 {
-        thread::post_process(signal::SIGIO, info);
+        thread::post_process_waking(signal::SIGIO, info);
         return;
     }
     let Some((fd, sig, tid)) = crate::fdstate::io_signal() else {
         // The host's, for no descriptor set to signal now (one closed since
         // the event): Linux would send none.
         if crate::fdstate::any_async() {
-            thread::post_process(signal::SIGIO, info);
+            thread::post_process_waking(signal::SIGIO, info);
         }
         return;
     };
@@ -253,9 +257,15 @@ fn route_io_signal() {
     let info = SigInfo { code, poll: Some((fd, band)), ..SigInfo::default() };
     match tid {
         Some(t) => {
-            thread::post_thread(t, sig as u64, info);
+            if let Some(h) = thread::post_thread(t, sig as u64, info)
+                && t != thread::tid()
+                && h != 0 as libc::pthread_t
+            {
+                // SAFETY: [ffi] a registered thread of this process.
+                unsafe { libc::pthread_kill(h, host::WAKE_SIGNAL) };
+            }
         }
-        None => thread::post_process(sig as u64, info),
+        None => thread::post_process_waking(sig as u64, info),
     }
 }
 
@@ -622,6 +632,7 @@ pub fn restartable(nr: u64, args: &[u64; 6]) -> bool {
         | n::SENDMSG
         | n::OPENAT
         | n::OPENAT2
+        | n::TRUNCATE
         | n::IOCTL
         | n::FLOCK
         | n::FCNTL
