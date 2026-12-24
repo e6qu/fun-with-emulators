@@ -1446,7 +1446,7 @@ fn fork_entry_seen() -> String {
         _ => "its block",
     };
     format!(
-        " ({known} in the table now, {retired} of them retired); at its fork's way back, {} blocks known, its pc {found}",
+        " ({known} in the table now, {retired} of them retired, at its fork's way back {} blocks known, its pc {found})",
         FORKED_KNOWN.load(Ordering::Relaxed)
     )
 }

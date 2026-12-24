@@ -1331,8 +1331,47 @@ fn lap(k: usize) {
     });
 }
 
+/// For `FWE_TIMING`: the faults [`fault`] completed, by the guest's
+/// 4 KiB page and the program counter, each with how many there were, the
+/// instruction and its host page's parts' protections.
+static FAULT_SPOTS: Mutex<std::collections::BTreeMap<(u64, u64), FaultSpot>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// A place's faults in [`FAULT_SPOTS`]: how many, the instruction, and
+/// its host page's parts' protections.
+type FaultSpot = (u64, u32, [Option<u64>; 4]);
+
+/// A fault at `addr` by `insn` at `pc` noted in [`FAULT_SPOTS`].
+#[cold]
+fn note_fault(m: &Mem, addr: u64, insn: u32, pc: u64) {
+    let parts = m.parts(page_down(addr));
+    let mut spots = FAULT_SPOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let e = spots.entry((addr & !(PART - 1), pc)).or_insert((0, insn, parts));
+    e.0 += 1;
+}
+
+/// The places [`FAULT_SPOTS`] holds most faults of.
+fn fault_spots() -> String {
+    let spots = FAULT_SPOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut top: Vec<((u64, u64), FaultSpot)> = spots.iter().map(|(&k, &v)| (k, v)).collect();
+    top.sort_by_key(|&(_, (n, _, _))| std::cmp::Reverse(n));
+    let said: Vec<String> = top
+        .into_iter()
+        .take(8)
+        .map(|((at, pc), (n, insn, parts))| {
+            let parts: Vec<String> =
+                parts.iter().map(|p| p.map_or("-".into(), |v| v.to_string())).collect();
+            format!(
+                "{at:#x} from {pc:#x} ({insn:#010x}, its host page's parts {}) x{n}",
+                parts.join("/")
+            )
+        })
+        .collect();
+    said.join(", ")
+}
+
 /// For `FWE_TIMING`: the time `mmap` and `munmap` took by step, each
-/// step's mean, if any ran.
+/// step's mean, if any ran; and where the faults fwe completed were.
 pub fn counts() -> Option<String> {
     let steps: Vec<String> = STEPS
         .iter()
@@ -1342,8 +1381,14 @@ pub fn counts() -> Option<String> {
             (runs > 0).then(|| format!("{name} {} ns x{runs}", ns / runs))
         })
         .collect();
-    (!steps.is_empty())
-        .then(|| format!("4 KiB pages' memory calls by step, each's mean: {}", steps.join("; ")))
+    let faults = fault_spots();
+    (!steps.is_empty() || !faults.is_empty()).then(|| {
+        format!(
+            "4 KiB pages' memory calls by step, each's mean: {}; faults completed, the most: {}",
+            steps.join("; "),
+            if faults.is_empty() { "none" } else { &faults }
+        )
+    })
 }
 
 /// `t` for the translator, once [`MEM`] is let go ([`tell`]).
@@ -2169,6 +2214,9 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     }
     if let Some(done) = cache_maintenance(m, insn, regs) {
         return done;
+    }
+    if fwe_kernel::timing::on() {
+        note_fault(m, addr, insn, regs.pc);
     }
     let mut g = Guest { m: &*m };
     let done = MONITOR.with(|mon| memop::emulate(insn, regs, &mut g, &mut mon.borrow_mut(), zva));
