@@ -1244,6 +1244,11 @@ static LINKED_FOR_CHILDREN: AtomicU64 = AtomicU64::new(0);
 /// and the first [`FOR_CHILDREN`] counts.
 static FIRST_MADE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static FIRST_FOR_CHILDREN: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+/// For `FWE_TIMING`, in a fork child: the blocks known as it went back
+/// into its program ([`forked_entry`]), and what its `pc` had there: 0
+/// not looked up, 1 no block, 2 a retired one, 3 one it entered.
+static FORKED_KNOWN: AtomicU64 = AtomicU64::new(0);
+static FORKED_FOUND: AtomicU64 = AtomicU64::new(0);
 
 /// Program address `g` noted in `first` as the `n`th of its kind.
 fn note_first(first: &[AtomicU64; 16], n: u64, g: u64) {
@@ -1411,13 +1416,39 @@ pub fn counts() -> Option<String> {
             HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000
         ) + &entry_spots()
             + &format!(
-                "; the first blocks made at {}; the first made for fork children at {}",
+                "; the first blocks made at {}; the first made for fork children at {}{}",
                 firsts(&FIRST_MADE, TRANSLATED.load(Ordering::Relaxed)),
-                firsts(&FIRST_FOR_CHILDREN, FOR_CHILDREN.load(Ordering::Relaxed))
+                firsts(&FIRST_FOR_CHILDREN, FOR_CHILDREN.load(Ordering::Relaxed)),
+                fork_entry_seen()
             )
             + "; "
             + counted.as_deref().unwrap_or_default()
     })
+}
+
+/// For [`counts`]: of the first blocks made for fork children, how many
+/// are in the table now and how many of those retired; and, in a fork
+/// child, what [`forked_entry`] found.
+fn fork_entry_seen() -> String {
+    let s = state();
+    let n = (FOR_CHILDREN.load(Ordering::Relaxed) as usize).min(FIRST_FOR_CHILDREN.len());
+    let (mut known, mut retired) = (0, 0);
+    for a in &FIRST_FOR_CHILDREN[..n] {
+        if let Some(&i) = s.by_g.get(&a.load(Ordering::Relaxed)) {
+            known += 1;
+            retired += usize::from(s.blocks[i].retired);
+        }
+    }
+    let found = match FORKED_FOUND.load(Ordering::Relaxed) {
+        0 => return format!(" ({known} in the table now, {retired} of them retired)"),
+        1 => "no block",
+        2 => "a retired block",
+        _ => "its block",
+    };
+    format!(
+        " ({known} in the table now, {retired} of them retired); at its fork's way back, {} blocks known, its pc {found}",
+        FORKED_KNOWN.load(Ordering::Relaxed)
+    )
 }
 
 /// The entries by fetch taken most often ([`ENTRY_SPOTS`]): the target,
@@ -2194,6 +2225,11 @@ pub fn forked(s: &mut State) {
 /// has no translation: the child's fetch there makes it.
 pub fn forked_entry(pc: u64, x16_x17: (u64, u64)) -> Option<u64> {
     let s = hold();
+    if fwe_kernel::timing::on() {
+        FORKED_KNOWN.store(s.by_g.len() as u64, Ordering::Relaxed);
+        let found = s.by_g.get(&pc).map_or(1, |&i| if s.blocks[i].retired { 2 } else { 3 });
+        FORKED_FOUND.store(found, Ordering::Relaxed);
+    }
     let &i = s.by_g.get(&pc)?;
     let b = &s.blocks[i];
     if b.retired {
