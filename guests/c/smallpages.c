@@ -191,8 +191,8 @@ static unsigned long writable_from(void) {
 
 int main(void) {
     check("page size", getauxval(AT_PAGESZ) == PAGE, "AT_PAGESZ", getauxval(AT_PAGESZ));
-    unsigned long data = writable_from();
-    check("data on host pages of its own", data % HOST == 0, "from", data);
+    unsigned long writable = writable_from();
+    check("data on host pages of its own", writable % HOST == 0, "from", writable);
 
     /* One page replaced at a fixed place. */
     unsigned char *h = host_page();

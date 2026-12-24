@@ -18,6 +18,8 @@
 (*                                                                         *)
 (* Property: a request is answered, or refused with `ESRCH` (`Ends`).      *)
 (***************************************************************************)
+EXTENDS Naturals
+
 CONSTANT WakeOnEnd
 
 VARIABLES

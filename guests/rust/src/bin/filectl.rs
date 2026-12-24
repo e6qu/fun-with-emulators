@@ -212,8 +212,12 @@ fn main() {
         let kept = fcntl(fd, F_SETLEASE, F_WRLCK as i32);
         let pid = fork();
         if pid == 0 {
-            let act =
-                Sigaction { handler: on_alarm as usize, mask: [0; 16], flags: 0, restorer: 0 };
+            let act = Sigaction {
+                handler: on_alarm as *const () as usize,
+                mask: [0; 16],
+                flags: 0,
+                restorer: 0,
+            };
             sigaction(SIGALRM, &act, std::ptr::null_mut());
             alarm(1);
             let began = std::time::Instant::now();
