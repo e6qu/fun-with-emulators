@@ -420,6 +420,13 @@ BUDGETS = {
     # A fault the program's own handler steps past, held as a system call
     # is: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
+    # A program linked for 4 KiB pages: held to its 16 KiB counterparts'
+    # budgets. Its program is placed so its data starts a host page of its
+    # own, its fork child completing no faults (CI measures 2.3x, 2.1x
+    # and 1.9x).
+    "mmap+munmap, 4 KiB pages (ns)": 2.5,
+    "fork+exit+wait, 4 KiB pages (us)": 2.2,
+    "SIGSEGV handled, 4 KiB pages (us)": 2.0,
     # A small file's life on the disk, held as a call is; and a file used
     # as shared memory there, whose life holds a mapping made and let go
     # ("mmap+munmap"'s budget is 2.5x; CI measures 1.2-1.4x).

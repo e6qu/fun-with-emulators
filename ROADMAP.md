@@ -17,7 +17,7 @@ in [README.md](README.md#status); the current limitations, in
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | PRs 1, 2, 4, 5, 6 and 9 done; 3, 7, 8 and 10 left |
+| M6 Native speed and coverage | PRs 1, 2, 4, 5, 6, 9 and 10 done; 3, 7 and 8 left |
 | M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
 | M8 Virtual networking | Done |
 
@@ -56,6 +56,9 @@ in [README.md](README.md#status); the current limitations, in
 - **M6 PR 9 — Steady benchmarks:** rounds in turn until each row's ratio
   is known within 5%, each row's spread over the last ten runs on main
   beside it; every row with a native counterpart budgeted.
+- **M6 PR 10 — 4 KiB pages at the budgets:** a program linked for 4 KiB
+  pages within the budgets of `mmap`+`munmap`, `fork` + exit + wait and a
+  handled `SIGSEGV` at 16 KiB, its data placed on host pages of its own.
 - **M7 PR 1 — A display:** X11 programs on an X server on the Mac,
   Weston and Xwayland in the guest, checked by screenshot.
 - **M7 PR 2 — The GPU:** fwe's own Linux Vulkan driver, its commands run
@@ -160,9 +163,9 @@ Held in CI against the same work natively on the same runner
 |---|---|
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
 | git; SQLite; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency | 1.5× |
-| a handled `SIGSEGV`; Python's start-up; a JDK at work; Node.js; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
-| `fork` + exit + wait | 2.2× |
-| `mmap`+`munmap`; a `stat` through an image's layers; PostgreSQL | 2.5× |
+| a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a JDK at work; Node.js; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
+| `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
+| `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
 | thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
 | start-up; Chromium's page load | 4× |
@@ -206,16 +209,6 @@ with LuaJIT's and the translated-code rows holding.
 
 **Done when:** Chromium's page load and video frame each hold 1.5× Chrome
 for Testing on macOS, their budgets back from 4× and 3×.
-
-#### PR 10 — 4 KiB pages at the budgets
-
-- [ ] **A program with 4 KiB pages within the budgets of the same calls
-  at 16 KiB:** `mmap` + `munmap` (16–18× today), `fork` + exit + wait
-  (3.8–5.6×), a handled `SIGSEGV` (1.8–2.7×); these rows have no budget
-  until then.
-
-**Done when:** the three rows hold their 16 KiB counterparts' budgets in
-CI.
 
 #### PR 7 — Wine natively
 
