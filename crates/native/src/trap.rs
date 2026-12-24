@@ -1253,17 +1253,25 @@ pub fn takes_kill() {
 /// The host's own `SIGINFO` (Ctrl-T), which leaves no note, is no kill
 /// and is dropped. The protocol is verify/tla/ProcessEnd.tla's.
 extern "C" fn on_kill_relay(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
-    if !host::kill_relayed() {
+    let relayed = host::kill_relayed();
+    let takes = TAKES_KILL.load(std::sync::atomic::Ordering::SeqCst) && !in_fork_child();
+    let in_guest = guest_interrupted(ctx);
+    fwe_kernel::trace::note_raw(&[
+        ("kill relay landed: noted ", i64::from(relayed)),
+        (", taken as the guest's ", i64::from(takes)),
+        (", in the program's code ", i64::from(in_guest)),
+    ]);
+    if !relayed {
         return;
     }
-    if !TAKES_KILL.load(std::sync::atomic::Ordering::SeqCst) || in_fork_child() {
+    if !takes {
         fwe_kernel::procstore::kill_holding_nothing();
         return;
     }
     fwe_kernel::timing::signal(sig);
     // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
     let sent = || unsafe { host::signal_info(sig, info) };
-    take_async(sig, sent, ctx, guest_interrupted(ctx));
+    take_async(sig, sent, ctx, in_guest);
 }
 
 /// The body of [`on_async`], also used for a fault signal that was sent

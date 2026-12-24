@@ -343,7 +343,7 @@ jobs:
           an_address_space_keeps_its_waits_and_views_as_it_is_shared 1
           jit_code_runs_as_the_program_wrote_it 1
           poll_reports_no_urgent_data_for_pipes_and_sockets 1
-          a_stop_halts_every_thread_and_is_told_to_the_parent 1
+          a_stop_halts_every_thread_and_is_told_to_the_parent 4
           queued_signals_are_bounded_by_rlimit_sigpending 1
           unix_connect_to_a_full_queue_waits 1
           two_timers_of_one_standard_signal_both_fire 4

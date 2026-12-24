@@ -1587,7 +1587,11 @@ sequenceDiagram
     tracer's attach move on and wake (`signote::park_word`), taking the
     signals queued for it each time it looks.
   - A continue ends the stop, and so does an attach, whose `SIGSTOP` it
-    then stops for, traced. A `SIGKILL` ends it there as anywhere.
+    then stops for, traced. A `SIGKILL` ends it there as anywhere: its
+    relay, pending on the host, ends the sleep, and so does its posting
+    for the process by whichever thread the relay landed on, which moves
+    the word on, so a look between the two misses neither
+    ([verify/tla/StopKill.tla](../verify/tla/StopKill.tla)).
 - **A parent's `wait`** for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
   reports (`reaper::take_own_change`), woken by any `SIGCHLD`, whichever

@@ -385,6 +385,10 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
         if !stop_stands() {
             return;
         }
+        let noting = crate::trace::file().is_some();
+        if noting {
+            crate::trace::note_to_file(&format!("job stop of {sig} begins"));
+        }
         // Every other thread into fwe, where it waits for this one: one in
         // the program's code takes its signals under the kernel lock, one
         // in a host call ends it to take them so. The stop is told of (its
@@ -394,18 +398,30 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
         platform.wait_others_out_of_guest();
         crate::signote::job_stopped(sig);
         notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
+        if noting {
+            crate::trace::note_to_file("job stop: the others out of the program, told");
+        }
         loop {
-            // Read before what it guards: a continue or an attach after
-            // this changes it, and the wait below returns at once.
+            // Read before what it guards: a continue, an attach or a
+            // `SIGKILL` posted after this changes it, and the wait below
+            // returns at once (verify/tla/StopKill.tla).
             let seen = word.load(std::sync::atomic::Ordering::SeqCst);
             // An attach's SIGSTOP, queued, is taken here, whether or not
             // the wake signal that came with it was handled yet.
             take_notes();
             let pending = thread::pending();
             let attach = crate::ptrace::attach_waiting();
-            if crate::signote::continued(host::pid_now()) != at
+            let continued = crate::signote::continued(host::pid_now()) != at;
+            let relay = host::kill_relay_waits();
+            if noting {
+                crate::trace::note_to_file(&format!(
+                    "job stop: looked (word {seen}, continued {continued}, pending {pending:#x}, \
+                     relay waiting {relay}, attach {attach:?})"
+                ));
+            }
+            if continued
                 || pending & bit(signal::SIGKILL) != 0
-                || host::kill_relay_waits()
+                || relay
                 || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
             {
                 break;
@@ -426,6 +442,12 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
         crate::signote::job_continued(continued);
         if continued {
             notify_parent(fwe_abi::wait::CLD_CONTINUED, signal::SIGCONT as i32);
+        }
+        if noting {
+            crate::trace::note_to_file(&format!(
+                "job stop ends: continued {continued}, attached {seized}, pending {:#x}",
+                thread::pending()
+            ));
         }
     });
     seized

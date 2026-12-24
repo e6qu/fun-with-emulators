@@ -2370,10 +2370,15 @@ pub fn post_process(sig: u64, info: SigInfo) {
 /// [`crate::host::KILL_RELAY`]): pending for the process, whose first
 /// thread to come to it ends it, the others woken to come to it as this
 /// one next delivers ([`wake_others_if_asked`]), as Linux's `SIGKILL`
-/// reaches every thread. Async-signal-safe.
+/// reaches every thread. A stop of fwe's this process is in is woken to
+/// see it: the relay can land on another thread after the stop looked for
+/// it on the host, and before this posts it (verify/tla/StopKill.tla,
+/// `NudgeOnPost`). Async-signal-safe.
 pub fn post_kill(info: SigInfo) {
     PROCESS.post(signal::SIGKILL, info);
     HOT.with(|h| h.wake_others.set(true));
+    crate::signote::nudge_stopped(crate::host::pid_now());
+    crate::trace::note_raw(&[("SIGKILL pending for the process, from ", i64::from(info.pid))]);
 }
 
 /// From a thread of fwe's own (the reaper's watcher, the parent-death
