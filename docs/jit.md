@@ -484,10 +484,28 @@ flowchart TD
   retired (kept, found by no lookup, never linked), and each chunk
   holding no retired block is reused. The code is translated again as it
   runs.
-- **Fork and exec:** `fork` holds the translator's lock (`jit::hold`), and
-  the child maps each chunk's executable view again from its own copy of
-  the writable one (`jit::forked`); an in-place `execve` drops every
-  translation (`jit::reset`).
+- **Fork and exec:** `fork` holds the translator's lock (`jit::hold`).
+  The child's two views of each chunk are copies of their own, each with
+  the parent's words as the fork found them, so they hold the same words
+  until the child writes to the cache. Before its first write to a chunk,
+  or before it starts a thread, the child maps that chunk's executable
+  view again from its own copy of the writable one (`Chunk::own`,
+  `jit::own_views`). A child that writes nothing there maps nothing. An
+  in-place `execve` drops every translation (`jit::reset`).
+  - A fork child runs code its parent does not (the fork's other side, up
+    to its `exit` or `execve`), and its blocks go with it. So each child
+    notes the address of each block it makes, and of each way out it
+    links, in memory it shares with its parent (`jit::Noted`), and the
+    parent makes those blocks and links those ways out before its next
+    fork (`jit::before_fork`), from its own words, where it would run that
+    code. The children after the first find them made and linked: no way
+    out through fwe, no executable view mapped anew, and no copies of
+    their own of the pages of the tables and the code cache that the
+    blocks' entries and words are in.
+  - With 4 KiB pages, whose code always runs by translation, a fork child
+    goes back into its program at the translation of the fork's return
+    (`jit::forked_entry`, `trap::enter_guest_at`), where a jump to the
+    program's own non-executable page would fault and fetch it.
 
 ## Code that changes
 

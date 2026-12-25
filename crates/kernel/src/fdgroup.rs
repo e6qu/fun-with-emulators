@@ -715,8 +715,9 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
         drop(a);
         if send_to(&path, &0i32.to_ne_bytes(), &scm::host_rights(&fds)).is_err() {
             // The only copy, kept for the next asker or this process's own
-            // next call.
+            // next call, which a call waiting for it looks at again.
             adopted().push((n, serial, fds));
+            ADOPTED_CAME.notify_all();
             return;
         }
         if let Some(r) = record() {
@@ -730,6 +731,12 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
                 Ok(())
             });
         }
+        // A call waiting for it (`Kernel::fds_await_adopted`) looks again:
+        // the table lists this process its holder no more. (The list's lock
+        // taken after the change: a waiter either looks after it, or sleeps
+        // already and is woken: verify/tla/AdoptWait.tla.)
+        drop(adopted());
+        ADOPTED_CAME.notify_all();
         close_all(&fds);
         return;
     }

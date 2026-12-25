@@ -343,9 +343,10 @@ jobs:
           an_address_space_keeps_its_waits_and_views_as_it_is_shared 1
           jit_code_runs_as_the_program_wrote_it 1
           poll_reports_no_urgent_data_for_pipes_and_sockets 1
-          a_stop_halts_every_thread_and_is_told_to_the_parent 1
+          a_stop_halts_every_thread_and_is_told_to_the_parent 4
           queued_signals_are_bounded_by_rlimit_sigpending 1
           unix_connect_to_a_full_queue_waits 1
+          two_timers_of_one_standard_signal_both_fire 4
           debian_sqlite_runs_a_database 12
           EOF
           exit "$status"
@@ -923,7 +924,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: bench-linux
+      # With its debug information gathered (`target/release/fwe.dSYM`), so
+      # that the profiles name fwe's functions that link-time optimisation
+      # keeps out of its symbol table.
       - run: cargo build --release -p fwe
+        env:
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
       - run: clang -O2 -Wno-deprecated-declarations -o bench-mac guests/c/bench.c
       # The native side's programs: the clang release Alpine's root has,
       # the workloads' programs (tools/bench/run.py, BREW), an X server and

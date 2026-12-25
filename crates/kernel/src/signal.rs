@@ -10,7 +10,7 @@
 //! and recorded pending for the guest, with its sender, or takes the host's
 //! action where that is ignoring it or continuing. A default action that
 //! ends or stops the process is fwe's to take: a stop is fwe's, its parent
-//! told through its mailbox ([`job_stop`]), unless the parent is a process
+//! told through its mailbox ([`begin_group`], [`park`]), unless the parent is a process
 //! that is not fwe's and needs to see it stop on the host. The host never
 //! blocks a caught signal ([`caught`]): fwe keeps it pending while the
 //! guest blocks it. Signals with no host equivalent (`SIGSTKFLT`, `SIGPWR`, the
@@ -28,6 +28,7 @@ use crate::ids::HostPid;
 use crate::thread::{self, SigInfo};
 use crate::{HostSignal, Kernel, Platform, Regs, guest, host, uaccess};
 use fwe_abi::{Sigaction, Stack, err, errno, signal};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// `PSTATE.BTYPE` for a handler entered as if by `blr` (Linux's
 /// `PSR_BTYPE_C`).
@@ -206,7 +207,10 @@ pub(crate) fn siginfo_parse(b: &[u8; 128]) -> (u64, SigInfo) {
 /// A `SIGIO` the host raised for an owned descriptor's readiness (one no
 /// process sent) is, as on Linux, the signal that descriptor's `F_SETSIG`
 /// chose, carrying the descriptor and its events (`POLL_IN` and the like);
-/// the host knows only `SIGIO`.
+/// the host knows only `SIGIO`. The signal is posted anew, for the
+/// process or a thread, and the threads that could take it are woken: the
+/// thread that routes it might block it, and its target might wait in a
+/// call that no signal of its own interrupts (verify/tla/RoutedSignal.tla).
 fn route_io_signal() {
     if thread::pending() & bit(signal::SIGIO) == 0 {
         return;
@@ -216,18 +220,19 @@ fn route_io_signal() {
     // descriptor's signal ([`crate::dnotify`]).
     if info.code == crate::dnotify::POLL_MSG && info.poll.is_none() {
         crate::dnotify::post(info.value as u32 as i32);
+        thread::wake_others(host::WAKE_SIGNAL);
         return;
     }
     // Only the host's own: another process's (a lease break's) names it.
     if info.code != signal::SI_KERNEL || info.pid != 0 {
-        thread::post_process(signal::SIGIO, info);
+        thread::post_process_waking(signal::SIGIO, info);
         return;
     }
     let Some((fd, sig, tid)) = crate::fdstate::io_signal() else {
         // The host's, for no descriptor set to signal now (one closed since
         // the event): Linux would send none.
         if crate::fdstate::any_async() {
-            thread::post_process(signal::SIGIO, info);
+            thread::post_process_waking(signal::SIGIO, info);
         }
         return;
     };
@@ -253,9 +258,15 @@ fn route_io_signal() {
     let info = SigInfo { code, poll: Some((fd, band)), ..SigInfo::default() };
     match tid {
         Some(t) => {
-            thread::post_thread(t, sig as u64, info);
+            if let Some(h) = thread::post_thread(t, sig as u64, info)
+                && t != thread::tid()
+                && h != 0 as libc::pthread_t
+            {
+                // SAFETY: [ffi] a registered thread of this process.
+                unsafe { libc::pthread_kill(h, host::WAKE_SIGNAL) };
+            }
         }
-        None => thread::post_process(sig as u64, info),
+        None => thread::post_process_waking(sig as u64, info),
     }
 }
 
@@ -360,75 +371,299 @@ pub fn host_continued(sender: i32) -> bool {
     true
 }
 
-/// This process's job-control stop of signal `sig`, its default action
-/// ([`Kernel::deliver_step`]), taken where it holds nothing every
-/// process shares. fwe stops it here ([`crate::procreg::stops_in_fwe`]):
-/// every other thread waits for the kernel lock this one holds, this one
-/// sleeps until it is continued, killed or attached to by a tracer (whose
-/// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]),
-/// and its parent learns of it through fwe (an adopter, through its
-/// watcher). One whose parent is a living process that is not fwe's (the
-/// first process of a run, under a shell that needs to see it stop) stops
-/// on the host. Whether a tracer
-/// seized it meanwhile: its stop is then a group-stop of the tracer's.
-fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
-    if !crate::procreg::stops_in_fwe() {
-        if let Some(h) = host::signal_to_host(sig) {
-            crate::procstore::stop_holding_nothing(|| platform.stop_self(h));
-        }
-        return false;
+/// The process's job-control stop while it stands, as Linux's group stop
+/// (verify/tla/GroupStop.tla): its generation, whether it was told of
+/// ([`GROUP_TOLD`]) and its signal, `generation << 9 | told << 8 | sig`;
+/// 0 while none stands. The thread that takes the stop signal begins it
+/// under the kernel lock ([`begin_group`]); every other thread, as it next
+/// comes to its signals, parks too, each without the lock ([`park`]), so
+/// that each is attached to, continued and killed on its own, as Linux's.
+static GROUP: AtomicU64 = AtomicU64::new(0);
+/// [`GROUP`]'s bit: the stop told of to the parent.
+const GROUP_TOLD: u64 = 1 << 8;
+/// The generations of [`GROUP`] given out.
+static GROUP_GEN: AtomicU64 = AtomicU64::new(0);
+/// The continues this process had counted as its stop began
+/// ([`crate::signote::continued`]): one more ends it.
+static GROUP_AT: AtomicU64 = AtomicU64::new(0);
+/// The stop signal's `siginfo`, which a tracer's group-stop reports. Taken
+/// under the kernel lock only.
+// fork: taken under the kernel lock only, which a fork holds.
+static GROUP_INFO: std::sync::Mutex<Option<SigInfo>> = std::sync::Mutex::new(None);
+/// The turn of the stop's telling: its parent told of the stop, then of
+/// its continue, each once and in that order ([`tell_stopped`],
+/// [`end_group`]).
+static GROUP_TURN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The generation of the job-control stop this thread took part in
+    /// (parked in it, or stopped for its tracer as it began): a traced
+    /// thread its tracer resumes runs on in it, as Linux's does.
+    static JOINED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How the backend holds the program's code in a job-control stop, for
+/// the threads that take no signal meanwhile (a call made through the
+/// system-call gate that has nothing to deliver): it asks [`stop_entry`]
+/// at each entry while the stop holds.
+pub struct GuestHold {
+    /// Hold every thread at its next entry into the program's code until
+    /// `let_in`; returns at once.
+    pub hold: fn(),
+    /// Wait until no other thread runs the program's code but those
+    /// [`stop_entry`] let in ([`StopEntry::Enter`]), waking them.
+    pub wait_out: fn(),
+    /// The stop is over: every thread enters again.
+    pub let_in: fn(),
+}
+
+static GUEST_HOLD: std::sync::OnceLock<GuestHold> = std::sync::OnceLock::new();
+
+/// The backend holds the program's code in a job-control stop with `h`.
+pub fn set_guest_hold(h: GuestHold) {
+    let _ = GUEST_HOLD.set(h);
+}
+
+/// What a thread about to enter the program's code does while a
+/// job-control stop holds it ([`GuestHold::hold`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopEntry {
+    /// It enters: it is traced and took part in the stop, and its tracer
+    /// resumed it.
+    Enter,
+    /// It comes to its signals first, where it parks, stops for its tracer
+    /// or ends with the process.
+    Deliver,
+    /// It waits until it is let in: the stop is ending.
+    Wait,
+}
+
+/// [`StopEntry`] for this thread now. Async-signal-safe.
+pub fn stop_entry() -> StopEntry {
+    let g = GROUP.load(Ordering::SeqCst);
+    if g == 0 {
+        return StopEntry::Wait;
     }
-    let mut seized = false;
-    crate::procstore::stop_holding_nothing(|| {
-        let word = crate::signote::park_word();
-        let at = crate::signote::continued(host::pid_now());
-        if !stop_stands() {
-            return;
-        }
-        // Every other thread into fwe, where it waits for this one: one in
-        // the program's code takes its signals under the kernel lock, one
-        // in a host call ends it to take them so. The stop is told of (its
-        // parent's `wait` reads it) once none runs the program's code, as
-        // Linux tells of a group stop once every thread has stopped.
-        thread::wake_others(host::WAKE_SIGNAL);
-        platform.wait_others_out_of_guest();
-        crate::signote::job_stopped(sig);
-        notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
-        loop {
-            // Read before what it guards: a continue or an attach after
-            // this changes it, and the wait below returns at once.
-            let seen = word.load(std::sync::atomic::Ordering::SeqCst);
-            // An attach's SIGSTOP, queued, is taken here, whether or not
-            // the wake signal that came with it was handled yet.
-            take_notes();
-            let pending = thread::pending();
-            let attach = crate::ptrace::attach_waiting();
-            if crate::signote::continued(host::pid_now()) != at
-                || pending & bit(signal::SIGKILL) != 0
-                || host::kill_relay_waits()
-                || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
-            {
-                break;
-            }
-            if attach == Some(true) {
-                seized = true;
-                break;
-            }
-            crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
-        }
-        // The other threads back into the program's code (killed, they end
-        // with the process).
-        platform.others_into_guest();
-        // Killed, or attached to (the stop a tracer's from here): no
-        // continue to tell of.
-        let continued = crate::signote::continued(host::pid_now()) != at;
-        seized &= !continued;
-        crate::signote::job_continued(continued);
-        if continued {
-            notify_parent(fwe_abi::wait::CLD_CONTINUED, signal::SIGCONT as i32);
+    if crate::ptrace::traced() && JOINED.with(std::cell::Cell::get) == g >> 9 && !continued_since()
+    {
+        return StopEntry::Enter;
+    }
+    StopEntry::Deliver
+}
+
+/// Whether a job-control stop stands: each thread comes to its signals,
+/// with or without one pending.
+#[inline]
+pub fn group_stop_stands() -> bool {
+    GROUP.load(Ordering::Acquire) != 0
+}
+
+/// In a fork child: its parent's stop is not its. Async-signal-safe.
+pub(crate) fn forget_group() {
+    if GROUP.load(Ordering::Relaxed) != 0 {
+        GROUP.store(0, Ordering::SeqCst);
+    }
+    if GROUP_TURN.load(Ordering::Relaxed) {
+        GROUP_TURN.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whether this process was continued since its stop began.
+fn continued_since() -> bool {
+    crate::signote::continued(host::pid_now()) != GROUP_AT.load(Ordering::SeqCst)
+}
+
+/// Whether the stop of [`GROUP`] value `g` still stands.
+fn standing(g: u64) -> bool {
+    GROUP.load(Ordering::SeqCst) >> 9 == g >> 9
+}
+
+/// Run `f` in the turn of the stop's telling.
+fn in_turn(f: impl FnOnce()) {
+    while GROUP_TURN.swap(true, Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    f();
+    GROUP_TURN.store(false, Ordering::Release);
+}
+
+/// The stop of [`GROUP`] value `g`, if it stands, is told of: its parent
+/// learns of it through fwe (an adopter, through its watcher).
+fn tell_stopped(g: u64) {
+    in_turn(|| {
+        let now = GROUP.load(Ordering::SeqCst);
+        if now >> 9 == g >> 9 && now & GROUP_TOLD == 0 {
+            GROUP.store(now | GROUP_TOLD, Ordering::SeqCst);
+            crate::signote::job_stopped(g & 0xff);
+            notify_parent(fwe_abi::wait::CLD_STOPPED, (g & 0xff) as i32);
         }
     });
-    seized
+}
+
+/// The process was continued: the stop of [`GROUP`] value `g`, if it
+/// stands, ends, told of once (a stop not yet told of, told first), and
+/// every thread enters the program's code again.
+fn end_group(g: u64) {
+    let mut ended = false;
+    in_turn(|| {
+        let now = GROUP.load(Ordering::SeqCst);
+        if now >> 9 != g >> 9 {
+            return;
+        }
+        ended = true;
+        if now & GROUP_TOLD == 0 {
+            crate::signote::job_stopped(g & 0xff);
+            notify_parent(fwe_abi::wait::CLD_STOPPED, (g & 0xff) as i32);
+        }
+        GROUP.store(0, Ordering::SeqCst);
+        if let Some(h) = GUEST_HOLD.get() {
+            (h.let_in)();
+        }
+        crate::signote::job_continued(true);
+        notify_parent(fwe_abi::wait::CLD_CONTINUED, signal::SIGCONT as i32);
+    });
+    if ended && crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!(
+            "job stop ends: continued, on thread {}",
+            thread::tid()
+        ));
+    }
+}
+
+/// This process's job-control stop of signal `sig` (`info` its
+/// `siginfo`), its default action ([`Kernel::deliver_step`]), begun by
+/// this thread under the kernel lock: the program's code held, the stop
+/// published and every other thread woken to take part, this one to park
+/// ([`park`]). None if a continue came since `sig` was sent.
+fn begin_group(sig: u64, info: SigInfo) -> Option<Park> {
+    let at = crate::signote::continued(host::pid_now());
+    if !stop_stands() {
+        return None;
+    }
+    let generation = GROUP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let g = generation << 9 | (sig & 0xff);
+    *GROUP_INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
+    GROUP_AT.store(at, Ordering::SeqCst);
+    // Published before the hold: a thread held at its entry sees the stop,
+    // and comes to its signals to take part; one that entered before the
+    // hold is woken out of the program's code ([`GuestHold::wait_out`]).
+    GROUP.store(g, Ordering::SeqCst);
+    if let Some(h) = GUEST_HOLD.get() {
+        (h.hold)();
+    }
+    JOINED.with(|j| j.set(generation));
+    thread::wake_others(host::WAKE_SIGNAL);
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!(
+            "job stop of {sig} begins, on thread {}",
+            thread::tid()
+        ));
+    }
+    Some(Park { g, info, starter: true })
+}
+
+/// A thread's park in its process's job-control stop ([`park`]).
+pub(crate) struct Park {
+    /// The stop's [`GROUP`] value.
+    g: u64,
+    /// The stop signal's `siginfo`.
+    info: SigInfo,
+    /// The thread began it: it tells of the stop once no other thread runs
+    /// the program's code.
+    starter: bool,
+}
+
+/// What a thread in a job-control stop sees as it looks.
+enum Look {
+    /// Nothing for it: it stays parked.
+    Stay,
+    /// It comes to its signals: continued, killed, or attached to (the
+    /// tracer's `SIGSTOP` pending for it).
+    Leave,
+    /// Seized by a tracer: it stops for it, a group-stop.
+    Seized,
+}
+
+/// [`Look`] for this thread, in the stop of [`GROUP`] value `g`, read
+/// after the park word, so a change after the look moves the word on
+/// (verify/tla/StopKill.tla).
+fn look(g: u64) -> Look {
+    // An attach's SIGSTOP, queued, is taken here, whether or not the wake
+    // signal that came with it was handled yet.
+    take_notes();
+    let pending = thread::pending();
+    let attach = crate::ptrace::attach_waiting();
+    if !standing(g)
+        || continued_since()
+        || pending & bit(signal::SIGKILL) != 0
+        || host::kill_relay_waits()
+        || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
+    {
+        return Look::Leave;
+    }
+    if attach == Some(true) {
+        return Look::Seized;
+    }
+    Look::Stay
+}
+
+/// Park in the process's job-control stop, holding no lock: until it is
+/// continued, killed, or this thread attached to by a tracer (whose
+/// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]).
+/// The thread that began it first waits until no other runs the program's
+/// code, then tells of it, as Linux tells of a group stop once every
+/// thread has stopped. A tracer's group-stop to serve, if a tracer seized
+/// this thread meanwhile; else the thread comes to its signals again.
+pub(crate) fn park(p: Park) -> Option<Met> {
+    let sig = p.g & 0xff;
+    let noting = crate::trace::file().is_some();
+    if p.starter {
+        // Every other thread into fwe, where it parks as it comes to its
+        // signals: one in the program's code was woken to take them, one in
+        // a host call ends it to take them so.
+        if let Some(h) = GUEST_HOLD.get() {
+            (h.wait_out)();
+        }
+        tell_stopped(p.g);
+        if noting {
+            crate::trace::note_to_file("job stop: the others out of the program, told");
+        }
+    }
+    let word = crate::signote::park_word();
+    let seized = loop {
+        // Read before what it guards: a continue, an attach or a `SIGKILL`
+        // posted after this changes it, and the wait below returns at once
+        // (verify/tla/StopKill.tla).
+        let seen = word.load(Ordering::SeqCst);
+        let looked = look(p.g);
+        if noting {
+            crate::trace::note_to_file(&format!(
+                "job stop: thread {} looked (word {seen}, pending {:#x}, attach {}, {})",
+                thread::tid(),
+                thread::pending(),
+                crate::ptrace::attach_noted(),
+                match looked {
+                    Look::Stay => "stays",
+                    Look::Leave => "leaves",
+                    Look::Seized => "seized",
+                }
+            ));
+        }
+        match looked {
+            Look::Stay => {}
+            Look::Leave => break false,
+            Look::Seized => break true,
+        }
+        crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
+    };
+    if continued_since() {
+        end_group(p.g);
+        return None;
+    }
+    // Seized while stopped: the stop goes on as a group-stop its tracer
+    // sees.
+    (seized && crate::ptrace::attached(sig))
+        .then(|| Met::Trace { stop: crate::ptrace::Stop::group(sig, p.info), then: Then::Raise })
 }
 
 /// Tell this process's parent (one of fwe's) that it stopped or continued
@@ -454,8 +689,12 @@ fn notify_parent(code: i32, status: i32) {
 /// child's stop or continue (`SIGCHLD` with `CLD_STOPPED` or
 /// `CLD_CONTINUED`) for its `wait`, which is woken, as a signal unless the
 /// process asked for none of those ([`host::sigchld_nocldstop`]) or
-/// ignores `SIGCHLD`. Async-signal-safe.
+/// ignores `SIGCHLD`. One for another thread, in a job-control stop,
+/// moves the park word on after it is posted: that thread might have
+/// looked before it was, and sleeps on the word ([`park`];
+/// verify/tla/GroupStop.tla, `DrainWakes`). Async-signal-safe.
 pub fn take_notes() {
+    let mut others = false;
     crate::signote::drain(|lsig, note| {
         let info = host::sent_info(lsig, note);
         if lsig == signal::SIGCHLD {
@@ -472,10 +711,14 @@ pub fn take_notes() {
         match crate::ids::Tid::new(note.tid) {
             Some(t) => {
                 thread::post_directed(t, lsig, info);
+                others |= t.get() != thread::tid();
             }
             None => thread::post_landed(lsig, info),
         }
     });
+    if others && GROUP.load(Ordering::SeqCst) != 0 {
+        crate::signote::nudge_stopped(host::pid_now());
+    }
 }
 
 /// Whether Linux signal `sig` is relayed through the host: it has a host
@@ -600,6 +843,7 @@ pub fn restartable(nr: u64, args: &[u64; 6]) -> bool {
         | n::SENDMSG
         | n::OPENAT
         | n::OPENAT2
+        | n::TRUNCATE
         | n::IOCTL
         | n::FLOCK
         | n::FCNTL
@@ -841,19 +1085,27 @@ impl<P: Platform> Kernel<P> {
     #[cfg(test)]
     pub fn deliver_pending(&mut self, regs: &mut Regs) {
         let mut carried = None;
-        while let Some(met) = self.deliver_step(regs, carried.take()) {
-            let r = self.stop_held(regs, met.stop);
-            carried = met.after(r);
+        while let Some(mut met) = self.deliver_step(regs, carried.take()) {
+            carried = loop {
+                match met {
+                    Met::Trace { stop, then } => break then.after(self.stop_held(regs, stop)),
+                    Met::Park(p) => match park(p) {
+                        Some(m) => met = m,
+                        None => break None,
+                    },
+                }
+            };
         }
     }
 
     /// Act on the ready pending signals before returning to the guest:
     /// ignored ones are dropped, default actions are taken, and the first
     /// one with a handler enters it; `carried` first, a signal a tracer
-    /// already chose ([`Met::after`]). Ends a finished `rt_sigsuspend` by
+    /// already chose ([`Then::after`]). Ends a finished `rt_sigsuspend` by
     /// restoring the mask it replaced, if no handler did. A traced
-    /// thread's stop is not served here: it is returned, for the caller to
-    /// serve without the kernel and then go on with what follows it.
+    /// thread's stop, and a thread's park in a job-control stop, are not
+    /// served here: each is returned, for the caller to serve without the
+    /// kernel and then go on with what follows it.
     #[cfg_attr(
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -883,6 +1135,9 @@ impl<P: Platform> Kernel<P> {
             let (sig, info) = match carried.take() {
                 Some(c) => c,
                 None => {
+                    if let Some(met) = self.in_group_stop(regs) {
+                        return Some(met);
+                    }
                     let sig = thread::next_pending(!thread::mask());
                     if sig == 0 {
                         break;
@@ -899,7 +1154,7 @@ impl<P: Platform> Kernel<P> {
                     // guest.
                     if sig == signal::SIGSTOP && info.code == crate::ptrace::POKE_CODE {
                         if let Some(stop) = crate::ptrace::Stop::poked() {
-                            return Some(Met { stop, then: Then::Raise });
+                            return Some(Met::Trace { stop, then: Then::Raise });
                         }
                         continue;
                     }
@@ -909,7 +1164,7 @@ impl<P: Platform> Kernel<P> {
                         && (crate::ptrace::traced() || crate::ptrace::attached(sig))
                     {
                         let stop = crate::ptrace::Stop::signal(sig, info);
-                        return Some(Met { stop, then: Then::Deliver(sig) });
+                        return Some(Met::Trace { stop, then: Then::Deliver(sig) });
                     }
                     (sig, info)
                 }
@@ -942,14 +1197,22 @@ impl<P: Platform> Kernel<P> {
                     // and end.
                     signal::Default::Stop if crate::ptrace::traced() => {
                         let stop = crate::ptrace::Stop::group(sig, info);
-                        return Some(Met { stop, then: Then::Raise });
+                        return Some(Met::Trace { stop, then: Then::Raise });
                     }
-                    // Seized while stopped: the stop goes on as a
-                    // group-stop its tracer sees.
+                    // One whose parent is a living process that is not
+                    // fwe's (the first process of a run, under a shell that
+                    // needs to see it stop) stops on the host, where it
+                    // holds nothing every process shares; fwe stops the
+                    // others ([`crate::procreg::stops_in_fwe`]).
+                    signal::Default::Stop if !crate::procreg::stops_in_fwe() => {
+                        if let Some(h) = host::signal_to_host(sig) {
+                            let platform = &mut self.platform;
+                            crate::procstore::stop_holding_nothing(|| platform.stop_self(h));
+                        }
+                    }
                     signal::Default::Stop => {
-                        if job_stop(&mut self.platform, sig) && crate::ptrace::attached(sig) {
-                            let stop = crate::ptrace::Stop::group(sig, info);
-                            return Some(Met { stop, then: Then::Raise });
+                        if let Some(park) = begin_group(sig, info) {
+                            return Some(Met::Park(park));
                         }
                     }
                     signal::Default::Ignore | signal::Default::Continue => {}
@@ -968,6 +1231,48 @@ impl<P: Platform> Kernel<P> {
             thread::set_mask(mask);
         }
         None
+    }
+
+    /// This thread, come to its signals while its process's job-control
+    /// stop stands: a `SIGKILL` ends the process first, a continue ends the
+    /// stop; else it takes part in the stop, which holds its other signals
+    /// until then (verify/tla/GroupStop.tla). A traced thread stops for its
+    /// tracer once (a group-stop) and runs on once resumed; an untraced one
+    /// parks ([`park`]), but one a tracer attached to, which comes to the
+    /// tracer's `SIGSTOP` or is seized ([`look`]). None if it goes on to its
+    /// signals.
+    fn in_group_stop(&mut self, regs: &Regs) -> Option<Met> {
+        let g = GROUP.load(Ordering::SeqCst);
+        if g == 0 {
+            return None;
+        }
+        take_notes();
+        if thread::pending() & bit(signal::SIGKILL) != 0 {
+            self.terminate_with(signal::SIGKILL, Some(regs));
+        }
+        if continued_since() {
+            end_group(g);
+            return None;
+        }
+        let sig = g & 0xff;
+        let generation = g >> 9;
+        let info = || GROUP_INFO.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default();
+        if crate::ptrace::traced() {
+            if JOINED.with(|j| j.replace(generation)) == generation {
+                return None;
+            }
+            let stop = crate::ptrace::Stop::group(sig, info());
+            return Some(Met::Trace { stop, then: Then::Raise });
+        }
+        JOINED.with(|j| j.set(generation));
+        match look(g) {
+            Look::Stay => Some(Met::Park(Park { g, info: info(), starter: false })),
+            Look::Leave => None,
+            Look::Seized => crate::ptrace::attached(sig).then(|| Met::Trace {
+                stop: crate::ptrace::Stop::group(sig, info()),
+                then: Then::Raise,
+            }),
+        }
     }
 
     /// Terminate the process as killed by `sig`.
@@ -1670,15 +1975,17 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
     }
 }
 
-/// A tracer's stop met delivering signals ([`Kernel::deliver_step`]), and
-/// what follows it.
+/// A stop met delivering signals ([`Kernel::deliver_step`]), served
+/// without the kernel lock.
 #[must_use = "a stop is served"]
-pub(crate) struct Met {
-    pub(crate) stop: crate::ptrace::Stop,
-    then: Then,
+pub(crate) enum Met {
+    /// A tracer's stop, and what follows it.
+    Trace { stop: crate::ptrace::Stop, then: Then },
+    /// This thread's park in its process's job-control stop ([`park`]).
+    Park(Park),
 }
 
-enum Then {
+pub(crate) enum Then {
     /// A signal-delivery stop for this signal: the tracer chooses what is
     /// delivered.
     Deliver(u64),
@@ -1687,11 +1994,11 @@ enum Then {
     Raise,
 }
 
-impl Met {
+impl Then {
     /// After the stop, which the tracer ended with `r`: the signal to
     /// deliver next, before any other pending one.
     pub(crate) fn after(self, r: crate::ptrace::Resume) -> Option<(u64, SigInfo)> {
-        match self.then {
+        match self {
             Then::Deliver(sig) => crate::ptrace::chosen(sig, r),
             Then::Raise => {
                 crate::ptrace::raise_resumed(r);

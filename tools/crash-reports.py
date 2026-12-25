@@ -25,7 +25,12 @@ def main(paths):
         frames = [(imgs[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("imageOffset", 0))
                   for fr in th["frames"]]
         ex = r.get("exception", {})
-        note = "\n".join(line for lines in r.get("asi", {}).values() for line in lines)
+        # fwe's own note only: the host's libraries leave theirs too (a fork
+        # child's "crashed on child side of fork pre-exec"), whatever crashed.
+        exe = os.path.basename(r.get("procPath", "fwe"))
+        asi = r.get("asi", {})
+        note = "\n".join(line for name, lines in asi.items() if name == exe for line in lines)
+        others = "; ".join(line for name, lines in asi.items() if name != exe for line in lines)
         if any(s and "kill_self" in s for _, s, _ in frames):
             print(f"{f}: {ex.get('signal')}, the guest's (kill_self)")
             continue
@@ -37,7 +42,8 @@ def main(paths):
         if shown == 10:
             continue
         shown += 1
-        print(f"=== {f} (parent {r.get('parentProc')} {r.get('parentPid')})")
+        print(f"=== {f} (parent {r.get('parentProc')} {r.get('parentPid')})"
+              + (f", the host's note: {others}" if others else ""))
         print(ex, r.get("termination", {}).get("indicator"))
         print("state", {k: v for k, v in th.get("threadState", {}).items()
                         if k in ("pc", "lr", "sp", "far", "esr", "x")})

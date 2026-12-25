@@ -6,7 +6,7 @@
 (* `hold_others_out`, `exit_current_thread`; crates/kernel/src/            *)
 (* procstore.rs: `end_alone`, `end_holding_nothing`, `Holding::enter`;     *)
 (* crates/kernel/src/thread.rs: `post_kill`, `wake_others_if_asked`;       *)
-(* crates/native/src/quiesce.rs: `hold_out`, `enter`).                     *)
+(* crates/native/src/quiesce.rs: `hold_for_end`, `enter`).                 *)
 (*                                                                         *)
 (* A thread runs guest code, is in a call of fwe's, takes or holds a lock  *)
 (* of shared memory, goes back toward guest code (marked in it, then       *)

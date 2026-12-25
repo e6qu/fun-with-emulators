@@ -1148,7 +1148,11 @@ from, as Linux can return; any other such call fails with `EINVAL`.
   - `AT_PAGESZ` is 4096, and the address space is 39 bits (512 GiB), a
     configuration Linux on arm64 has: the program two thirds of the way
     up, the stack at the top, mappings placed down from below it, each
-    against the one before, as Linux places them.
+    against the one before, as Linux places them. Of the 4 KiB offsets
+    within a host page the program's alignment allows, it takes the one
+    that starts a host page where its memory is writable from for good
+    (the end of `PT_GNU_RELRO`), so that its data shares no host page
+    with memory it makes read-only.
   - Each 16 KiB host page holds four guest pages. Private memory
     (anonymous, or a file's, copied in from any 4 KiB offset) is fwe's
     own; a shared mapping (of a file or of shared memory) has its host
@@ -1161,8 +1165,8 @@ from, as Linux can return; any other such call fails with `EINVAL`.
     host page refuses faults, and fwe carries the instruction out (a
     load, store or atomic; an exclusive pair as a compare-and-swap) on a
     second view of the memory, then goes on past it.
-  - The second view, 4 TiB above, maps all of the guest's memory
-    readable and writable. fwe's copies of guest memory and the host
+  - The second view, 4 TiB above, maps the guest's memory readable and
+    writable, each host page as fwe first reaches into it. fwe's copies of guest memory and the host
     calls given guest buffers go through it, checked against the guest's
     own protections: a `read` into the read-only 4 KiB page beside a
     writable one fails with `EFAULT`.
@@ -3853,7 +3857,7 @@ Details: [/proc, /sys and /dev](#proc-sys-and-dev),
 | Mechanism | Status | Notes |
 |---|---|---|
 | `/proc/<pid>` | **emulated** | in the initial pid namespace only fwe's processes (another host process: its `stat` only) |
-| `stat`, `status`, `statm`, `io` | **host** with **emulated** | state, times and the resident set from the host; the size (`VmSize`) of the guest's mappings, ids, capabilities, tracer and seccomp from fwe; a process's own `status` (and its threads') with its signal sets (`SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) from fwe, another process's without them; `io` storage bytes only |
+| `stat`, `status`, `statm`, `io` | **host** with **emulated** | state, times and the resident set from the host; the size (`VmSize`) of the guest's mappings, ids, capabilities, tracer and seccomp from fwe; a process's `status` (and its threads') with its signal sets and the signals it holds against `RLIMIT_SIGPENDING` (`SigQ`, `SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) from fwe, another process's as that process tells them; `io` storage bytes only |
 | `cmdline`, `environ`, `auxv`, `maps`, `smaps`, `mem`, `fd`, `fdinfo`, `ns`, `cgroup`, `limits`, `mountinfo`, `cwd`, `root`, `task` | **emulated** | |
 | `uid_map`, `gid_map`, `setgroups` | **enforced** | |
 | `oom_score_adj`, `timerslack_ns` | **kept** | |

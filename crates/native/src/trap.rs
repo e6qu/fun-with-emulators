@@ -572,10 +572,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         b.ran = 1;
         b.seen = b.signals.load(SeqCst);
         let (pending, mask) = thread::state();
-        if pending & !mask != 0 {
+        if pending & !mask != 0 || !crate::quiesce::enter_at(b.slot) {
             return 1;
         }
-        crate::quiesce::enter_at(b.slot);
         return 0;
     }
     let nr = b.regs.x[8];
@@ -619,6 +618,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let regs = &mut b.regs;
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
     KERNEL.before_call(nr, &args);
+    if fwe_kernel::timing::on() {
+        mark_child_call(nr, "entered");
+    }
     let began = fwe_kernel::timing::guest_call_began();
     if untraced_clone {
         let a = if nr == CLONE {
@@ -658,6 +660,9 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         KERNEL.syscall(regs);
     }
     fwe_kernel::timing::guest_call_done(nr, began);
+    if fwe_kernel::timing::on() {
+        mark_child_call(nr, "returned");
+    }
     b.ran = 1;
     // A changed mask is the host thread's now (the guest's is in force in
     // its code): a signal it unblocks that is pending is seen below. (A
@@ -680,8 +685,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
             pending & !mask == 0
         };
     if plain_return {
-        crate::quiesce::enter_at(b.slot);
-        return 0;
+        return if crate::quiesce::enter_at(b.slot) { 0 } else { 1 };
     }
     // A signal's handler returned (`rt_sigreturn`): on where its frame
     // says, every register as it left them, by translation, rather than
@@ -691,9 +695,11 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         && thread::deliverable() == 0
         && let Some((t, g)) = crate::jit::resume(b.regs.pc)
     {
+        if !crate::quiesce::enter_at(b.slot) {
+            return 1;
+        }
         set_guest_x18(b.regs.x[18]);
         (b.jit_t, b.jit_g) = (t, g);
-        crate::quiesce::enter_at(b.slot);
         return 2;
     }
     1
@@ -741,9 +747,8 @@ extern "C" fn fwe_exit_call(b: *mut crate::gate::Block) -> u64 {
     b.seen = b.signals.load(SeqCst);
     let (pending, mask) = thread::state();
     match into {
-        Some((t, g)) if pending & !mask == 0 => {
+        Some((t, g)) if pending & !mask == 0 && crate::quiesce::enter_at(b.slot) => {
             (b.jit_t, b.jit_g) = (t, g);
-            crate::quiesce::enter_at(b.slot);
             0
         }
         _ => 1,
@@ -894,7 +899,7 @@ fn is_brk(word: u32) -> bool {
 /// otherwise wait for the thread's next system call.
 fn settle(regs: &mut Regs) {
     reblock();
-    if thread::deliverable() != 0 {
+    if thread::deliverable() != 0 || fwe_kernel::signal::group_stop_stands() {
         // Going on in a stub (past an `mrs` emulated in one) or in a
         // translation (a way out's target): a handler's frame holds the
         // program's state, as at the instruction fwe's code stands for. A
@@ -1247,17 +1252,25 @@ pub fn takes_kill() {
 /// The host's own `SIGINFO` (Ctrl-T), which leaves no note, is no kill
 /// and is dropped. The protocol is verify/tla/ProcessEnd.tla's.
 extern "C" fn on_kill_relay(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
-    if !host::kill_relayed() {
+    let relayed = host::kill_relayed();
+    let takes = TAKES_KILL.load(std::sync::atomic::Ordering::SeqCst) && !in_fork_child();
+    let in_guest = guest_interrupted(ctx);
+    fwe_kernel::trace::note_raw(&[
+        ("kill relay landed: noted ", i64::from(relayed)),
+        (", taken as the guest's ", i64::from(takes)),
+        (", in the program's code ", i64::from(in_guest)),
+    ]);
+    if !relayed {
         return;
     }
-    if !TAKES_KILL.load(std::sync::atomic::Ordering::SeqCst) || in_fork_child() {
+    if !takes {
         fwe_kernel::procstore::kill_holding_nothing();
         return;
     }
     fwe_kernel::timing::signal(sig);
     // SAFETY: [shared] `info` is valid for SA_SIGINFO handlers.
     let sent = || unsafe { host::signal_info(sig, info) };
-    take_async(sig, sent, ctx, guest_interrupted(ctx));
+    take_async(sig, sent, ctx, in_guest);
 }
 
 /// The body of [`on_async`], also used for a fault signal that was sent
@@ -1543,6 +1556,45 @@ const ESR_EC_INSTRUCTION_ABORT_LOWER: u32 = 0x20;
 /// The pid of a process forking, from before its host `fork` until its
 /// child is set up (in the child) or the fork has returned (in the
 /// parent); 0 otherwise.
+/// For `FWE_TIMING`: how many of a fork child's first system calls
+/// through the gate were marked ([`mark_child_call`]); none are marked
+/// in a process no fork made.
+static CHILD_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// How many of a fork child's first system calls [`mark_child_call`]
+/// marks.
+const CHILD_CALLS_MARKED: u32 = 8;
+
+/// For `FWE_TIMING`, in a fork child: its first system calls through the
+/// gate marked as each is `entered` and `returned`, so that its steps show
+/// the guest's run between them.
+pub fn mark_child_calls() {
+    CHILD_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For `FWE_TIMING`: system call `nr` `what` (entered, returned), marked
+/// if it is one of a fork child's first ([`mark_child_calls`]).
+#[cold]
+#[inline(never)]
+fn mark_child_call(nr: u64, what: &str) {
+    use std::io::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = CHILD_CALLS.load(Relaxed);
+    if n >= CHILD_CALLS_MARKED * 2 {
+        return;
+    }
+    CHILD_CALLS.store(n + 1, Relaxed);
+    // Made on the stack, as a mark is: no page written but the mark's.
+    let mut name = [0u8; 64];
+    let mut at = std::io::Cursor::new(&mut name[..]);
+    let call = fwe_abi::syscall_name(nr).unwrap_or("another");
+    let _ = write!(at, "fork child: {call} {what}");
+    let len = at.position() as usize;
+    fwe_kernel::timing::mark(
+        std::str::from_utf8(&name[..len]).unwrap_or("fork child: a system call"),
+    );
+}
+
 pub static FORKING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// A signal another process sent a fork child before it was set up (one
@@ -1930,7 +1982,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
 /// ([`crate::end_of_signal`]): its default action, unblocked, taken
 /// before the handler returns. A return would make for the program's code,
 /// which the end holds every thread out of, this one too
-/// ([`crate::quiesce::hold_out`]): the thread would wait there for good,
+/// ([`crate::quiesce::hold_for_end`]): the thread would wait there for good,
 /// its signal pending (verify/tla/ProcessEnd.tla, `DieAtOnce`).
 fn die_of_fault(sig: libc::c_int) -> ! {
     restore_default(sig);
@@ -2187,6 +2239,12 @@ pub fn install_thread_altstack() {
 pub fn install_handlers() {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::jit::configure();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fwe_kernel::signal::set_guest_hold(fwe_kernel::signal::GuestHold {
+        hold: crate::quiesce::hold,
+        wait_out: crate::quiesce::wait_out,
+        let_in: crate::quiesce::let_in,
+    });
     install_thread_altstack();
     note_host_code();
     install(libc::SIGTRAP, on_sigtrap);
@@ -2241,6 +2299,58 @@ pub unsafe extern "C" fn enter_guest_full(regs: *const Regs) -> ! {
         "ldr x29, [x0, #232]",
         "ldr x30, [x0, #240]",
         "ldr x16, [x0, #256]", // pc -> branch scratch
+        "str xzr, [x0, #256]", // the entry made ([`finish_entry`])
+        "ldr x1,  [x0, #8]",
+        "ldr x0,  [x0, #0]",
+        "br x16",
+    )
+}
+
+/// [`enter_guest_full`], but at `at` in place of `regs.pc`: a
+/// translation's saved entry (the program's `x16` and `x17` in their
+/// slots, which its words take back), so every register is the
+/// program's. A signal that lands before the jump is delivered at
+/// `regs.pc` ([`finish_entry`]), which the entry marks made as
+/// [`enter_guest_full`]'s does.
+///
+/// # Safety
+/// `regs` MUST point to a valid [`Regs`] describing a runnable guest
+/// context, and `at` MUST be the saved entry of the translation of its
+/// `pc`, with the program's `x16` and `x17` in their slots.
+#[unsafe(naked)]
+pub unsafe extern "C" fn enter_guest_at(regs: *const Regs, at: u64) -> ! {
+    core::arch::naked_asm!(
+        "mov x16, x1",        // the entry -> branch scratch
+        "ldr x1, [x0, #248]", // sp
+        "mov sp, x1",
+        "ldr x2,  [x0, #16]",
+        "ldr x3,  [x0, #24]",
+        "ldr x4,  [x0, #32]",
+        "ldr x5,  [x0, #40]",
+        "ldr x6,  [x0, #48]",
+        "ldr x7,  [x0, #56]",
+        "ldr x8,  [x0, #64]",
+        "ldr x9,  [x0, #72]",
+        "ldr x10, [x0, #80]",
+        "ldr x11, [x0, #88]",
+        "ldr x12, [x0, #96]",
+        "ldr x13, [x0, #104]",
+        "ldr x14, [x0, #112]",
+        "ldr x15, [x0, #120]",
+        "ldr x17, [x0, #136]",
+        "ldr x18, [x0, #144]",
+        "ldr x19, [x0, #152]",
+        "ldr x20, [x0, #160]",
+        "ldr x21, [x0, #168]",
+        "ldr x22, [x0, #176]",
+        "ldr x23, [x0, #184]",
+        "ldr x24, [x0, #192]",
+        "ldr x25, [x0, #200]",
+        "ldr x26, [x0, #208]",
+        "ldr x27, [x0, #216]",
+        "ldr x28, [x0, #224]",
+        "ldr x29, [x0, #232]",
+        "ldr x30, [x0, #240]",
         "str xzr, [x0, #256]", // the entry made ([`finish_entry`])
         "ldr x1,  [x0, #8]",
         "ldr x0,  [x0, #0]",

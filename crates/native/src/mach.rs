@@ -37,6 +37,10 @@ pub(crate) const VM_INHERIT_COPY: u32 = 1;
 pub(crate) const VM_INHERIT_NONE: u32 = 2;
 /// Read and write (`VM_PROT_DEFAULT`).
 pub(crate) const VM_PROT_DEFAULT: i32 = 3;
+/// Read, write and execute: as a maximum, with [`VM_INHERIT_COPY`] (the
+/// default inheritance), what makes anonymous memory's `mach_vm_map` a
+/// trap where any other is a Mach message.
+pub(crate) const VM_PROT_ALL: i32 = 7;
 /// `mach_make_memory_entry_64`: a new memory object, not one of a range.
 pub(crate) const MAP_MEM_NAMED_CREATE: i32 = 0x02_0000;
 

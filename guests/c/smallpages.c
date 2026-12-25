@@ -2,6 +2,9 @@
  * one on 4 KiB pages: fwe gives it 4 KiB pages on the Mac's 16 KiB ones.
  *   - AT_PAGESZ is 4096, and the program's segments are where it was
  *     linked to have them;
+ *   - the program placed so that where its memory is writable from for
+ *     good (the end of PT_GNU_RELRO, else its first writable segment)
+ *     starts a 16 KiB page: its data shares none with read-only memory;
  *   - one 4 KiB page of a mapping replaced at a fixed place, unmapped, made
  *     read-only or inaccessible, its neighbours in the same 16 KiB page
  *     keep their contents and protections: an access the neighbours allow
@@ -48,7 +51,19 @@ struct ksigaction {
 int sigaction(int sig, const struct ksigaction *act, struct ksigaction *old);
 #define SA_SIGINFO 4
 
+#define AT_PHDR 3
+#define AT_PHNUM 5
 #define AT_PAGESZ 6
+#define PT_LOAD 1
+#define PT_PHDR 6
+#define PT_GNU_RELRO 0x6474e552
+#define PF_W 2
+
+/* An ELF64 program header. */
+struct phdr {
+    unsigned int type, flags;
+    unsigned long offset, vaddr, paddr, filesz, memsz, align;
+};
 #define PROT_NONE 0
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -161,8 +176,23 @@ static int mixed_ok(unsigned char *h) {
     return h[0] == 0x55 && h[3 * PAGE + 7] == 0x66 && all(h + PAGE, 0x11, PAGE);
 }
 
+/* Where the program's memory is writable from for good, loaded: the end
+ * of PT_GNU_RELRO, else its first writable segment's start, as a page. */
+static unsigned long writable_from(void) {
+    const struct phdr *ph = (const struct phdr *)getauxval(AT_PHDR);
+    unsigned long n = getauxval(AT_PHNUM), bias = 0, relro = 0, rw = 0;
+    for (unsigned long i = 0; i < n; i++) {
+        if (ph[i].type == PT_PHDR) bias = (unsigned long)ph - ph[i].vaddr;
+        if (ph[i].type == PT_GNU_RELRO) relro = ph[i].vaddr + ph[i].memsz;
+        if (ph[i].type == PT_LOAD && ph[i].flags & PF_W && !rw) rw = ph[i].vaddr;
+    }
+    return (bias + (relro ? relro : rw)) & ~(PAGE - 1);
+}
+
 int main(void) {
     check("page size", getauxval(AT_PAGESZ) == PAGE, "AT_PAGESZ", getauxval(AT_PAGESZ));
+    unsigned long writable = writable_from();
+    check("data on host pages of its own", writable % HOST == 0, "from", writable);
 
     /* One page replaced at a fixed place. */
     unsigned char *h = host_page();

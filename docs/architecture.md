@@ -527,10 +527,33 @@ program, or of one, starts a fresh fwe.
 - **The host's pages** are made from the record after each change: a
   host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
   anonymous memory, contents copied in when its parts held different
-  memories), its protection (the parts' strictest, never executable;
+  memories) and its protection (the parts' strictest, never executable;
   none while an exclusive pair to a page of read-only and writable parts
-  is under way, `Mem::exclusive`), and its second view at `MIRROR` above
-  (`mach_vm_remap` of the same memory, inheritance none).
+  is under way, `Mem::exclusive`). A new host page is taken from the room
+  by the process's index of it alone (`room::claim_free`: the record is
+  all of the guest's memory, which no other process shares), with no
+  question to the host; one that is not the room's (fwe's own memory)
+  fails the call with `ENOMEM`, nothing changed. A host page of fwe's
+  own memory with no part left is held back, inaccessible
+  (`Mem::held_back`, 8 at most, the oldest the room's again past them):
+  free for the guest's next mapping, which makes it anew over itself.
+  So a mapping made and let go at once costs the host one protection
+  change and one map, where giving the page back to the room and taking
+  it again costs two maps, each of which takes one entry of the host's
+  map out and puts another in.
+- **The second view** of a host page, at `MIRROR` above (`mach_vm_remap`
+  of the same memory, inheritance none), is made as fwe first reaches
+  into the page: by the check of an access through it (`small::valid`),
+  by fwe's own writes of the guest's memory (a file's contents, zeros),
+  by an access it completes; it goes with the page (`Mem::viewed`). A
+  signal handler's access (another process's read of this one's memory,
+  `uaccess::reached`) makes one for itself alone where there is none,
+  `MEM` held. So a mapping made and let go that fwe never touches costs
+  the host one call each way, as at 16 KiB. The second view's place is
+  held from the start inaccessible at most (`Kept::Held`), one host
+  region for all of it that a fork copies nothing of: held at most
+  accessible, the host keeps it as a region of each 128 MiB, about 900
+  that each fork copies.
 - **Faults** in a host page whose protection is stricter than its part's
   are completed by `small::fault` with `crate::memop` on the second view,
   from `on_fault` after the translator's own check. One taken while
@@ -544,11 +567,17 @@ program, or of one, starts a fresh fwe.
   `MEM` is let go. Threads take `MEM` while they hold some of the
   kernel's locks (a futex word read under its table's lock), so a host
   `fork` takes it with them, all at once or not at all
-  (`fwe_kernel::forklock::register`), and the child makes its second view
-  again (`small::forked`).
+  (`fwe_kernel::forklock::register`). The child starts with no second
+  view, its place where its parent had one held inaccessible again, and
+  makes it as fwe reaches into the memory (`small::forked`), as for
+  memory made fresh: a child that touches little of it remaps little.
 - **Placement:** a shared mapping fwe places goes where its offset falls
   on the host's page as the host maps it, its host pages its own; private
-  memory goes against its neighbours, in no shared mapping's host page. A
+  memory goes against its neighbours, in no shared mapping's host page.
+  A program goes at the offset within a host page that starts one where
+  its memory is writable from for its whole run (the end of its
+  `PT_GNU_RELRO`, else its first writable segment), so that its data
+  shares no host page with memory made read-only. A
   shared mapping made of several pieces of a file reserves its range as
   shared memory placed so (`Platform::shared_reservations`).
 - **`vfork`:** the child shares the host pages the guest's memory is in
@@ -1511,30 +1540,31 @@ sequenceDiagram
     participant S as stopping thread
     participant M as its mailbox
     participant P as parent
-    S->>O: mark the stop, wake
-    O->>O: wait for the kernel lock<br/>S keeps, or the mark
+    S->>O: publish the stop, hold<br/>the program's code, wake
+    O->>M: each parks on park_word<br/>at its signals
     S->>S: wait until none runs<br/>the program's code
     S->>M: note the stop
     S->>P: SIGCHLD through<br/>the parent's mailbox
-    S->>M: sleep on park_word
-    Note over S,M: a continue or an<br/>attach wakes it
+    S->>M: park on park_word
+    Note over O,M: a continue, a kill or<br/>an attach wakes each
 ```
 
-- **The other threads:** each woken goes into fwe and waits for the
-  kernel lock the stopping thread keeps; one in a call that takes no lock
-  (a cache flush through the gate) waits on the stop's mark before it goes
-  back into the program's code (`quiesce::hold_out`). The mark is set
-  before the stopping thread looks for threads in the program's code, and
-  each thread marks itself there before it reads the mark, so none runs
-  the program's code through the stop
-  ([verify/tla/JobStop.tla](../verify/tla/JobStop.tla)).
-- **Where a process stops:** only where it takes the signal, at the end of
-  a call or in its handler, and only once none of its threads holds a
-  lock of shared memory (`procstore::Holding`: the process store's records
-  and areas, the file store's arenas, the shared records, the seqpacket
-  locks). A thread that holds none takes none meanwhile
-  (`procstore::stop_holding_nothing`). A fork child counts none of the
-  locks its parent held: a group member's child keeps its copy of the
+- **The other threads:** each woken comes to its signals (one in the
+  program's code in its wake's handler, one in a host call as the call
+  ends), where it sees the stop and parks, holding no lock, as the
+  stopping thread does (`signal::park`). One with nothing to deliver (a
+  call through the gate) is held at its entry into the program's code
+  (`quiesce::hold`), which sends it to its signals first. The stop is
+  published before the hold, and each thread marks itself in the
+  program's code before it reads the hold, so none runs the program's
+  code through the stop ([verify/tla/JobStop.tla](../verify/tla/JobStop.tla),
+  [verify/tla/GroupStop.tla](../verify/tla/GroupStop.tla)).
+- **Where a process stops:** only where each thread takes its signals, at
+  the end of a call or in its handler, where it holds no lock of shared
+  memory (`procstore::Holding`: the process store's records and areas,
+  the file store's arenas, the shared records, the seqpacket locks); one
+  that holds one goes on to let it go first. A fork child counts none of
+  the locks its parent held: a group member's child keeps its copy of the
   group's lock held for the parent (`keylock::Held::leave_held`), not as
   its own.
 - **`SIGSTOP` between fwe's processes** goes through the mailbox, dated by
@@ -1543,10 +1573,10 @@ sequenceDiagram
   count a pending stop signal was sent at is kept beside that count in the
   process's mailbox: a new process starts both afresh, an `execve` keeps
   both.
-- **The stop is fwe's** (`signal::job_stop`):
-  - The stopping thread wakes the others, which then wait for the kernel
-    lock it keeps (a thread in the program's code takes its wake under
-    that lock, one in a host call ends the call to).
+- **The stop is fwe's** (`signal::begin_group`, `signal::park`), as Linux's
+  group stop:
+  - The stopping thread publishes the stop under the kernel lock, holds
+    the program's code and wakes the others, then parks without the lock.
   - It waits until none of them runs the program's code (each thread's
     flag of `crates/native/src/quiesce.rs`), waking again any still
     there: Linux tells of a group stop only once every thread has
@@ -1554,11 +1584,24 @@ sequenceDiagram
   - It notes the stop in its mailbox (its signal, and a count of stops and
     of continues, which a `wait` takes each once) and tells its parent
     with `SIGCHLD` through the parent's mailbox.
-  - It sleeps on a word of its mailbox that every continue and every
-    tracer's attach move on and wake (`signote::park_word`), taking the
-    signals queued for it each time it looks.
-  - A continue ends the stop, and so does an attach, whose `SIGSTOP` it
-    then stops for, traced. A `SIGKILL` ends it there as anywhere.
+  - Each thread sleeps on a word of its mailbox that every continue, every
+    `SIGKILL` and every tracer's attach move on and wake
+    (`signote::park_word`), taking the signals queued for the process
+    each time it looks. One thread takes the queue out at a time, and one
+    that posts a signal to another thread moves the word on after it, so
+    a thread whose look came while another took its signal out wakes to
+    see it.
+  - A continue ends the stop: the first thread to see it lets every
+    thread back into the program's code and tells the parent, once. A
+    tracer's attach takes only its thread out of the stop, which then
+    stops for the tracer's `SIGSTOP` (or, seized, a group-stop), and runs
+    on once resumed; the others stay stopped. A thread traced as the stop
+    begins stops for its tracer once, a group-stop. A `SIGKILL` ends the
+    process from the stop as from anywhere: its relay, pending on the
+    host, ends the sleep, and so does its posting for the process by
+    whichever thread the relay landed on, which moves the word on, so a
+    look between the two misses neither
+    ([verify/tla/StopKill.tla](../verify/tla/StopKill.tla)).
 - **A parent's `wait`** for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
   reports (`reaper::take_own_change`), woken by any `SIGCHLD`, whichever
@@ -1567,7 +1610,9 @@ sequenceDiagram
 - **Host stops:** only a process whose parent is a living process that is
   not fwe's (the first of a run, under a shell that needs to see it stop)
   stops on the host, which then ends the stop at the host's `SIGCONT`
-  alone. macOS's own stop can leave a process suspended though shown as
+  alone, once none of its threads holds a lock of shared memory (a thread
+  that holds none takes none meanwhile, `procstore::stop_holding_nothing`).
+  macOS's own stop can leave a process suspended though shown as
   running when a `SIGCONT` comes as it stops (macOS sets the process
   stopped before it suspends it).
 - **The host's `SIGCONT`** is caught: one from a process that is not fwe's
@@ -1688,11 +1733,13 @@ The rest:
   instruction can go next (a branch's target and the next instruction, a
   register's address), stops when one is hit, and puts the instructions
   back.
-- **Attaching** makes the target's mailbox and sends it `SIGSTOP` as
-  fwe's; the target starts being traced as it takes it. A target in a
-  job-control stop starts being traced there, without being continued:
-  its stop goes on as one its tracer sees (the `SIGSTOP`'s stop for an
-  attach, `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
+- **Attaching** makes the target's mailbox and sends `SIGSTOP` as fwe's
+  to the thread attached to (a process's main thread, for an attach of
+  the process, as Linux sends it to the task); the target starts being
+  traced as it takes it. A thread of a process in a job-control stop
+  starts being traced there, the others stopped still: its stop goes on
+  as one its tracer sees (the `SIGSTOP`'s stop for an attach,
+  `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
   continue. Only a process of fwe's can be traced.
 - **A tracer that ends** leaves its tracees detached: a stop its `wait`
   took goes on with no signal, one it did not take with the signal it was
@@ -2053,9 +2100,14 @@ and of the cgroup tree.
   Anything else is stale, so a handle never reaches past the guest's
   view.
 - **Leases** (`crates/kernel/src/leases.rs`): a record all fwe processes
-  share. An open or truncation that conflicts with a lease signals its
-  holder and waits until the lease is released or downgraded, or for
-  `fs.lease-break-time` seconds (`EWOULDBLOCK` if non-blocking).
+  share. An open or truncation that conflicts with a lease, as its holder
+  has it, signals its holder and waits until the lease is released or
+  downgraded, or for `fs.lease-break-time` seconds, after which the lease
+  becomes what the break makes it (`EWOULDBLOCK` if non-blocking).
+  Meanwhile its holder changes it only to what the break makes it or
+  releases it (`EAGAIN` otherwise). A signal the opener takes ends the
+  wait with `EINTR`
+  ([LeaseBreak](../verify/tla/LeaseBreak.tla)).
 
 ### /proc and /sys
 
@@ -3644,17 +3696,17 @@ mark what holds in one backend only.
 ### Signal delivery and timing
 
 - Another process's `/proc/<pid>/status` (and its threads') lists no
-  signal sets (`SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) while it
-  is stopped (by the host, a job-control stop or a ptrace stop) or a
-  zombie, nor while it does not answer within two seconds (hung, or its
-  handlers held up): they are its own to tell, asked through its mailbox
-  and answered from its wake handler without a lock
-  (`procvm::remote_signals`).
+  signal sets (`SigQ`, `SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`,
+  `SigCgt`) while it is stopped (by the host, a job-control stop or a
+  ptrace stop) or a zombie, nor while it does not answer within two
+  seconds (hung, or its handlers held up): they are its own to tell,
+  asked through its mailbox and answered from its wake handler without a
+  lock (`procvm::remote_signals`).
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
-  all of a user's processes as Linux does. A process queues at most 4096
-  real-time signals whatever its limit. A process at its limit leaves
-  another's signals in its mailbox, so that sender gets `EAGAIN` only
-  once 64 more wait there.
+  all of a user's processes as Linux does, and so does `status`'s
+  `SigQ`. A process queues at most 4096 real-time signals whatever its
+  limit. A process at its limit leaves another's signals in its mailbox,
+  so that sender gets `EAGAIN` only once 64 more wait there.
 - A signal the host lacks reaches only fwe's processes (`EINVAL` to any
   other).
 - A blocked signal whose action the host applies (ignored, or a default

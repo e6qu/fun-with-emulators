@@ -420,6 +420,13 @@ BUDGETS = {
     # A fault the program's own handler steps past, held as a system call
     # is: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
+    # A program linked for 4 KiB pages: held to its 16 KiB counterparts'
+    # budgets. Its program is placed so its data starts a host page of its
+    # own, its fork child completing no faults (CI measures 2.3x, 2.1x
+    # and 1.9x).
+    "mmap+munmap, 4 KiB pages (ns)": 2.5,
+    "fork+exit+wait, 4 KiB pages (us)": 2.2,
+    "SIGSEGV handled, 4 KiB pages (us)": 2.0,
     # A small file's life on the disk, held as a call is; and a file used
     # as shared memory there, whose life holds a mapping made and let go
     # ("mmap+munmap"'s budget is 2.5x; CI measures 1.2-1.4x).
@@ -895,6 +902,22 @@ def micro(prefix, bench):
     return r
 
 
+def native_after(row, native, before, rounds=9):
+    """For the log: `native`'s rounds (a command printing one round's
+    figure), each taken right after one round of each of `before`'s (name,
+    command) in turn, `rounds` of each: what a native round's figure is
+    after each, as a row whose rounds are taken in turn with fwe's has
+    one of fwe's before each of its native ones."""
+    took = {name: [] for name, _ in before}
+    for _ in range(rounds):
+        for name, cmd in before:
+            subprocess.run(cmd, capture_output=True, check=True)
+            took[name].append(run_bench([], native[0], native[1:]))
+    print(f"{row}: native rounds by what ran just before each: " + "; ".join(
+        f"after {name} {statistics.median(t):.4g} ("
+        + ", ".join(f"{x:.4g}" for x in t) + ")" for name, t in took.items()), file=sys.stderr)
+
+
 def micro_4k(fwe, guest, native):
     """MICRO_4K's rows: `guest`, linked for 4 KiB pages, under fwe (`fwe`
     its command) and `native` natively, their rounds taken in turn."""
@@ -1114,6 +1137,42 @@ def macos(a):
             print(f"{name} (micro): fwe's counts: " + "; ".join(counts), file=sys.stderr)
             sampled(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(30 * n)])
             pcs(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(3 * n)])
+    # And the program linked for 4 KiB pages: where its mappings', forks'
+    # and handled faults' time goes under fwe (the host calls each guest
+    # call makes, a fork's steps, the samples).
+    for name, args, _ in MICRO_4K[2:]:
+        env = dict(os.environ, FWE_TIMING="1")
+        r = subprocess.run(fwe + [a.bench_4k] + args[:-1] + [str(int(args[-1]) // 10)],
+                           env=env, capture_output=True, text=True, errors="replace")
+        counts = [l.split("exit: ", 1)[1] for l in r.stderr.splitlines()
+                  if "system calls, by number" in l]
+        print(f"{name}, 4 KiB pages (micro): fwe's counts: " + "; ".join(counts[:1]),
+              file=sys.stderr)
+        # Its own translation as it ended (the first process's: all of
+        # its program runs by translation): its ways out through fwe.
+        lines = r.stderr.splitlines()
+        first = next((m.group(1) for l in lines if (m := re.match(r"\[fwe (\d+)\]", l))), None)
+        own = [l.split("exit: ", 1)[1] for l in lines
+               if l.startswith(f"[fwe {first}]") and "exit: JIT code:" in l]
+        if own:
+            print(f"{name}, 4 KiB pages (micro): its own {own[0][:900]}", file=sys.stderr)
+            print(f"{name}, 4 KiB pages (micro): its own{first_blocks(own[0])}", file=sys.stderr)
+        steps = [l.split("exit: ", 1)[1] for l in lines
+                 if l.startswith(f"[fwe {first}]") and "memory calls by step" in l]
+        if steps:
+            print(f"{name}, 4 KiB pages (micro): {steps[0].split(' +', 1)[0]}", file=sys.stderr)
+        pcs(f"{name}, 4 KiB pages (micro)", fwe + [a.bench_4k] + args)
+    phases("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "300"])
+    fork_copies("fork+exit+wait, 4 KiB pages (micro)", fwe + [a.bench_4k, "fork", "50"])
+    # The native rounds of both fork rows, each after a round of what
+    # comes before it there (fwe's, with 16 KiB or 4 KiB pages) or after
+    # a native one: whether that moves the native figure.
+    fork = ["fork", "200"]
+    native_after("fork+exit+wait (micro)", [a.native] + fork, [
+        ("fwe's round, 16 KiB pages", fwe + [a.bench] + fork),
+        ("fwe's round, 4 KiB pages", fwe + [a.bench_4k] + fork),
+        ("a native round", [a.native] + fork),
+    ])
     # And calls made side by side by threads: where they wait, under fwe
     # and natively.
     par = ["par", "fstat", "3", "300000"]
@@ -1624,8 +1683,8 @@ def round_profile(name, out, pids):
     fwes = {}
     for pid, rs in regions.items():
         r = next((r for r in rs if os.path.basename(r[2]) == "fwe"), None)
-        if r:
-            fwes[pid] = (r[0], r[2])
+        if r and image_base([rs], r[2]) is not None:
+            fwes[pid] = (image_base([rs], r[2]), r[2])
     names = {}
     for pid, (lo, exe) in fwes.items():
         if pid not in profiles:
@@ -1636,7 +1695,7 @@ def round_profile(name, out, pids):
         mine = sorted(pc for pc in pcs
                       if pc and in_region(regions[pid], pc, lambda r: r[2] == exe))
         if mine:
-            syms = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"]
+            syms = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{lo:#x}"]
                                   + [f"{pc:#x}" for pc in mine], capture_output=True,
                                   text=True, errors="replace").stdout.splitlines()
             for pc, sym in zip(mine, syms):
@@ -2252,7 +2311,8 @@ STUB_TAG = 241
 
 def host_regions(pid):
     """Process `pid`'s regions in address order, (start, end, path or "",
-    user tag, protection): empty once it has ended."""
+    user tag, protection, offset into what is mapped): empty once it has
+    ended."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
     buf = ctypes.create_string_buffer(REGION_SIZE)
     out = []
@@ -2260,12 +2320,46 @@ def host_regions(pid):
     while lib.proc_pidinfo(pid, REGION_INFO, ctypes.c_uint64(at), buf, REGION_SIZE) > 0:
         raw = buf.raw
         prot = struct.unpack_from("<I", raw, 0)[0]
+        offset = struct.unpack_from("<Q", raw, 16)[0]
         tag = struct.unpack_from("<I", raw, 32)[0]
         start, size = struct.unpack_from("<QQ", raw, 80)
         path = raw[248:].split(b"\0", 1)[0].decode(errors="replace")
-        out.append((start, start + size, path, tag, prot))
+        out.append((start, start + size, path, tag, prot, offset))
         at = start + size
     return out
+
+
+def host_region_pages(pid):
+    """Process `pid`'s regions' pages, by where each region starts: those
+    resident, those dirtied, how it is shared (the host's `SM_` mode: 1
+    copy-on-write, 2 private, 3 empty, 4 shared, 5 truly shared, 6 private
+    aliased, 7 shared aliased) and what a fork gives the child (its
+    `VM_INHERIT_` value: 0 shared, 1 copied, 2 none). A fork's time on the
+    host goes by them: it write-protects each copied region's resident
+    pages."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    buf = ctypes.create_string_buffer(REGION_SIZE)
+    out = {}
+    at = 0
+    while lib.proc_pidinfo(pid, REGION_INFO, ctypes.c_uint64(at), buf, REGION_SIZE) > 0:
+        raw = buf.raw
+        inherit = struct.unpack_from("<I", raw, 8)[0]
+        resident = struct.unpack_from("<I", raw, 36)[0]
+        dirtied = struct.unpack_from("<I", raw, 48)[0]
+        mode = struct.unpack_from("<I", raw, 60)[0]
+        start, size = struct.unpack_from("<QQ", raw, 80)
+        out[start] = (resident, dirtied, mode, inherit)
+        at = start + size
+    return out
+
+
+def image_base(looks, path):
+    """Where the image of file `path` begins in the regions of `looks`
+    (lists of [`host_regions`] of one image's life): its executable
+    mapping's address less its offset into the file, as `atos -l` takes
+    it. None when no look saw it mapped executable."""
+    return min((lo - off for regions in looks for lo, _, p, _, prot, off in regions
+                if p == path and prot & 4), default=None)
 
 
 def proc_name(pid):
@@ -2301,6 +2395,21 @@ def shared_cache_function(pc):
     return "shared cache"
 
 
+def debug_info(exe):
+    """What `atos` names `exe`'s functions from: its debug information
+    gathered beside it (`exe.dSYM`, of a build with `split-debuginfo =
+    "packed"`), which has those link-time optimisation keeps out of its
+    symbol table."""
+    # (Cargo's `fwe.dSYM` is that of the build's `deps/fwe-HASH`, its one
+    # file named so.)
+    where = os.path.join(f"{exe}.dSYM", "Contents", "Resources", "DWARF")
+    files = os.listdir(where) if os.path.isdir(where) else []
+    if len(files) != 1:
+        sys.exit(f"{where} holds {files}, not one file: the profiles need fwe built with "
+                 "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed")
+    return os.path.join(where, files[0])
+
+
 def cache_symbol(pc):
     """The function of the host's shared cache at `pc`, as this process's
     loader names it (the cache is at one address in every process), or
@@ -2311,7 +2420,26 @@ def cache_symbol(pc):
     return ""
 
 
-def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where, total):
+def atos_names(exe, pcs, image_at):
+    """`exe`'s functions at program counters `pcs`, named by `atos`
+    (`{pc: name}`), each from the base of the image it was in
+    (`image_at(pc)`, None for none): a process that started a fresh fwe
+    has had more than one, each at its own slide."""
+    groups = collections.defaultdict(list)
+    for pc in pcs:
+        base = image_at(pc)
+        if base is not None:
+            groups[base].append(pc)
+    names = {}
+    for base, group in groups.items():
+        syms = subprocess.run(["atos", "-o", debug_info(exe), "-l", f"{base:#x}"]
+                              + [f"{pc:#x}" for pc in group], capture_output=True, text=True,
+                              errors="replace").stdout.splitlines()
+        names.update(zip(group, (re.sub(r" \(in .*", "", sym).strip() for sym in syms)))
+    return names
+
+
+def breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, total):
     """[`pcs`]'s readings beyond the files: the kernel's most sampled
     stacks (`kstacks`, by thread), in all and in thread `busiest`, and the
     samples in `execname` by function, named by `atos` from the binary
@@ -2330,21 +2458,19 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where,
         print(f"{name}: thread {busiest}: kernel {n} samples: {name_frames(frames)}",
               file=sys.stderr)
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _ in regions
-                 if p and os.path.basename(p) == execname), None)
     mine = [(pc, n) for pc, n in counts if where(pc).startswith(f"{execname}+")]
-    if not exe or path is None or not mine:
+    if not exe or not mine:
         return
-    lo = base[path]
     mine.sort(key=lambda c: -c[1])
     mine = mine[:2000]
-    names = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc, _ in mine],
-                           capture_output=True, text=True, errors="replace").stdout.splitlines()
+    names = atos_names(exe, [pc for pc, _ in mine], image_at)
     funcs = collections.Counter()
-    for (_, n), sym in zip(mine, names):
-        funcs[re.sub(r" \(in .*", "", sym).strip()[:100]] += n
+    for pc, n in mine:
+        funcs[names.get(pc, "?")[:100]] += n
     top = "; ".join(f"{f} {n * 100 / total:.1f}%" for f, n in funcs.most_common(15))
     print(f"{name}: {execname} by function: {top}", file=sys.stderr)
+    for pc, n in mine[:4]:
+        hot_pc(name, exe, pc, n * 100 / total, image_at(pc))
     # The host's libraries' samples, named from the shared cache.
     libs = collections.Counter()
     for pc, n in counts:
@@ -2359,6 +2485,39 @@ def breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where,
                              errors="replace").stdout.strip() if dylib else ""
         named.append(f"{w} ({sym or '?'}) {n * 100 / total:.1f}%")
     print(f"{name}: host libraries: {'; '.join(named)}", file=sys.stderr)
+
+
+def first_blocks(report):
+    """Where the first blocks a JIT report's process made are, and the
+    first it made for its fork children (the end of its line, past what
+    the report's line shows)."""
+    m = re.search(r"; (the first blocks made at [^;]*; the first made for fork children at [^;]*)",
+                  report)
+    return f" {m.group(1)}" if m else ": no blocks' addresses"
+
+
+def hot_pc(name, exe, pc, share, base):
+    """One of `exe`'s hottest program counters (`pc`, `share` per cent of
+    the samples, its image at `base`): the functions inlined there, with
+    their lines (`atos -i`), and the instructions up to it and the one
+    after, as the binary has them."""
+    if base is None:
+        return
+    inlined = subprocess.run(["atos", "-i", "-o", debug_info(exe), "-l", f"{base:#x}", f"{pc:#x}"],
+                             capture_output=True, text=True, errors="replace").stdout.split("\n")
+    def frame(s):
+        # (`SYMBOL (in fwe) (FILE:LINE)`.)
+        m = re.match(r"(\S+)(?: \(in [^)]*\))?(?: \(([^)]*)\))?", s.strip())
+        return f"{rust_name(m.group(1))} {m.group(2) or ''}".strip() if m else s.strip()
+    chain = " < ".join(frame(s) for s in inlined if s.strip())
+    # (The binary's own address: its text from 0x100000000, unslid.)
+    at = pc - base + 0x100000000
+    words = subprocess.run(["objdump", "-d", "--no-show-raw-insn", f"--start-address={at - 24:#x}",
+                            f"--stop-address={at + 8:#x}", exe],
+                           capture_output=True, text=True, errors="replace").stdout
+    code = "; ".join(" ".join(line.split()) for line in words.splitlines()
+                     if re.match(r"\s*[0-9a-f]+:", line))
+    print(f"{name}: {share:.1f}% at {pc - base:#x}: {chain}; {code}", file=sys.stderr)
 
 
 def rust_name(sym):
@@ -2381,15 +2540,13 @@ def rust_name(sym):
     return "::".join(names[-2:]) or sym
 
 
-def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, base, where):
+def inclusive(name, execname, cmd, ustacks, busiest, samples, image_at, where):
     """Thread `busiest`'s samples in `execname` (fwe) by function with
     what it calls ([`pcs`]'s user stacks, `samples` the thread's in all),
     named by `atos` from the binary `cmd` ran: where fwe's own work goes,
     whichever of its functions the compiler merged into which."""
     exe = next((c for c in cmd if os.path.basename(c) == execname and os.path.isfile(c)), None)
-    path = next((p for regions in looks for _, _, p, _, _ in regions
-                 if p and os.path.basename(p) == execname), None)
-    if not exe or path is None or not samples:
+    if not exe or not samples:
         return
     # Frames as the sampler wrote them (addresses), or named
     # (`fwe`sym+0x10`).
@@ -2399,11 +2556,7 @@ def inclusive(name, execname, cmd, ustacks, busiest, samples, looks, base, where
                  or f.startswith("0x") and where(int(f, 16)).startswith(f"{execname}+")])
             for tid, n, frames in ustacks if tid == busiest]
     unique = sorted({f for _, fs in mine for f in fs if isinstance(f, int)})
-    names = subprocess.run(["atos", "-o", exe, "-l", f"{base[path]:#x}"]
-                           + [f"{pc:#x}" for pc in unique],
-                           capture_output=True, text=True,
-                           errors="replace").stdout.splitlines() if unique else []
-    func = {pc: re.sub(r" \(in .*", "", sym).strip() for pc, sym in zip(unique, names)}
+    func = atos_names(exe, unique, image_at)
     funcs = collections.Counter()
     for n, fs in mine:
         for f in {rust_name(func.get(f, "?") if isinstance(f, int) else f) for f in fs}:
@@ -2612,12 +2765,17 @@ def pcs(name, cmd, share=False, jit_map=None):
     # Its regions from when it runs fwe to its end, each look kept when it
     # differs from the last.
     looks = []
+    # The pages of the regions of the last look, for the fork rows
+    # ([`host_region_pages`]).
+    pages = {}
     while proc.poll() is None:
         if proc_name(proc.pid) == execname:
             regions = host_regions(proc.pid)
             # (A look its end cut short is not kept.)
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
+                if name.startswith("fork+exit+wait"):
+                    pages = host_region_pages(proc.pid) or pages
         time.sleep(0.01)
     # A run that failed is said: its profile is not the work's.
     run_ended(name, "profiled", proc.wait(timeout=300), output)
@@ -2649,12 +2807,41 @@ def pcs(name, cmd, share=False, jit_map=None):
     print(f"{name}: its regions looked at as they changed: {len(looks)} times"
           + (f", {len(looks[-1])} regions at the last" if looks else ""),
           file=sys.stderr)
-    # A file's offset from the lowest address it is mapped at.
-    base = {}
-    for regions in looks:
-        for lo, _, path, _, _ in regions:
-            if path:
-                base[path] = min(base.get(path, lo), lo)
+    # What the regions are (a host fork's time goes by them): the last
+    # look's, the most of a kind first (by file, tag, protection and size),
+    # with the span they lie in.
+    if looks:
+        kinds, spans = collections.Counter(), {}
+        for lo, hi, path, tag, prot, _ in looks[-1]:
+            k = (os.path.basename(path) or "anonymous", tag, prot, hi - lo)
+            kinds[k] += 1
+            s = spans.get(k, (lo, hi))
+            spans[k] = (min(s[0], lo), max(s[1], hi))
+        top = "; ".join(f"{n} of {k[0]} tag {k[1]} protection {k[2]} {k[3]:#x} bytes "
+                        f"in {spans[k][0]:#x}-{spans[k][1]:#x}"
+                        for k, n in kinds.most_common(8))
+        print(f"{name}: its regions at the last, by kind: {top}", file=sys.stderr)
+        # A fork copies them one by one: for the fork rows, each of them.
+        # Each with its pages resident and dirtied, how it is shared and
+        # what the child gets ([`host_region_pages`]): rN dN mN iN.
+        if name.startswith("fork+exit+wait"):
+            def held(lo):
+                r = pages.get(lo)
+                return f" r{r[0]} d{r[1]} m{r[2]} i{r[3]}" if r else ""
+            each = ", ".join(f"{lo:#x}-{hi:#x}/{tag}/{prot}{held(lo)}"
+                             + (f" {os.path.basename(path)}" if path else "")
+                             for lo, hi, path, tag, prot, _ in looks[-1])
+            print(f"{name}: its regions at the last: {each}", file=sys.stderr)
+            # The pages a fork write-protects: those resident in the regions
+            # it copies, by tag.
+            copied = collections.Counter()
+            for lo, _, _, tag, _, _ in looks[-1]:
+                r = pages.get(lo)
+                if r and r[3] == 1:
+                    copied[tag] += r[0]
+            top = ", ".join(f"tag {t}: {n}" for t, n in copied.most_common(10))
+            print(f"{name}: pages resident in the regions a fork copies, "
+                  f"{copied.total()}: {top}", file=sys.stderr)
     starts = [[r[0] for r in regions] for regions in looks]
 
     def region(pc):
@@ -2665,15 +2852,26 @@ def pcs(name, cmd, share=False, jit_map=None):
                 return regions[i]
         return None
 
+    def image_at(pc):
+        """The base of the image of the file mapped at `pc`, as the
+        latest look that saw it mapped had it ([`image_base`]): a process
+        that starts a fresh fwe maps it anew, at another slide."""
+        for regions, lows in zip(reversed(looks), reversed(starts)):
+            i = bisect.bisect_right(lows, pc) - 1
+            if i >= 0 and pc < regions[i][1]:
+                return image_base([regions], regions[i][2]) if regions[i][2] else None
+        return None
+
     def where(pc):
         if pc == 0:
             return "kernel"  # (No user program counter: in a system call.)
         r = region(pc)
         if r is None:
             return "unmapped"
-        lo, _, path, tag, _ = r
+        lo, _, path, tag, _, off = r
         if path:
-            return f"{os.path.basename(path)}+{pc - base[path]:#x}"
+            # (The offset into the file.)
+            return f"{os.path.basename(path)}+{pc - lo + off:#x}"
         if tag == SHARED_CACHE_TAG:
             return shared_cache_name(pc)
         return f"anonymous {lo:#x}+{pc - lo:#x}"
@@ -2704,7 +2902,7 @@ def pcs(name, cmd, share=False, jit_map=None):
     # What the kernel was doing, and fwe's samples by function: for
     # reading only, so a failure here is said and the run goes on.
     try:
-        breakdown(name, execname, cmd, counts, kstacks, busiest, looks, base, where, total)
+        breakdown(name, execname, cmd, counts, kstacks, busiest, image_at, where, total)
     except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
         print(f"{name}: no breakdown: {e!r}", file=sys.stderr)
     # The busiest threads', and any of the four busiest that runs mostly
@@ -2717,13 +2915,13 @@ def pcs(name, cmd, share=False, jit_map=None):
     ranked = sorted(threads.items(), key=lambda t: -t[1].total())
     for tid, pcs_of in ranked[:3] + [t for t in ranked[3:4] if outside(t[1])]:
         try:
-            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), looks, base, where)
+            inclusive(name, execname, cmd, ustacks, tid, pcs_of.total(), image_at, where)
         except Exception as e:  # noqa: BLE001 (any failure of the reading itself)
             print(f"{name}: no stacks by function: {e!r}", file=sys.stderr)
     # The unnamed regions most samples are in: their tag and protection.
     hot = {w for w, _ in by.most_common(8)}
     for regions in looks:
-        for lo, hi, path, tag, prot in regions:
+        for lo, hi, path, tag, prot, _ in regions:
             w = f"anonymous {lo:#x}"
             if not path and w in hot:
                 hot.discard(w)
@@ -2736,7 +2934,7 @@ def pcs(name, cmd, share=False, jit_map=None):
         return None
 
     def fwes(r):
-        _, _, path, tag, _ = r
+        _, _, path, tag, _, _ = r
         return (tag in (STUB_TAG, SHARED_CACHE_TAG)
                 or path.startswith(("/usr/lib/", "/System/"))
                 or os.path.basename(path) == "fwe")
@@ -2789,6 +2987,28 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+    # A later process's translation as it ended, its numbers whole (a
+    # fork child's: what it translated that its parent had not).
+    # (The mark is the step's it ends: "exit: JIT code: ...".)
+    jit = [l for l in r.stderr.splitlines() if re.match(r"\[fwe \d+\] timing: .*JIT code:", l)
+           and not l.startswith(f"[fwe {first}]")]
+    if jit:
+        print(f"{name}: the last other process's {jit[-1].split('timing: ', 1)[1][:900]}",
+              file=sys.stderr)
+        print(f"{name}: the last other process's{first_blocks(jit[-1])}", file=sys.stderr)
+    # A later process's own system calls and signals, and its 4 KiB pages'
+    # memory calls, faults completed and second views made, as it ended.
+    for kind in (r"exit: \d+ system calls", r"exit: 4 KiB pages' memory calls"):
+        theirs = [l for l in r.stderr.splitlines() if re.match(rf"\[fwe \d+\] timing: {kind}", l)
+                  and not l.startswith(f"[fwe {first}]")]
+        if theirs:
+            print(f"{name}: the last other process's {theirs[-1].split('timing: ', 1)[1][:1500]}",
+                  file=sys.stderr)
+    if jit:
+        mine = [l for l in r.stderr.splitlines() if l.startswith(f"[fwe {first}]")
+                and "JIT code:" in l]
+        if mine:
+            print(f"{name}: the first process's{first_blocks(mine[-1])}", file=sys.stderr)
 
 
 def fork_parts(name, cmd, native):
@@ -2944,15 +3164,16 @@ def fork_copies(name, cmd):
     log the pages its fork children copied or made (each a page written
     after the fork, and a fault), from fwe's `exit: fork copies:` marks:
     per child, those of fwe's own data by the statics on each (from `nm`),
-    and the others by memory tag. What a fork child writes is what makes
-    its fork cost more than a native one."""
+    and the others by memory tag and by the region they are in. What a
+    fork child writes is what makes its fork cost more than a native
+    one."""
     exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
     r = subprocess.run(cmd, env=dict(os.environ, FWE_TIMING="1", FWE_FORK_COPIES="1"),
                        capture_output=True, text=True, errors="replace")
-    ours, tags, n = collections.Counter(), collections.Counter(), 0
+    ours, tags, regions, n = collections.Counter(), collections.Counter(), collections.Counter(), 0
     for line in r.stderr.splitlines():
-        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
-                     line)
+        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)"
+                     r"(?:; by tag([^;]*))?(?:; by region(.*?))? \+\d+us", line)
         if not m:
             continue
         n += 1
@@ -2960,6 +3181,9 @@ def fork_copies(name, cmd):
         for t in (m.group(3) or "").split():
             tag, k = t.split(":")
             tags[int(tag)] += int(k)
+        for t in (m.group(4) or "").split():
+            region, k = t.rsplit(":", 1)
+            regions[region] += int(k)
     if not n or not exe:
         print(f"{name}: no fork copies reported", file=sys.stderr)
         return
@@ -2980,6 +3204,8 @@ def fork_copies(name, cmd):
           f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
     print(f"{name}: and by memory tag, per child: "
           + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
+    print(f"{name}: and by region (start-end/tag), per child, the most: "
+          + ", ".join(f"{r}: {k / n:.1f}" for r, k in regions.most_common(16)), file=sys.stderr)
 
 
 def sampled(name, cmd):

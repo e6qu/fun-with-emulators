@@ -8,8 +8,11 @@
 //! a read lease) breaks it: the holder is sent its signal (`SIGIO` by
 //! default, or the chosen one with the descriptor, as `POLL_MSG`), and the
 //! open waits until the holder lets the lease go or downgrades it, or until
-//! `fs.lease-break-time` seconds pass and it is taken away; a non-blocking
-//! open fails with `EWOULDBLOCK` instead, the break begun. Opens look at
+//! `fs.lease-break-time` seconds pass and the lease becomes what the break
+//! makes it; a non-blocking open fails with `EWOULDBLOCK` instead, the
+//! break begun. Until then the lease stands as its holder has it: an open
+//! is judged by that, not by what the break makes it, as Linux's
+//! `leases_conflict` (verify/tla/LeaseBreak.tla). Opens look at
 //! the record only while it holds a lease (their count, kept in the process
 //! store with every change of it).
 
@@ -29,7 +32,7 @@ struct Lease {
     /// The signal its holder chose (0: `SIGIO`).
     sig: u32,
     /// Being broken: what it becomes (`F_RDLCK`, or `F_UNLCK`), and
-    /// when it is taken away, in seconds since the epoch.
+    /// when it becomes that unasked, in seconds since the epoch.
     breaking: Option<(i16, u64)>,
 }
 
@@ -106,11 +109,18 @@ fn me() -> (i32, u64) {
     (pid.get(), crate::procreg::host_info(pid).map_or(0, |i| i.0))
 }
 
-/// Drop leases of ended processes and those whose break ran out.
+/// Drop leases of ended processes; one whose break ran out becomes what
+/// the break makes it (Linux's `time_out_leases`), gone if that is none.
 fn tidy(l: &mut Leases, now: u64) {
-    l.0.retain(|e| {
-        crate::procreg::alive_kept((e.pid, e.start)) && e.breaking.is_none_or(|(_, by)| by > now)
-    });
+    for e in &mut l.0 {
+        if let Some((to, by)) = e.breaking
+            && by <= now
+        {
+            e.kind = to;
+            e.breaking = None;
+        }
+    }
+    l.0.retain(|e| e.kind != fcntl::F_UNLCK && crate::procreg::alive_kept((e.pid, e.start)));
 }
 
 /// The lease descriptor `fd` holds, as `F_GETLEASE` reports it: while it
@@ -118,18 +128,17 @@ fn tidy(l: &mut Leases, now: u64) {
 pub fn get(fd: i32) -> i16 {
     let Some(r) = existing() else { return fcntl::F_UNLCK };
     let (pid, start) = me();
-    let now = now();
     r.get()
         .0
         .iter()
         .find(|e| e.pid == pid && e.start == start && e.fd == fd)
-        .filter(|e| e.breaking.is_none_or(|(_, by)| by > now))
         .map_or(fcntl::F_UNLCK, |e| e.breaking.map_or(e.kind, |(to, _)| to))
 }
 
 /// `F_SETLEASE` of `kind` on descriptor `fd` (of file `dev`, `ino`), the
-/// checks of the caller and its own descriptors made: while the lease is
-/// being broken, only to what it becomes (or below), else `EAGAIN`.
+/// checks of the caller and its own descriptors made. While the lease is
+/// being broken, it changes only to what the break makes it, or below
+/// (Linux's `lease_clear_pending`), else `EAGAIN`.
 pub fn set(fd: i32, dev: u64, ino: u64, kind: i16) -> Result<(), i32> {
     let r = record().ok_or(errno::ENOMEM)?;
     let (pid, start) = me();
@@ -149,6 +158,10 @@ pub fn set(fd: i32, dev: u64, ino: u64, kind: i16) -> Result<(), i32> {
             Some(i) => {
                 let e = &mut l.0[i];
                 if let Some((to, _)) = e.breaking {
+                    // The waiting opener conflicts with any lease but a
+                    // read one it opens to read: Linux's
+                    // `check_conflicting_open` counts its open
+                    // (verify/tla/LeaseBreak.tla, `Refuses`).
                     if to == fcntl::F_UNLCK || kind == fcntl::F_WRLCK {
                         return Err(errno::EAGAIN);
                     }
@@ -206,7 +219,10 @@ pub fn closed(fd: i32) {
 
 /// An open of file `dev`, `ino` (to write, or a truncation, if `write`) is
 /// about to happen: break the leases it conflicts with, and wait until they
-/// are let go, downgraded or taken away (`EWOULDBLOCK` if `nonblock`).
+/// are let go, downgraded or taken away (`EWOULDBLOCK` if `nonblock`). The
+/// wait ends for a signal the caller takes, a `SIGKILL` among them
+/// (`EINTR`, which a handler with `SA_RESTART` runs the call again for), as
+/// Linux's `break_lease` waits interruptibly (verify/tla/LeaseBreak.tla).
 pub fn break_for(dev: u64, ino: u64, write: bool, nonblock: bool) -> Result<(), i32> {
     let Some(r) = existing() else { return Ok(()) };
     if !r.get().0.iter().any(|e| e.dev == dev && e.ino == ino) {
@@ -222,22 +238,18 @@ pub fn break_for(dev: u64, ino: u64, write: bool, nonblock: bool) -> Result<(), 
             let mut pending = false;
             for e in l.0.iter_mut().filter(|e| e.dev == dev && e.ino == ino) {
                 let target = if write { fcntl::F_UNLCK } else { fcntl::F_RDLCK };
-                let kind = e.breaking.map_or(e.kind, |(to, _)| to);
-                let conflicts = kind == fcntl::F_WRLCK || (write && kind == fcntl::F_RDLCK);
+                // The lease as its holder has it, not what a break makes it.
+                let conflicts = e.kind == fcntl::F_WRLCK || (write && e.kind == fcntl::F_RDLCK);
                 if !conflicts {
                     continue;
                 }
                 pending = true;
-                match e.breaking {
-                    // Already being broken: to the lower of the two.
-                    Some((to, by)) => {
-                        let lower = if to == fcntl::F_UNLCK { to } else { target };
-                        e.breaking = Some((lower, by));
-                    }
-                    None => {
-                        e.breaking = Some((target, now + wait));
-                        signals.push((e.pid, e.sig, e.fd));
-                    }
+                // Broken already to as low: nothing more. Else (not being
+                // broken, or a writer where a downgrade is under way) the
+                // break, to the target, is begun and its holder told.
+                if e.breaking.is_none_or(|(to, _)| to != fcntl::F_UNLCK && to != target) {
+                    e.breaking = Some((target, now + wait));
+                    signals.push((e.pid, e.sig, e.fd));
                 }
             }
             Ok(pending)
@@ -250,6 +262,9 @@ pub fn break_for(dev: u64, ino: u64, write: bool, nonblock: bool) -> Result<(), 
         }
         if nonblock {
             return Err(errno::EWOULDBLOCK);
+        }
+        if crate::thread::wait_ends() {
+            return Err(errno::EINTR);
         }
         // An open waits for the lease's break, as Linux's sleeps.
         crate::procstore::guest_sleep(std::time::Duration::from_millis(10));

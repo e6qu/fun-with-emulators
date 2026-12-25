@@ -5,8 +5,9 @@
 //!
 //! macOS's crash reporter reads the note from each image's
 //! `__DATA,__crash_info` section, laid out as `CrashReporterClient.h`'s
-//! `crashreporter_annotations_t` of version 5: a message is a C string
-//! that lives until the process ends.
+//! `crashreporter_annotations_t` of version 5, eight 64-bit words (64
+//! bytes: a section of another size is not read): a message is a C
+//! string that lives until the process ends.
 
 use std::ffi::CString;
 use std::ptr::null_mut;
@@ -24,9 +25,11 @@ struct Annotations {
     backtrace: AtomicPtr<libc::c_char>,
     message2: AtomicPtr<libc::c_char>,
     thread: AtomicU64,
-    dialog_mode: u32,
-    abort_cause: u32,
+    dialog_mode: u64,
+    abort_cause: u64,
 }
+
+const _: () = assert!(std::mem::size_of::<Annotations>() == 64);
 
 #[used]
 #[unsafe(link_section = "__DATA,__crash_info")]

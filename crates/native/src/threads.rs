@@ -48,6 +48,9 @@ pub fn do_clone(parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
         return err(e);
     }
 
+    // A fork child's code cache its own before another thread runs from
+    // it.
+    crate::jit::own_views();
     let new = thread::alloc_tid();
     let tid = new.tid;
     // Traced from its start if the tracer follows new threads.

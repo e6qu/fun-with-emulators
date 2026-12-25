@@ -3049,6 +3049,306 @@ pub fn at_path<T>(
     }
 }
 
+/// What [`rename_at`] does about a file already at the new name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rename {
+    /// Replaces it, as `rename` does.
+    Replace,
+    /// Fails with `EEXIST` (Linux's `RENAME_NOREPLACE`), atomically.
+    NoReplace,
+    /// Swaps the two, both of which need to exist (`RENAME_EXCHANGE`).
+    Exchange,
+}
+
+/// Rename `on` in directory `od` to `nn` in `nd`, atomically in each
+/// mode: macOS's `renameatx_np` with `RENAME_EXCL` or `RENAME_SWAP`,
+/// Linux's `renameat2`. A filesystem that cannot is `EINVAL`, as on Linux.
+pub fn rename_at(
+    od: i32,
+    on: &std::ffi::CStr,
+    nd: i32,
+    nn: &std::ffi::CStr,
+    how: Rename,
+) -> Result<(), i32> {
+    #[cfg(target_os = "macos")]
+    let r = {
+        let flags = match how {
+            Rename::Replace => 0,
+            Rename::NoReplace => libc::RENAME_EXCL,
+            Rename::Exchange => libc::RENAME_SWAP,
+        };
+        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
+        unsafe { libc::renameatx_np(od, on.as_ptr(), nd, nn.as_ptr(), flags) }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let r = {
+        let flags: libc::c_uint = match how {
+            Rename::Replace => 0,
+            Rename::NoReplace => 1,
+            Rename::Exchange => 2,
+        };
+        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
+        let r =
+            unsafe { libc::syscall(libc::SYS_renameat2, od, on.as_ptr(), nd, nn.as_ptr(), flags) };
+        r as i32
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    match last_errno().raw() {
+        #[cfg(target_os = "macos")]
+        libc::ENOTSUP if how != Rename::Replace => Err(le::EINVAL),
+        e => Err(errno_to_linux(HostErrno::new(e))),
+    }
+}
+
+/// Make `dst` in directory `dst_dir` a copy of the regular file open as
+/// `src` that shares its blocks until either is written (an APFS clone),
+/// with its mode, flags and extended attributes. `EOPNOTSUPP` where the
+/// host cannot (another filesystem, or not macOS): the caller copies.
+pub fn clone_at(src: i32, dst_dir: i32, dst: &std::ffi::CStr) -> Result<(), i32> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: [ffi] a NUL-terminated name; the caller's descriptors.
+        if unsafe { libc::fclonefileat(src, dst_dir, dst.as_ptr(), 0) } == 0 {
+            return Ok(());
+        }
+        match last_errno().raw() {
+            libc::ENOTSUP | libc::EXDEV => Err(le::EOPNOTSUPP),
+            e => Err(errno_to_linux(HostErrno::new(e))),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (src, dst_dir, dst);
+        Err(le::EOPNOTSUPP)
+    }
+}
+
+/// [`clone_at`] of the regular file `src` in directory `src_dir` (not
+/// followed), never opened ([`crate::reclocks`]).
+pub fn clone_name_at(
+    src_dir: i32,
+    src: &std::ffi::CStr,
+    dst_dir: i32,
+    dst: &std::ffi::CStr,
+) -> Result<(), i32> {
+    #[cfg(target_os = "macos")]
+    {
+        /// `<sys/clonefile.h>`'s: a link itself, not what it leads to.
+        const CLONE_NOFOLLOW: u32 = 1;
+        // SAFETY: [ffi] NUL-terminated names in the caller's directories.
+        let r = unsafe {
+            libc::clonefileat(src_dir, src.as_ptr(), dst_dir, dst.as_ptr(), CLONE_NOFOLLOW)
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        match last_errno().raw() {
+            libc::ENOTSUP | libc::EXDEV => Err(le::EOPNOTSUPP),
+            e => Err(errno_to_linux(HostErrno::new(e))),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (src_dir, src, dst_dir, dst);
+        Err(le::EOPNOTSUPP)
+    }
+}
+
+/// The inaccessible room kept beside fwe's own stacks and shared memory
+/// ([`map_stack`], [`map_shared_guarded`]): a stack that overflows (a
+/// handler nested without bound, a guest thread's stack made with no guard
+/// of its own) faults in it, and its process ends, instead of writing over
+/// the next mapping, which might be memory every fwe process shares.
+pub const GUARD: usize = 64 << 10;
+
+/// A new stack of `size` bytes (a multiple of the host page) with
+/// [`GUARD`] inaccessible bytes below it, kept for the process's life: its
+/// lowest usable address, or `None` if the host has no room.
+pub fn map_stack(size: usize) -> Option<usize> {
+    let m = crate::hostmap::HostMap::anonymous(GUARD + size, libc::PROT_READ | libc::PROT_WRITE)
+        .ok()?;
+    // SAFETY: [ffi] the lowest part of the mapping just made, which nothing
+    // refers to yet, made inaccessible.
+    if unsafe { libc::mprotect(m.ptr(), GUARD, libc::PROT_NONE) } != 0 {
+        return None;
+    }
+    Some(m.keep() + GUARD)
+}
+
+/// A shared memory object mapped between two [`GUARD`]s of inaccessible
+/// room ([`map_shared_guarded`]), all of it unmapped when dropped.
+#[derive(Debug)]
+pub struct Guarded {
+    whole: crate::hostmap::HostMap,
+}
+
+impl Guarded {
+    /// The object's first byte.
+    pub fn addr(&self) -> usize {
+        self.whole.addr() + GUARD
+    }
+
+    /// Keep it for the process's life: the object's address.
+    pub fn keep(self) -> usize {
+        self.whole.keep() + GUARD
+    }
+}
+
+/// `size` bytes of shared memory object `fd`, read and written, mapped
+/// between two [`GUARD`]s of inaccessible room, or the host's error.
+pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
+    let whole = crate::hostmap::HostMap::anonymous(size + 2 * GUARD, libc::PROT_NONE)?;
+    whole.share_over(GUARD, size, fd)?;
+    Ok(Guarded { whole })
+}
+
+/// Run `f` with every signal blocked on the calling thread, its mask put
+/// back after. A thread `f` creates starts with them all blocked: one of
+/// fwe's own keeps them so (a guest's signal is a guest thread's to take),
+/// and a guest thread takes the guest's mask once its thread-local storage
+/// is made: a signal handled before then would have the host make that
+/// storage in the handler, in `malloc`, which the thread might already be
+/// in making it for the thread's own first access.
+pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
+    let _blocked = MaskGuard::set(&full_sigset());
+    f()
+}
+
+/// This process's host pid as the kernel has it now, asked each time: in
+/// a signal handler, which can run in a fork child before its
+/// `pthread_atfork` handlers have kept the child's own [`pid`] (or libc
+/// its own copy). Async-signal-safe.
+pub fn pid_now() -> HostPid {
+    #[cfg(target_os = "macos")]
+    // SAFETY: [ffi] the `getpid` system call (20), which cannot fail.
+    #[allow(deprecated)]
+    let p = unsafe { libc::syscall(20) } as libc::pid_t;
+    #[cfg(not(target_os = "macos"))]
+    let p = crate::host::sys::getpid();
+    // SAFETY: [ptr] a process's own pid is above 0.
+    unsafe { HostPid::new_unchecked(p) }
+}
+
+/// Whether the calling thread is its process's only host thread, as the
+/// host counts them.
+#[cfg(target_os = "macos")]
+pub fn only_thread() -> bool {
+    let mut info: libc::proc_taskinfo = crate::host::sys::zeroed();
+    let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: [ffi] a buffer of the size given.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid().get(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    n == size && info.pti_threadnum == 1
+}
+
+/// Another host than macOS, where fwe runs only the kernel's unit tests:
+/// a fork there takes every lock ([`crate::fork_locked`]).
+#[cfg(not(target_os = "macos"))]
+pub fn only_thread() -> bool {
+    false
+}
+
+/// This process's host pid, kept: asked of the host once, and by a fork
+/// child's `pthread_atfork` handler for the child's own.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn pid() -> HostPid {
+    let p = PID.load(std::sync::atomic::Ordering::Relaxed);
+    if p != 0 {
+        // SAFETY: [ptr] only a pid from `getpid` (above 0) is stored.
+        return unsafe { HostPid::new_unchecked(p) };
+    }
+    pid_asked()
+}
+
+/// [`pid`], not kept yet: asked of the host, and kept, the handler that
+/// keeps a fork child's registered (in the fork section, with it).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+#[inline(never)]
+fn pid_asked() -> HostPid {
+    use std::sync::atomic::Ordering::Relaxed;
+    static KEEP_CHILD: std::sync::Once = std::sync::Once::new();
+    KEEP_CHILD.call_once(|| {
+        #[cfg_attr(
+            target_os = "macos",
+            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+        )]
+        extern "C" fn keep_child() {
+            // Asked here, as the child starts, so that it never reads the
+            // registration's page or calls through `getpid`'s stub again.
+            PID.store(pid_now().get(), std::sync::atomic::Ordering::Relaxed);
+        }
+        // SAFETY: [ffi] registering a handler that only makes a system call and
+        // stores to an atomic.
+        unsafe { libc::pthread_atfork(None, None, Some(keep_child)) };
+    });
+    let p = crate::host::sys::getpid();
+    PID.store(p, Relaxed);
+    // SAFETY: [ptr] a process's own pid is above 0.
+    unsafe { HostPid::new_unchecked(p) }
+}
+
+static PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// fwe's effective user id on the host, kept: fwe never changes it. Safe in
+/// a signal handler.
+pub fn euid() -> u32 {
+    kept_id(&EUID, crate::host::sys::geteuid)
+}
+
+/// fwe's effective group id on the host, as [`euid`].
+pub fn egid() -> u32 {
+    kept_id(&EGID, crate::host::sys::getegid)
+}
+
+static EUID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static EGID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn kept_id(slot: &std::sync::atomic::AtomicU64, ask: impl FnOnce() -> u32) -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = slot.load(Relaxed);
+    if v != u64::MAX {
+        return v as u32;
+    }
+    let id = ask();
+    slot.store(u64::from(id), Relaxed);
+    id
+}
+
+/// Milliseconds on a monotonic clock that is cheap to read and coarse:
+/// for checks made at most so often on every call, where reading the
+/// precise clock costs more than the check (it does in a virtual machine).
+pub fn coarse_ms() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
+        }
+        // SAFETY: [ffi] plain host call; the approximate clock is read from
+        // memory the kernel keeps current.
+        unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC_RAW_APPROX) / 1_000_000 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3417,305 +3717,5 @@ mod tests {
         }
         std::fs::remove_dir_all(&base).unwrap();
         assert!(failed.is_empty(), "{} of 2000 opens failed: {:?}", failed.len(), failed.first());
-    }
-}
-
-/// What [`rename_at`] does about a file already at the new name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rename {
-    /// Replaces it, as `rename` does.
-    Replace,
-    /// Fails with `EEXIST` (Linux's `RENAME_NOREPLACE`), atomically.
-    NoReplace,
-    /// Swaps the two, both of which need to exist (`RENAME_EXCHANGE`).
-    Exchange,
-}
-
-/// Rename `on` in directory `od` to `nn` in `nd`, atomically in each
-/// mode: macOS's `renameatx_np` with `RENAME_EXCL` or `RENAME_SWAP`,
-/// Linux's `renameat2`. A filesystem that cannot is `EINVAL`, as on Linux.
-pub fn rename_at(
-    od: i32,
-    on: &std::ffi::CStr,
-    nd: i32,
-    nn: &std::ffi::CStr,
-    how: Rename,
-) -> Result<(), i32> {
-    #[cfg(target_os = "macos")]
-    let r = {
-        let flags = match how {
-            Rename::Replace => 0,
-            Rename::NoReplace => libc::RENAME_EXCL,
-            Rename::Exchange => libc::RENAME_SWAP,
-        };
-        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
-        unsafe { libc::renameatx_np(od, on.as_ptr(), nd, nn.as_ptr(), flags) }
-    };
-    #[cfg(not(target_os = "macos"))]
-    let r = {
-        let flags: libc::c_uint = match how {
-            Rename::Replace => 0,
-            Rename::NoReplace => 1,
-            Rename::Exchange => 2,
-        };
-        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
-        let r =
-            unsafe { libc::syscall(libc::SYS_renameat2, od, on.as_ptr(), nd, nn.as_ptr(), flags) };
-        r as i32
-    };
-    if r == 0 {
-        return Ok(());
-    }
-    match last_errno().raw() {
-        #[cfg(target_os = "macos")]
-        libc::ENOTSUP if how != Rename::Replace => Err(le::EINVAL),
-        e => Err(errno_to_linux(HostErrno::new(e))),
-    }
-}
-
-/// Make `dst` in directory `dst_dir` a copy of the regular file open as
-/// `src` that shares its blocks until either is written (an APFS clone),
-/// with its mode, flags and extended attributes. `EOPNOTSUPP` where the
-/// host cannot (another filesystem, or not macOS): the caller copies.
-pub fn clone_at(src: i32, dst_dir: i32, dst: &std::ffi::CStr) -> Result<(), i32> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: [ffi] a NUL-terminated name; the caller's descriptors.
-        if unsafe { libc::fclonefileat(src, dst_dir, dst.as_ptr(), 0) } == 0 {
-            return Ok(());
-        }
-        match last_errno().raw() {
-            libc::ENOTSUP | libc::EXDEV => Err(le::EOPNOTSUPP),
-            e => Err(errno_to_linux(HostErrno::new(e))),
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (src, dst_dir, dst);
-        Err(le::EOPNOTSUPP)
-    }
-}
-
-/// [`clone_at`] of the regular file `src` in directory `src_dir` (not
-/// followed), never opened ([`crate::reclocks`]).
-pub fn clone_name_at(
-    src_dir: i32,
-    src: &std::ffi::CStr,
-    dst_dir: i32,
-    dst: &std::ffi::CStr,
-) -> Result<(), i32> {
-    #[cfg(target_os = "macos")]
-    {
-        /// `<sys/clonefile.h>`'s: a link itself, not what it leads to.
-        const CLONE_NOFOLLOW: u32 = 1;
-        // SAFETY: [ffi] NUL-terminated names in the caller's directories.
-        let r = unsafe {
-            libc::clonefileat(src_dir, src.as_ptr(), dst_dir, dst.as_ptr(), CLONE_NOFOLLOW)
-        };
-        if r == 0 {
-            return Ok(());
-        }
-        match last_errno().raw() {
-            libc::ENOTSUP | libc::EXDEV => Err(le::EOPNOTSUPP),
-            e => Err(errno_to_linux(HostErrno::new(e))),
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (src_dir, src, dst_dir, dst);
-        Err(le::EOPNOTSUPP)
-    }
-}
-
-/// The inaccessible room kept beside fwe's own stacks and shared memory
-/// ([`map_stack`], [`map_shared_guarded`]): a stack that overflows (a
-/// handler nested without bound, a guest thread's stack made with no guard
-/// of its own) faults in it, and its process ends, instead of writing over
-/// the next mapping, which might be memory every fwe process shares.
-pub const GUARD: usize = 64 << 10;
-
-/// A new stack of `size` bytes (a multiple of the host page) with
-/// [`GUARD`] inaccessible bytes below it, kept for the process's life: its
-/// lowest usable address, or `None` if the host has no room.
-pub fn map_stack(size: usize) -> Option<usize> {
-    let m = crate::hostmap::HostMap::anonymous(GUARD + size, libc::PROT_READ | libc::PROT_WRITE)
-        .ok()?;
-    // SAFETY: [ffi] the lowest part of the mapping just made, which nothing
-    // refers to yet, made inaccessible.
-    if unsafe { libc::mprotect(m.ptr(), GUARD, libc::PROT_NONE) } != 0 {
-        return None;
-    }
-    Some(m.keep() + GUARD)
-}
-
-/// A shared memory object mapped between two [`GUARD`]s of inaccessible
-/// room ([`map_shared_guarded`]), all of it unmapped when dropped.
-#[derive(Debug)]
-pub struct Guarded {
-    whole: crate::hostmap::HostMap,
-}
-
-impl Guarded {
-    /// The object's first byte.
-    pub fn addr(&self) -> usize {
-        self.whole.addr() + GUARD
-    }
-
-    /// Keep it for the process's life: the object's address.
-    pub fn keep(self) -> usize {
-        self.whole.keep() + GUARD
-    }
-}
-
-/// `size` bytes of shared memory object `fd`, read and written, mapped
-/// between two [`GUARD`]s of inaccessible room, or the host's error.
-pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
-    let whole = crate::hostmap::HostMap::anonymous(size + 2 * GUARD, libc::PROT_NONE)?;
-    whole.share_over(GUARD, size, fd)?;
-    Ok(Guarded { whole })
-}
-
-/// Run `f` with every signal blocked on the calling thread, its mask put
-/// back after. A thread `f` creates starts with them all blocked: one of
-/// fwe's own keeps them so (a guest's signal is a guest thread's to take),
-/// and a guest thread takes the guest's mask once its thread-local storage
-/// is made: a signal handled before then would have the host make that
-/// storage in the handler, in `malloc`, which the thread might already be
-/// in making it for the thread's own first access.
-pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
-    let _blocked = MaskGuard::set(&full_sigset());
-    f()
-}
-
-/// This process's host pid as the kernel has it now, asked each time: in
-/// a signal handler, which can run in a fork child before its
-/// `pthread_atfork` handlers have kept the child's own [`pid`] (or libc
-/// its own copy). Async-signal-safe.
-pub fn pid_now() -> HostPid {
-    #[cfg(target_os = "macos")]
-    // SAFETY: [ffi] the `getpid` system call (20), which cannot fail.
-    #[allow(deprecated)]
-    let p = unsafe { libc::syscall(20) } as libc::pid_t;
-    #[cfg(not(target_os = "macos"))]
-    let p = crate::host::sys::getpid();
-    // SAFETY: [ptr] a process's own pid is above 0.
-    unsafe { HostPid::new_unchecked(p) }
-}
-
-/// Whether the calling thread is its process's only host thread, as the
-/// host counts them.
-#[cfg(target_os = "macos")]
-pub fn only_thread() -> bool {
-    let mut info: libc::proc_taskinfo = crate::host::sys::zeroed();
-    let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
-    // SAFETY: [ffi] a buffer of the size given.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid().get(),
-            libc::PROC_PIDTASKINFO,
-            0,
-            (&mut info as *mut libc::proc_taskinfo).cast(),
-            size,
-        )
-    };
-    n == size && info.pti_threadnum == 1
-}
-
-/// Another host than macOS, where fwe runs only the kernel's unit tests:
-/// a fork there takes every lock ([`crate::fork_locked`]).
-#[cfg(not(target_os = "macos"))]
-pub fn only_thread() -> bool {
-    false
-}
-
-/// This process's host pid, kept: asked of the host once, and by a fork
-/// child's `pthread_atfork` handler for the child's own.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
-pub fn pid() -> HostPid {
-    let p = PID.load(std::sync::atomic::Ordering::Relaxed);
-    if p != 0 {
-        // SAFETY: [ptr] only a pid from `getpid` (above 0) is stored.
-        return unsafe { HostPid::new_unchecked(p) };
-    }
-    pid_asked()
-}
-
-/// [`pid`], not kept yet: asked of the host, and kept, the handler that
-/// keeps a fork child's registered (in the fork section, with it).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
-#[inline(never)]
-fn pid_asked() -> HostPid {
-    use std::sync::atomic::Ordering::Relaxed;
-    static KEEP_CHILD: std::sync::Once = std::sync::Once::new();
-    KEEP_CHILD.call_once(|| {
-        #[cfg_attr(
-            target_os = "macos",
-            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-        )]
-        extern "C" fn keep_child() {
-            // Asked here, as the child starts, so that it never reads the
-            // registration's page or calls through `getpid`'s stub again.
-            PID.store(pid_now().get(), std::sync::atomic::Ordering::Relaxed);
-        }
-        // SAFETY: [ffi] registering a handler that only makes a system call and
-        // stores to an atomic.
-        unsafe { libc::pthread_atfork(None, None, Some(keep_child)) };
-    });
-    let p = crate::host::sys::getpid();
-    PID.store(p, Relaxed);
-    // SAFETY: [ptr] a process's own pid is above 0.
-    unsafe { HostPid::new_unchecked(p) }
-}
-
-static PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-/// fwe's effective user id on the host, kept: fwe never changes it. Safe in
-/// a signal handler.
-pub fn euid() -> u32 {
-    kept_id(&EUID, crate::host::sys::geteuid)
-}
-
-/// fwe's effective group id on the host, as [`euid`].
-pub fn egid() -> u32 {
-    kept_id(&EGID, crate::host::sys::getegid)
-}
-
-static EUID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-static EGID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-
-fn kept_id(slot: &std::sync::atomic::AtomicU64, ask: impl FnOnce() -> u32) -> u32 {
-    use std::sync::atomic::Ordering::Relaxed;
-    let v = slot.load(Relaxed);
-    if v != u64::MAX {
-        return v as u32;
-    }
-    let id = ask();
-    slot.store(u64::from(id), Relaxed);
-    id
-}
-
-/// Milliseconds on a monotonic clock that is cheap to read and coarse:
-/// for checks made at most so often on every call, where reading the
-/// precise clock costs more than the check (it does in a virtual machine).
-pub fn coarse_ms() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
-        }
-        // SAFETY: [ffi] plain host call; the approximate clock is read from
-        // memory the kernel keeps current.
-        unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC_RAW_APPROX) / 1_000_000 }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
     }
 }

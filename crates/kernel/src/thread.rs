@@ -820,6 +820,7 @@ fn wait_timer() -> i32 {
 pub fn forked() {
     PROCESS.clear();
     crate::signote::job_reset();
+    crate::signal::forget_group();
     crate::signote::forked();
     crate::procstore::not_busy();
     with_own(Pending::clear);
@@ -2370,10 +2371,15 @@ pub fn post_process(sig: u64, info: SigInfo) {
 /// [`crate::host::KILL_RELAY`]): pending for the process, whose first
 /// thread to come to it ends it, the others woken to come to it as this
 /// one next delivers ([`wake_others_if_asked`]), as Linux's `SIGKILL`
-/// reaches every thread. Async-signal-safe.
+/// reaches every thread. A stop of fwe's this process is in is woken to
+/// see it: the relay can land on another thread after the stop looked for
+/// it on the host, and before this posts it (verify/tla/StopKill.tla,
+/// `NudgeOnPost`). Async-signal-safe.
 pub fn post_kill(info: SigInfo) {
     PROCESS.post(signal::SIGKILL, info);
     HOT.with(|h| h.wake_others.set(true));
+    crate::signote::nudge_stopped(crate::host::pid_now());
+    crate::trace::note_raw(&[("SIGKILL pending for the process, from ", i64::from(info.pid))]);
 }
 
 /// From a thread of fwe's own (the reaper's watcher, the parent-death
@@ -2399,6 +2405,13 @@ pub fn post_thread(tid: i32, sig: u64, info: SigInfo) -> Option<libc::pthread_t>
     let r = threads.iter().find(|r| r.tid == tid)?;
     r.pending.post(sig, info);
     Some(r.host)
+}
+
+/// Send host signal `sig` to this thread: taken as it unblocks it.
+/// Async-signal-safe.
+pub fn wake_self(sig: libc::c_int) {
+    // SAFETY: [ffi] this thread, live.
+    unsafe { libc::pthread_kill(libc::pthread_self(), sig) };
 }
 
 /// Send host signal `sig` to every other registered thread, to interrupt
@@ -2547,6 +2560,17 @@ fn room(extra: u64) -> bool {
     let used = COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64 + extra;
     used < crate::rlimits::sigpending()
         && POOL_USED.load(Ordering::SeqCst) + extra < QUEUE_MAX as u64
+}
+
+/// The signals pending and queued, as `status`'s `SigQ` counts them:
+/// those held against `RLIMIT_SIGPENDING` ([`room`]'s: each pending and
+/// each queued in the process's sets, and a signal for each POSIX timer,
+/// which Linux allocates as it makes one), and those the host holds
+/// pending for the process or the calling thread (a relayed signal the
+/// guest blocks) that no set of fwe's holds. Async-signal-safe.
+pub fn queued() -> u64 {
+    let host = crate::host::pending_signals() & !pending();
+    COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64 + u64::from(host.count_ones())
 }
 
 /// Whether signal `sig` sent with `si_code` `code` can be queued: Linux

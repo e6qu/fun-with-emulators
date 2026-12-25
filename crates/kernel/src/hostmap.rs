@@ -56,6 +56,17 @@ impl HostMap {
         HostMap::map(len, prot, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0)
     }
 
+    /// `len` bytes of fresh zeroed memory, shared with the processes this
+    /// one forks from now on (`MAP_SHARED`), with protection `prot`, tagged
+    /// as fwe's own ([`OWN_TAG`]).
+    pub fn shared(len: usize, prot: libc::c_int) -> Result<HostMap, HostErrno> {
+        #[cfg(target_os = "macos")]
+        let tag = i32::from(OWN_TAG) << 24;
+        #[cfg(not(target_os = "macos"))]
+        let tag = -1;
+        HostMap::map(len, prot, libc::MAP_SHARED | libc::MAP_ANON, tag, 0)
+    }
+
     /// `len` bytes of fresh zeroed memory, private, with protection `prot`,
     /// tagged `tag` (`vmmap`'s "Memory Tag", `VM_MAKE_TAG`).
     #[cfg(target_os = "macos")]
@@ -267,5 +278,34 @@ mod tests {
         assert!(crate::mm::region::query(at).is_some_and(|r| r.start <= at));
         drop(m);
         assert!(crate::mm::region::query(at).is_none_or(|r| r.start > at));
+    }
+
+    #[test]
+    fn a_shared_mapping_holds_what_a_fork_child_writes() {
+        // A fork child: the test runs alone in a process of its own.
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "a_shared_mapping_holds_what_a_fork_child_writes",
+        ) {
+            return;
+        }
+        let page = crate::mm::host_page_size() as usize;
+        let m = HostMap::shared(page, libc::PROT_READ | libc::PROT_WRITE).expect("mapped");
+        let p = m.ptr().cast::<std::sync::atomic::AtomicU64>();
+        // SAFETY: [ffi] the child only stores a word and ends.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            // SAFETY: [shared] the shared mapping above, aligned; then the end.
+            unsafe {
+                (*p).store(7, std::sync::atomic::Ordering::SeqCst);
+                libc::_exit(0);
+            }
+        }
+        let mut status = 0;
+        // SAFETY: [ffi] waiting for the child just made.
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert_eq!(status, 0);
+        // SAFETY: [shared] the shared mapping above, aligned, its writer gone.
+        assert_eq!(unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) }, 7);
     }
 }

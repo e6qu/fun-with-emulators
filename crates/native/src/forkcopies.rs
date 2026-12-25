@@ -7,7 +7,9 @@
 //! object now (a written page moves to the copy's own) or present now and
 //! not then is one it copied or made. The pages of fwe's image are told by
 //! offset (the benchmark names the statics on each), the others counted
-//! by memory tag (`malloc`'s zones, stacks, fwe's own).
+//! by memory tag (`malloc`'s zones, stacks, fwe's own) and by the region
+//! they are in (its start and end, which tell the guest's memory from the
+//! host's).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -15,9 +17,19 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 /// Whether the run measures its fork children's copies.
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// The pages as the child was let go: (address, tag or [`FWE`], object;
-/// 0 for none present).
-static SEEN: Mutex<Vec<(u64, u32, u64)>> = Mutex::new(Vec::new());
+/// A page as the child was let go.
+struct Seen {
+    at: u64,
+    /// Its tag, or [`FWE`].
+    tag: u32,
+    /// Its region's start and end.
+    region: (u64, u64),
+    /// The memory object it was found in, 0 for none present.
+    object: u64,
+}
+
+/// The pages as the child was let go.
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
 /// The tag standing for fwe's own image.
 const FWE: u32 = u32::MAX;
@@ -134,15 +146,15 @@ fn object_of(task: libc::mach_port_t, addr: u64) -> u64 {
     if r != 0 || info.disposition & VM_PAGE_QUERY_PAGE_PRESENT == 0 { 0 } else { info.object_id }
 }
 
-/// Every page looked at, with its tag: fwe's writable segments, and each
-/// region of the host's of 64 MiB or less (a guest's reservations are
-/// larger, and none of fwe's own).
-fn pages() -> Vec<(u64, u32)> {
+/// Every page looked at, with its tag and its region: fwe's writable
+/// segments, and each region of the host's of 64 MiB or less (a guest's
+/// reservations are larger, and none of fwe's own).
+fn pages() -> Vec<(u64, u32, (u64, u64))> {
     let page = fwe_kernel::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
     let (_, ours) = own_segments();
     let mut out = Vec::new();
     for &(start, end) in &ours {
-        out.extend((start..end).step_by(page as usize).map(|a| (a, FWE)));
+        out.extend((start..end).step_by(page as usize).map(|a| (a, FWE, (start, end))));
     }
     // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
@@ -150,7 +162,7 @@ fn pages() -> Vec<(u64, u32)> {
         if end - start > 64 << 20 || ours.iter().any(|&(s, e)| start < e && s < end) {
             continue;
         }
-        out.extend((start..end).step_by(page as usize).map(|a| (a, tag)));
+        out.extend((start..end).step_by(page as usize).map(|a| (a, tag, (start, end))));
     }
     out
 }
@@ -170,8 +182,10 @@ pub fn child_begins() {
 fn note_pages() {
     // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
-    let seen: Vec<(u64, u32, u64)> =
-        pages().into_iter().map(|(a, tag)| (a, tag, object_of(task, a))).collect();
+    let seen: Vec<Seen> = pages()
+        .into_iter()
+        .map(|(at, tag, region)| Seen { at, tag, region, object: object_of(task, at) })
+        .collect();
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = seen;
 }
 
@@ -200,7 +214,8 @@ fn report_copies() {
     let (base, _) = own_segments();
     let mut line = String::from("exit: fork copies: fwe");
     let mut by_tag = std::collections::BTreeMap::<u32, usize>::new();
-    for (a, tag, was) in seen {
+    let mut by_region = std::collections::BTreeMap::<(u64, u64, u32), usize>::new();
+    for Seen { at: a, tag, region, object: was } in seen {
         let now = object_of(task, a);
         if now == 0 || now == was {
             continue;
@@ -209,11 +224,16 @@ fn report_copies() {
             let _ = write!(line, " +{:#x}", a - base);
         } else {
             *by_tag.entry(tag).or_default() += 1;
+            *by_region.entry((region.0, region.1, tag)).or_default() += 1;
         }
     }
     line.push_str("; by tag");
     for (tag, n) in by_tag {
         let _ = write!(line, " {tag}:{n}");
+    }
+    line.push_str("; by region");
+    for ((start, end, tag), n) in by_region {
+        let _ = write!(line, " {start:#x}-{end:#x}/{tag}:{n}");
     }
     fwe_kernel::timing::mark(&line);
 }

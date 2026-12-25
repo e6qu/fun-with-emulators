@@ -1,7 +1,10 @@
 /* Two POSIX timers of one standard signal (SIGALRM), each periodic: Linux
  * queues each timer's signal entry of its own, so both are taken, each
  * with its own value, however often one fires while the other's is
- * pending.
+ * pending. A wait for them is bounded: one that ends with neither taken,
+ * or takes one only as the bound ends, tells, before the counts, what
+ * each timer had left and what the process's `status` says of its
+ * signals.
  *
  * Prototypes and the kernel's structures are declared locally so the guest
  * builds with a bare `clang --target=aarch64-linux-gnu` and no Linux/libc
@@ -28,10 +31,15 @@ struct sigevent {
 int timer_create(int clock, struct sigevent *ev, void **timer);
 int timer_settime(void *timer, int flags, const struct itimerspec *new, struct itimerspec *old);
 int timer_delete(void *timer);
+int timer_gettime(void *timer, struct itimerspec *curr);
+int timer_getoverrun(void *timer);
+int sigtimedwait(const void *set, void *info, const struct timespec *timeout);
+int open(const char *path, int flags, ...);
+long read(int fd, void *buf, size_t n);
+int close(int fd);
 int sigemptyset(void *set);
 int sigaddset(void *set, int sig);
 int sigprocmask(int how, const void *set, void *old);
-int sigwaitinfo(const void *set, void *info);
 int clock_gettime(int clock, struct timespec *ts);
 int printf(const char *format, ...);
 
@@ -39,6 +47,32 @@ int printf(const char *format, ...);
 #define SIGALRM 14
 #define SIGEV_SIGNAL 0
 #define SIG_BLOCK 0
+
+/* A wait that took neither timer's signal, or took one late (`got`, what
+ * it returned): each timer's time left and overrun, then the `status`
+ * lines of the process's signals. */
+static void stalled(void **timers, int got, long at, const int *count) {
+    printf("stalled at %ld ms, after %d and %d, got %d:", at, count[1], count[2], got);
+    for (int i = 0; i < 2; i++) {
+        struct itimerspec its;
+        timer_gettime(timers[i], &its);
+        printf(" timer %d left %ld ns overrun %d;", i + 1, its.it_value.tv_nsec,
+               timer_getoverrun(timers[i]));
+    }
+    printf("\n");
+    static char buf[4096];
+    int fd = open("/proc/self/status", 0);
+    long n = fd < 0 ? 0 : read(fd, buf, sizeof buf - 1);
+    if (fd >= 0) close(fd);
+    buf[n < 0 ? 0 : n] = 0;
+    for (char *line = buf; *line;) {
+        char *end = line;
+        while (*end && *end != '\n') end++;
+        if (line[0] == 'S' && (line[1] == 'i' || line[1] == 'h'))
+            printf("%.*s\n", (int)(end - line), line);
+        line = *end ? end + 1 : end;
+    }
+}
 
 static long now_ms(void) {
     struct timespec t;
@@ -69,9 +103,15 @@ int main(void) {
         timer_settime(timers[i], 0, &its, 0);
     }
     int count[3] = {0, 0, 0};
-    long end = now_ms() + 200;
+    long start = now_ms(), end = start + 200;
+    struct timespec bound = {1, 0};
     while (now_ms() < end) {
-        if (sigwaitinfo(set, info) != SIGALRM) {
+        long asked = now_ms();
+        int got = sigtimedwait(set, info, &bound);
+        if (got != SIGALRM || now_ms() - asked > 900) {
+            stalled(timers, got, now_ms() - start, count);
+        }
+        if (got != SIGALRM) {
             continue;
         }
         /* `si_value`, after the signal, error, code, timer id and overrun. */

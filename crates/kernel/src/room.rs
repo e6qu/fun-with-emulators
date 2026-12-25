@@ -530,6 +530,74 @@ pub fn claim_kept(host: u64, len: u64, kept: crate::host::Kept) -> bool {
     taken
 }
 
+/// Whether this process's index has all of `[start, end)` free.
+#[cfg(target_os = "macos")]
+fn free_in(free: &crate::vmas::Spans<()>, start: u64, end: u64) -> bool {
+    use fwe_addrspace::Index;
+    let mut at = start;
+    while at < end {
+        match free.at_or_below(at) {
+            Some((_, e)) if e > at => at = e,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether all of `[host, host + len)` is the room, as this process's
+/// index has it, with no host call: for a caller whose record of the
+/// guest's memory is the only taking of the room the index misses, as
+/// for [`take`] (the native backend's 4 KiB pages, which map all of the
+/// guest's memory themselves, and keep no address space with other
+/// processes).
+#[cfg(target_os = "macos")]
+pub fn free(host: u64, len: u64) -> bool {
+    let end = host.saturating_add(len);
+    HELD.load(SeqCst)
+        && len > 0
+        && host >= floor()
+        && end <= CEILING.load(SeqCst)
+        && !in_window(host, len)
+        && free_in(&CLAIMS.lock().unwrap_or_else(|e| e.into_inner()), host, end)
+}
+
+/// Take `[host, host + len)` from the room as [`claim`] does, but by this
+/// process's index alone ([`free`]), with no host call: the place stays
+/// the room's on the host, for the guest's memory the caller maps over it
+/// at once (`MAP_FIXED`, over the room, which nothing uses), or gives
+/// back ([`unmap`]) if it cannot. Whether it was taken.
+///
+/// As for [`take`], the caller MUST make no other mapping in the address
+/// space between this and its own, its record of the guest's memory MUST
+/// be the only taking of the room the index misses, and it MUST NOT be in
+/// an address space other processes share ([`crate::mmgroup`]).
+#[cfg(target_os = "macos")]
+pub fn claim_free(host: u64, len: u64) -> bool {
+    let end = host.saturating_add(len);
+    if !HELD.load(SeqCst)
+        || len == 0
+        || host < floor()
+        || end > CEILING.load(SeqCst)
+        || in_window(host, len)
+    {
+        return false;
+    }
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = free_in(&free, host, end);
+    if taken {
+        note_taken(&mut *free, host, end);
+    }
+    taken
+}
+
+/// Give back a place [`claim_free`] took that nothing was mapped over (the
+/// host has it as the room still): free in the index again, with no host
+/// call.
+#[cfg(target_os = "macos")]
+pub fn unclaim(host: u64, len: u64) {
+    note_free(&mut *CLAIMS.lock().unwrap_or_else(|e| e.into_inner()), host, host + len);
+}
+
 /// Why [`claim`] would not take `[host, host + len)`: whether the room is
 /// held, its bounds, and what the host has at `host` (the region there,
 /// or the next above it), for an error to show.
@@ -838,7 +906,44 @@ mod tests {
             }
             assert!(all_room(at, len), "the room again");
             assert!(!crate::mm::host_mapped(at, len), "unmapped to the guest");
+            // Claimed by the index alone: the host has the room there still;
+            // the place is taken as far as every later claim, place and take
+            // know, and free again given back with nothing mapped or let go
+            // with its mapping.
+            assert!(free(at, len));
+            assert!(claim_free(at, len));
+            assert!(all_room(at, len), "the host's room still");
+            assert!(!free(at, len) && !free(at + len - page, page));
+            assert!(!claim_free(at + len - page, 2 * page), "claimed twice");
+            let elsewhere = place(at, len, page).expect("a place beside it");
+            assert!(elsewhere >= at + len, "placed at {elsewhere:#x}, which the index has taken");
+            // SAFETY: [ptr] the place just taken, nothing else.
+            assert_eq!(unsafe { unmap(elsewhere, len) }, 0);
+            unclaim(at, len);
+            assert!(free(at, len) && claim_free(at, page) && claim_free(at + page, page));
+            // SAFETY: [ffi] the places just claimed, mapped over (as the
+            // guest's memory is) and let go.
+            unsafe {
+                let m = libc::mmap(
+                    at as *mut libc::c_void,
+                    (2 * page) as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+                assert_eq!(m as u64, at);
+                (at as *mut u8).write(1);
+                assert_eq!(unmap(at, 2 * page), 0);
+            }
+            assert!(free(at, len) && all_room(at, len), "the room again");
+            // Nothing in the host's window, below the floor or held by fwe's
+            // own is free.
+            assert!(!free(TOP, page) && !claim_free(TOP, page));
+            assert!(!free(ANCHOR, ANCHOR_LEN) && !claim_free(ANCHOR, ANCHOR_LEN));
+            assert!(!free(floor().saturating_sub(page), page) && !free(at, 0));
             release();
+            assert!(!free(at, len) && !claim_free(at, len), "nothing held");
             assert!(!taken(at, len) && !all_room(at, len), "let go");
         }
     }

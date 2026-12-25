@@ -98,7 +98,7 @@ use fwe_kernel::jittable::{self, NEAR, RETS, TABLE, TABLE_SIZE, entry_in};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// `udf #0`: an instruction no translation can stand for (an
 /// authenticated branch fwe does not offer); it faults as `SIGILL` at the
@@ -945,9 +945,28 @@ struct Chunk {
     end: u64,
     /// Holds retired translations: nothing new goes in it.
     retired: bool,
+    /// In a fork child that has written nothing to it, while it has one
+    /// thread: its executable view a copy of its own, apart from the
+    /// writable one (each the parent's words as the fork found them),
+    /// mapped anew from the writable one before anything is written to it
+    /// ([`Chunk::own`]).
+    apart: std::cell::Cell<bool>,
 }
 
+/// Whether a chunk's views can be apart ([`Chunk::apart`]): set in a fork
+/// child, cleared once each is its own.
+static APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Chunk {
+    /// Its executable view mapped anew from its writable one, if the two
+    /// are apart (a fork child's, [`forked`]): what is written to the one
+    /// is then what runs from the other.
+    fn own(&self) {
+        if self.apart.replace(false) {
+            remap_rx(self.rw, self.rx);
+        }
+    }
+
     /// Where a block of `hot` and `cold` bytes goes in it: its parts'
     /// offsets and the end of the segment they are in; in the current
     /// segment if they fit, else in the next. Each part 8-byte aligned, as
@@ -1045,6 +1064,15 @@ pub struct State {
     /// Words of the cache [`State::patch`] changed whose instruction cache
     /// lines are not invalidated yet ([`State::sync_patched`]).
     patched: std::cell::RefCell<Vec<u64>>,
+    /// Where this process's fork children note the blocks they make and
+    /// the ways out they link ([`Noted`]), made at its first fork with code
+    /// translated, and how many of each it has read ([`before_fork`]).
+    children: Option<fwe_kernel::hostmap::HostMap>,
+    children_read: usize,
+    children_links_read: usize,
+    /// In a fork child, its parent's [`State::children`]: where it notes
+    /// the blocks it makes and the ways out it links.
+    parent: Option<fwe_kernel::hostmap::HostMap>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -1067,7 +1095,84 @@ static STATE: Mutex<State> = Mutex::new(State {
     dormant: BTreeMap::new(),
     cache: None,
     patched: std::cell::RefCell::new(Vec::new()),
+    children: None,
+    children_read: 0,
+    children_links_read: 0,
+    parent: None,
 });
+
+/// The program addresses a process's fork children made blocks at, in
+/// memory it shares with them ([`State::children`]): each child adds
+/// those it makes ([`note_for_parent`]), and the parent makes them too
+/// before its next fork ([`before_fork`]), so the children after it find
+/// them made. What is there only says where to look: the parent makes a
+/// block from its own words, where it would run that code, as any other.
+///
+/// The ways out of blocks children link are noted too
+/// ([`note_link_for_parent`]), and the parent links them before its next
+/// fork: a child links a way out by writing its words, which takes it its
+/// own copy of the cache's pages and its executable view mapped anew
+/// ([`Chunk::own`]); one that finds it linked writes nothing.
+#[repr(C)]
+struct Noted {
+    /// How many were added, past [`NOTED`] those that found no room.
+    count: AtomicU32,
+    at: [AtomicU64; NOTED],
+    /// As `count` and `at`, of the ways out linked: each one's address in
+    /// the code cache's executable view.
+    links: AtomicU32,
+    linked: [AtomicU64; NOTED],
+}
+
+/// The addresses [`Noted`] holds of each kind: one 16 KiB page each.
+const NOTED: usize = (16 << 10) / 8 - 1;
+
+impl Noted {
+    /// The notes in `m`, a [`HostMap::shared`](fwe_kernel::hostmap::HostMap::shared)
+    /// of one's size.
+    fn of(m: &fwe_kernel::hostmap::HostMap) -> &Noted {
+        debug_assert!(m.len() >= std::mem::size_of::<Noted>());
+        // SAFETY: [shared] memory of a `Noted`'s size, page-aligned, which
+        // the processes that share it change only through its atomics.
+        unsafe { &*m.ptr().cast::<Noted>() }
+    }
+}
+
+/// In a fork child, block `g` made: noted for its parent.
+fn note_for_parent(m: &fwe_kernel::hostmap::HostMap, g: u64) {
+    let noted = Noted::of(m);
+    note(&noted.count, &noted.at, g);
+}
+
+/// In a fork child, the way out at `at` linked: noted for its parent.
+fn note_link_for_parent(m: &fwe_kernel::hostmap::HostMap, at: u64) {
+    let noted = Noted::of(m);
+    note(&noted.links, &noted.linked, at);
+}
+
+/// `v` added to notes `at`, `count` of which were added.
+fn note(count: &AtomicU32, at: &[AtomicU64; NOTED], v: u64) {
+    let i = count.fetch_add(1, Ordering::Relaxed) as usize;
+    if let Some(a) = at.get(i) {
+        a.store(v, Ordering::Relaxed);
+    }
+}
+
+/// The notes `at` from the `read`th on, `count` of which were added, and
+/// how many of them are read after: none where none was added since,
+/// when they begin again (one adding one now might write it over
+/// another's, or lose it: a note only says where to look).
+fn notes_from(count: &AtomicU32, at: &[AtomicU64; NOTED], read: usize) -> (Vec<u64>, usize) {
+    let n = count.load(Ordering::Relaxed);
+    let upto = (n as usize).min(NOTED);
+    let vs: Vec<u64> = at[read.min(upto)..upto]
+        .iter()
+        .map(|a| a.load(Ordering::Relaxed))
+        .filter(|&v| v != 0)
+        .collect();
+    let again = count.compare_exchange(n, 0, Ordering::Relaxed, Ordering::Relaxed);
+    (vs, if again.is_ok() { 0 } else { upto })
+}
 
 /// For `FWE_TIMING`: blocks translated, ways out taken through fwe (a
 /// branch's first time, a lookup's miss), fetches of the program's code
@@ -1129,6 +1234,36 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 static REVIVED: AtomicU64 = AtomicU64::new(0);
 /// Times the code cache was emptied.
 static FLUSHES: AtomicU64 = AtomicU64::new(0);
+/// Blocks made before a fork that the process's fork children made
+/// ([`before_fork`]).
+static FOR_CHILDREN: AtomicU64 = AtomicU64::new(0);
+/// Ways out linked before a fork that the process's fork children linked
+/// ([`before_fork`]).
+static LINKED_FOR_CHILDREN: AtomicU64 = AtomicU64::new(0);
+/// For `FWE_TIMING`: where the first blocks [`TRANSLATED`] counts are,
+/// and the first [`FOR_CHILDREN`] counts.
+static FIRST_MADE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static FIRST_FOR_CHILDREN: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+/// For `FWE_TIMING`, in a fork child: the blocks known as it went back
+/// into its program ([`forked_entry`]), and what its `pc` had there: 0
+/// not looked up, 1 no block, 2 a retired one, 3 one it entered.
+static FORKED_KNOWN: AtomicU64 = AtomicU64::new(0);
+static FORKED_FOUND: AtomicU64 = AtomicU64::new(0);
+
+/// Program address `g` noted in `first` as the `n`th of its kind.
+fn note_first(first: &[AtomicU64; 16], n: u64, g: u64) {
+    if let Some(a) = first.get(n as usize) {
+        a.store(g, Ordering::Relaxed);
+    }
+}
+
+/// The addresses `first` holds, the first `n` of them.
+fn firsts(first: &[AtomicU64; 16], n: u64) -> String {
+    let n = (n as usize).min(first.len());
+    let at: Vec<String> =
+        first[..n].iter().map(|a| format!("{:#x}", a.load(Ordering::Relaxed))).collect();
+    if at.is_empty() { "none".into() } else { at.join(" ") }
+}
 
 /// With `FWE_JIT_MAP` naming a directory, write there (`jit-<pid>.map`)
 /// what the code cache holds as the process ends, for a profile of where
@@ -1233,14 +1368,18 @@ pub fn counts() -> Option<String> {
             .collect();
         jitcount::report(&blocks, |a| !s.in_region(a) && followable(a))
     });
-    (t > 0).then(|| {
+    // (A fork child that runs only what its parent made for it still has
+    // its ways out and entries to tell.)
+    let went = EXITS.load(Ordering::Relaxed) + ENTERED.load(Ordering::Relaxed);
+    (t > 0 || went > 0).then(|| {
         format!(
             "JIT code: {t} blocks translated, {} exits through fwe ({} from call stubs, {} from `br x18`'s stubs; {} direct and {} \
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
-             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times; \
-             {} ms translating, {} ms in ways out, {} waits for the lock ({} ms), held {} ms in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
+             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times, \
+             {} blocks made that fork children made, {} ways out linked that they linked; \
+             {} us translating, {} us in ways out, {} waits for the lock ({} us), held {} us in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
             STUB_EXITS.load(Ordering::Relaxed),
             X18_BRANCH_EXITS.load(Ordering::Relaxed),
@@ -1264,19 +1403,52 @@ pub fn counts() -> Option<String> {
             DROPPED.load(Ordering::Relaxed),
             REVIVED.load(Ordering::Relaxed),
             FLUSHES.load(Ordering::Relaxed),
-            TRANSLATE_NS.load(Ordering::Relaxed) / 1_000_000,
-            EXIT_NS.load(Ordering::Relaxed) / 1_000_000,
+            FOR_CHILDREN.load(Ordering::Relaxed),
+            LINKED_FOR_CHILDREN.load(Ordering::Relaxed),
+            TRANSLATE_NS.load(Ordering::Relaxed) / 1_000,
+            EXIT_NS.load(Ordering::Relaxed) / 1_000,
             LOCK_WAITS.load(Ordering::Relaxed),
-            LOCK_WAIT_NS.load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_EXIT].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_FLUSH].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_ENTER].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_GATE].load(Ordering::Relaxed) / 1_000_000,
-            HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000_000
+            LOCK_WAIT_NS.load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_EXIT].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_FLUSH].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_ENTER].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_GATE].load(Ordering::Relaxed) / 1_000,
+            HOLD_NS[HOLD_OTHER].load(Ordering::Relaxed) / 1_000
         ) + &entry_spots()
+            + &format!(
+                "; the first blocks made at {}; the first made for fork children at {}{}",
+                firsts(&FIRST_MADE, TRANSLATED.load(Ordering::Relaxed)),
+                firsts(&FIRST_FOR_CHILDREN, FOR_CHILDREN.load(Ordering::Relaxed)),
+                fork_entry_seen()
+            )
             + "; "
             + counted.as_deref().unwrap_or_default()
     })
+}
+
+/// For [`counts`]: of the first blocks made for fork children, how many
+/// are in the table now and how many of those retired; and, in a fork
+/// child, what [`forked_entry`] found.
+fn fork_entry_seen() -> String {
+    let s = state();
+    let n = (FOR_CHILDREN.load(Ordering::Relaxed) as usize).min(FIRST_FOR_CHILDREN.len());
+    let (mut known, mut retired) = (0, 0);
+    for a in &FIRST_FOR_CHILDREN[..n] {
+        if let Some(&i) = s.by_g.get(&a.load(Ordering::Relaxed)) {
+            known += 1;
+            retired += usize::from(s.blocks[i].retired);
+        }
+    }
+    let found = match FORKED_FOUND.load(Ordering::Relaxed) {
+        0 => return format!(" ({known} in the table now, {retired} of them retired)"),
+        1 => "no block",
+        2 => "a retired block",
+        _ => "its block",
+    };
+    format!(
+        " ({known} in the table now, {retired} of them retired, at its fork's way back {} blocks known, its pc {found})",
+        FORKED_KNOWN.load(Ordering::Relaxed)
+    )
 }
 
 /// The entries by fetch taken most often ([`ENTRY_SPOTS`]): the target,
@@ -1557,6 +1729,7 @@ impl State {
         let c = self.cache.as_ref().expect("a code cache");
         let k =
             c.chunks.iter().find(|k| (k.rx..k.rx + chunk_size()).contains(&at)).expect("a chunk");
+        k.own();
         // SAFETY: [ptr] a word of the cache, through its writable view.
         unsafe { ((at - k.rx + k.rw) as *mut u32).write_volatile(w) };
         self.patched.borrow_mut().push(at);
@@ -1872,7 +2045,9 @@ pub fn changed(addr: u64, len: u64) -> bool {
     }
     let mut s = state();
     let end = addr.saturating_add(len);
-    let held = s.regions.range(..end).any(|(_, &e)| e > addr);
+    // (Regions apart: of those that start before `end`, the last ends
+    // last.)
+    let held = s.regions.range(..end).next_back().is_some_and(|(_, &e)| e > addr);
     s.drop_range(addr, len);
     remove(&mut s.regions, addr, len);
     held
@@ -1925,6 +2100,12 @@ pub fn reset() {
     s.call_stubs.clear();
     s.waiting.clear();
     s.dormant.clear();
+    // Another program's code: none its parent runs, nor its children of
+    // before.
+    s.parent = None;
+    s.children = None;
+    s.children_read = 0;
+    s.children_links_read = 0;
 }
 
 /// Held across a `fork`, so that the child's copy of the translations is
@@ -1933,46 +2114,222 @@ pub fn hold() -> std::sync::MutexGuard<'static, State> {
     lock_state()
 }
 
+/// Before a fork, in the parent: the blocks its fork children made that
+/// it has not, made ([`Noted`]), where it would run that code, so that
+/// the children after this one find them made. A child that runs what its
+/// parent never does (a fork's other side) otherwise makes it afresh each
+/// time, and writes its copies of the pages the blocks' entries are in.
+/// At its first fork with code translated, the memory its children note
+/// them in made.
+pub fn before_fork() {
+    let mut s = state();
+    if s.cache.is_none() {
+        return;
+    }
+    let Some(m) = s.children.as_ref() else {
+        s.children = fwe_kernel::hostmap::HostMap::shared(
+            std::mem::size_of::<Noted>(),
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+        .ok();
+        return;
+    };
+    let ((gs, read), (links, links_read)) = {
+        let noted = Noted::of(m);
+        (
+            notes_from(&noted.count, &noted.at, s.children_read),
+            notes_from(&noted.links, &noted.linked, s.children_links_read),
+        )
+    };
+    s.children_read = read;
+    s.children_links_read = links_read;
+    let flushes = s.cache.as_ref().map_or(0, |c| c.flushes);
+    for g in gs {
+        if s.by_g.contains_key(&g) || !(s.in_region(g) || followable(g)) {
+            continue;
+        }
+        if translation(&mut s, g, false).is_some() {
+            note_first(&FIRST_FOR_CHILDREN, FOR_CHILDREN.fetch_add(1, Ordering::Relaxed), g);
+        }
+        if s.cache.as_ref().map_or(0, |c| c.flushes) != flushes {
+            return;
+        }
+    }
+    // The ways out children linked, linked here as a way out taken here
+    // links it ([`exit`]): from the same words, to a translation of this
+    // process's own.
+    for at in links {
+        let Some(f) = block_at(&s, at) else { continue };
+        let Some(Word::Out { exit: Exit::Jump(to) | Exit::Join(to), saved, x18, .. }) =
+            s.blocks[f].word_at(at)
+        else {
+            continue;
+        };
+        if s.blocks[f].retired || !unlinked(at) || !(s.in_region(to) || followable(to)) {
+            continue;
+        }
+        let Some(i) = translation(&mut s, to, !saved) else { continue };
+        if s.cache.as_ref().map_or(0, |c| c.flushes) != flushes {
+            return;
+        }
+        // (The lock let go as the target was made: the way out's block
+        // and the target as they were, the way out not linked meanwhile.)
+        if block_at(&s, at) != Some(f)
+            || s.blocks[f].retired
+            || !unlinked(at)
+            || s.by_g.get(&to) != Some(&i)
+        {
+            continue;
+        }
+        if s.link(f, at, entered(&s, i, saved, x18)) {
+            s.blocks[i].linked.push(at);
+            LINKED_FOR_CHILDREN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// In a fork child, with [`hold`]'s guard: the code cache's two views are
-/// copies of their own now, so the executable one is mapped anew from the
-/// writable one, which the child's translations are written to.
+/// copies of their own now, each the parent's words as the fork found
+/// them: apart until the child first writes to the cache, or starts a
+/// thread ([`own_views`]), when the executable one is mapped anew from the
+/// writable one ([`Chunk::own`]). A child that writes nothing there maps
+/// nothing.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn forked(s: &mut State) {
     kept::forked();
+    // Its blocks noted for its parent; its own children's, at its own
+    // first fork (its parent's parent's notes let go).
+    s.parent = s.children.take();
+    s.children_read = 0;
+    s.children_links_read = 0;
+    if fwe_kernel::timing::on() {
+        forget_counts();
+    }
     let Some(c) = s.cache.as_ref() else { return };
     for k in &c.chunks {
-        let mut rx = k.rx;
-        let (mut cur, mut max) = (0, 0);
-        // SAFETY: [ffi] fwe's own code cache in this process: a chunk's
-        // executable view replaced by a second mapping of its writable one,
-        // at the same place.
-        unsafe {
-            let task = mach::mach_task_self_;
-            assert_eq!(
-                mach::mach_vm_remap(
-                    task,
-                    &mut rx,
-                    chunk_size(),
-                    0,
-                    mach::VM_FLAGS_FIXED_OVERWRITE,
-                    task,
-                    k.rw,
-                    0,
-                    &mut cur,
-                    &mut max,
-                    mach::VM_INHERIT_COPY,
-                ),
-                0
-            );
-            assert_eq!(rx, k.rx);
-            assert_eq!(
-                mach::mach_vm_protect(task, rx, chunk_size(), 0, libc::PROT_READ | libc::PROT_EXEC),
-                0
-            );
+        k.apart.set(true);
+    }
+    APART.store(true, Ordering::Relaxed);
+}
+
+/// A fork child's way back into its program at `pc` with 4 KiB pages,
+/// whose code runs by translation (the child alone, its only thread
+/// here): the saved entry of `pc`'s translation, made already (its parent
+/// made what its children before made, [`before_fork`]), the program's
+/// `x16` and `x17` (`x16_x17`) put in their slots, as a fetch's entry
+/// ([`enter`]) leaves them. The child goes on there with no fault, and
+/// none of a fetch's work, whose pages it would copy. `None` where `pc`
+/// has no translation: the child's fetch there makes it.
+pub fn forked_entry(pc: u64, x16_x17: (u64, u64)) -> Option<u64> {
+    let s = hold();
+    if fwe_kernel::timing::on() {
+        FORKED_KNOWN.store(s.by_g.len() as u64, Ordering::Relaxed);
+        let found = s.by_g.get(&pc).map_or(1, |&i| if s.blocks[i].retired { 2 } else { 3 });
+        FORKED_FOUND.store(found, Ordering::Relaxed);
+    }
+    let &i = s.by_g.get(&pc)?;
+    let b = &s.blocks[i];
+    if b.retired {
+        return None;
+    }
+    park(x16_x17);
+    Some(b.body)
+}
+
+/// Before a fork child starts a thread: each chunk's executable view its
+/// writable one's ([`Chunk::own`]), so that no view is mapped anew while
+/// another thread runs from it.
+pub fn own_views() {
+    if !APART.load(Ordering::Relaxed) {
+        return;
+    }
+    let s = hold();
+    if let Some(c) = s.cache.as_ref() {
+        for k in &c.chunks {
+            k.own();
         }
+    }
+    APART.store(false, Ordering::Relaxed);
+}
+
+/// A chunk's executable view `rx` replaced by a second mapping of its
+/// writable one `rw`, at the same place, executable.
+#[cold]
+fn remap_rx(rw: u64, rx: u64) {
+    let mut at = rx;
+    let (mut cur, mut max) = (0, 0);
+    // SAFETY: [ffi] fwe's own code cache in this process, no thread running
+    // from the view replaced ([`own_views`]): a chunk's executable view
+    // replaced by a second mapping of its writable one, at the same place.
+    unsafe {
+        let task = mach::mach_task_self_;
+        assert_eq!(
+            mach::mach_vm_remap(
+                task,
+                &mut at,
+                chunk_size(),
+                0,
+                mach::VM_FLAGS_FIXED_OVERWRITE,
+                task,
+                rw,
+                0,
+                &mut cur,
+                &mut max,
+                mach::VM_INHERIT_COPY,
+            ),
+            0
+        );
+        assert_eq!(at, rx);
+        assert_eq!(
+            mach::mach_vm_protect(task, rx, chunk_size(), 0, libc::PROT_READ | libc::PROT_EXEC),
+            0
+        );
+    }
+}
+
+/// In a fork child, for `FWE_TIMING`: the counts of [`counts`] from 0, so
+/// that the child's report is of its own work, not its parent's too.
+#[cold]
+fn forget_counts() {
+    for c in [
+        &TRANSLATED,
+        &EXITS,
+        &STUB_EXITS,
+        &X18_BRANCH_EXITS,
+        &ENTERED,
+        &EXITS_DIRECT_OUT,
+        &EXITS_INDIRECT_OUT,
+        &EXITS_KNOWN_DIRECT,
+        &EXITS_KNOWN_UNLINKED,
+        &EXITS_KNOWN_INDIRECT,
+        &EXITS_KNOWN_TAKEN,
+        &ENTERED_RETURNS,
+        &RESUMED,
+        &RESUMED_TRAPPED,
+        &ENTERED_CALLS,
+        &ENTERED_DIRECT,
+        &ENTERED_FOLLOWED,
+        &ENTERED_X18_LOST,
+        &CALL_SITES_LINKED,
+        &TRANSLATE_NS,
+        &EXIT_NS,
+        &LINES_FLUSHED,
+        &KEPT,
+        &DROPPED,
+        &REVIVED,
+        &FLUSHES,
+        &FOR_CHILDREN,
+        &LINKED_FOR_CHILDREN,
+        &LOCK_WAITS,
+        &LOCK_WAIT_NS,
+    ]
+    .into_iter()
+    .chain(&HOLD_NS)
+    {
+        c.store(0, Ordering::Relaxed);
     }
 }
 
@@ -2430,6 +2787,9 @@ fn exit_now(regs: &mut Regs) -> bool {
         && s.link(f, at, entered(&s, i, saved, x18))
     {
         s.blocks[i].linked.push(at);
+        if let Some(m) = s.parent.as_ref() {
+            note_link_for_parent(m, at);
+        }
     } else if known && link_here {
         EXITS_KNOWN_UNLINKED.fetch_add(1, Ordering::Relaxed);
     }
@@ -2890,6 +3250,9 @@ fn place(
     taken: bool,
 ) -> usize {
     let Made { mut room, entry, unsaved, x18, end: _, second, counters } = made;
+    if let Some(m) = &s.parent {
+        note_for_parent(m, g);
+    }
     let origin = if followed { jitcount::FILE } else { jitcount::GENERATED };
     let ahead = MAKING_AHEAD.get();
     if taken {
@@ -2976,7 +3339,7 @@ fn place(
         }
     }
     publish_block(&s.blocks[i]);
-    TRANSLATED.fetch_add(1, Ordering::Relaxed);
+    note_first(&FIRST_MADE, TRANSLATED.fetch_add(1, Ordering::Relaxed), s.blocks[i].g);
     lap.step(jitcount::STEP_INDEX);
     link_waiting(s, i);
     lap.step(jitcount::STEP_LINK);
@@ -3271,7 +3634,15 @@ fn new_chunk() -> Chunk {
     assert!(n < MAX_CHUNKS, "fwe's code cache is full");
     CHUNK_RX[n].store(rx, Ordering::Relaxed);
     CHUNK_COUNT.store(n as u64 + 1, Ordering::Release);
-    let mut k = Chunk { rw, rx, hot: 0, cold: 0, end: 0, retired: false };
+    let mut k = Chunk {
+        rw,
+        rx,
+        hot: 0,
+        cold: 0,
+        end: 0,
+        retired: false,
+        apart: std::cell::Cell::new(false),
+    };
     k.empty();
     k
 }
@@ -3525,6 +3896,7 @@ fn write(c: &mut Cache, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     let k = &mut c.chunks[c.current];
     let (h, cl) = (4 * hot.len() as u64, 4 * cold.len() as u64);
     let (at, at_cold, end) = k.fit(h, cl).expect("a block placed where cache_next made room");
+    k.own();
     for (off, words) in [(at, hot), (at_cold, cold)] {
         for (i, &w) in words.iter().enumerate() {
             // SAFETY: [ptr] inside the chunk's writable view.

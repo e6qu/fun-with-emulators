@@ -456,6 +456,10 @@ pub struct Signals {
     /// `SigCgt`).
     pub ignored: u64,
     pub caught: u64,
+    /// Signals held against `RLIMIT_SIGPENDING`, and that limit (`SigQ`,
+    /// [`crate::thread::queued`]).
+    pub queued: u64,
+    pub limit: u64,
 }
 
 /// A process's numbers in each pid namespace from the reader's down to its
@@ -517,14 +521,15 @@ pub fn status(comm: &[u8], h: &HostInfo, c: &Creds, ns: &NsNumbers) -> Vec<u8> {
     );
     let signals = c.signals.map_or_else(String::new, |s| {
         format!(
-            "SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
-            s.pending, s.shared, s.blocked, s.ignored, s.caught
+            "SigQ:\t{}/{}\nSigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\n\
+             SigCgt:\t{:016x}\n",
+            s.queued, s.limit, s.pending, s.shared, s.blocked, s.ignored, s.caught
         )
     });
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n\
          Uid:\t{}\nGid:\t{}\nFDSize:\t64\nGroups:\t{groups}\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\n\
-         VmSize:\t{} kB\nVmLck:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/63448\n{signals}{caps}NoNewPrivs:\t{}\nSeccomp:\t{}\n\
+         VmSize:\t{} kB\nVmLck:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\n{signals}{caps}NoNewPrivs:\t{}\nSeccomp:\t{}\n\
          Seccomp_filters:\t{}\nCpus_allowed_list:\t0-{}\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n",
         String::from_utf8_lossy(comm),
         c.umask,

@@ -2294,15 +2294,15 @@ fn a_stopped_process_holds_no_shared_state() {
 }
 
 /// A program linked for 4 KiB pages runs natively with them: `AT_PAGESZ`
-/// 4096, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
+/// 4096, its data placed on host pages of its own, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
 /// other protections apart from its neighbours, their accesses (plain,
 /// atomic, exclusive, a `read`'s) as Linux makes them, a file mapped at a
 /// 4 KiB offset, code beside a page of other protections, a fork child's
 /// copy, shared mappings fwe places, a read-only file mapped shared, a
 /// private file mapping grown, and a vfork child's write
 /// (`guests/c/smallpages.c`); and a static PIE linked so, whose segments
-/// share one 16 KiB host page (read-only, code and data: no access on the
-/// host), its code run from there.
+/// share 16 KiB host pages with one another or with nothing (no access on
+/// the host), its code run from there.
 #[test]
 fn four_kib_pages_natively() {
     let hello = build_asm_as(
@@ -2321,7 +2321,7 @@ fn four_kib_pages_natively() {
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout(&out).ends_with("17 of 17 cases ok\n"), "{}{err}", stdout(&out));
+    assert!(stdout(&out).ends_with("18 of 18 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2406,8 +2406,11 @@ fn a_process_that_stops_itself_is_always_continued() {
 /// thread stands still, `/proc` shows `T`, each stop and continue is
 /// reported once to `wait` and told with `SIGCHLD` (none with
 /// `SA_NOCLDSTOP`), a storm of them is all reported, and `SIGKILL` ends a
-/// stopped child at once. fwe's notes (its failed calls, each wait and its
-/// wakes, each signal posted and delivered) are shown should it fail.
+/// stopped child at once; a tracer's attach to each thread of a stopped
+/// child but its main one stops it for the tracer, the others still, and
+/// one resumed runs while the others stay stopped (verify/tla/GroupStop.tla).
+/// fwe's notes (its failed calls, each wait and its wakes, each signal
+/// posted and delivered) are shown should it fail.
 #[test]
 fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     for libc in [Libc::Musl, Libc::Glibc] {
@@ -2426,7 +2429,8 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
             "stop: reported 1, threads still 1, state T; continue: reported 1, threads on 1\n\
              SIGCHLD: stopped 1 (status 19), continued 1 (status 18), from the child 1\n\
              SIGTSTP: 1\nstorm: 300 of 300\nSA_NOCLDSTOP: reported 1, SIGCHLDs 0\n\
-             killed while stopped: 1\n",
+             killed while stopped: 1\n\
+             attached in a stop: 2 of 2, threads still 1; one resumed runs 1, the others still 1\n",
             "{libc:?}: {err}"
         );
         assert_eq!(out.status.code(), Some(0), "{libc:?}: {err}");
@@ -2842,11 +2846,12 @@ fn status_lists_each_threads_signal_sets() {
     // Linux's sets: SIGUSR1 (bit 9) raised at the main thread, SIGTERM
     // (bit 14) sent to the process, both blocked by both threads, the
     // thread blocking SIGHUP (bit 0) too; SIGPIPE (bit 12) ignored and
-    // SIGUSR2 (bit 11) caught.
-    let process = "SigPnd: 0000000000000200 ShdPnd: 0000000000004000 SigBlk: 0000000000004200 \
-                   SigIgn: 0000000000001000 SigCgt: 0000000000000800";
-    let thread = "SigPnd: 0000000000000000 ShdPnd: 0000000000004000 SigBlk: 0000000000004201 \
-                  SigIgn: 0000000000001000 SigCgt: 0000000000000800";
+    // SIGUSR2 (bit 11) caught. The two pending count against the
+    // process's `RLIMIT_SIGPENDING` (`SigQ`), whichever thread's status.
+    let process = "SigQ: 2/63432 SigPnd: 0000000000000200 ShdPnd: 0000000000004000 \
+                   SigBlk: 0000000000004200 SigIgn: 0000000000001000 SigCgt: 0000000000000800";
+    let thread = "SigQ: 2/63432 SigPnd: 0000000000000000 ShdPnd: 0000000000004000 \
+                  SigBlk: 0000000000004201 SigIgn: 0000000000001000 SigCgt: 0000000000000800";
     c_guest_prints_on(
         Libc::Musl,
         "statussigs",
@@ -11368,11 +11373,14 @@ const INOTIFY: &str = "watch: true, nothing yet true\n\
 const FILECTL: &str = "created: 1, then 0\n\
     ofd: locked 0, other open refused true, released through a duplicate 0, then 0\n\
     io signal: the chosen one, for the descriptor true\n\
-    lease: set 0, broken true, to read, downgraded 0, the other open done true\n";
+    io signal of another thread: taken by it true, at once true\n\
+    lease: set 0, broken true, to read, downgraded 0, the other open done true\n\
+    lease kept: set 0, the other open interrupted true, at once true\n";
 
 /// `fcntl` on open files: open-file-description locks, `F_CREATED_QUERY`,
-/// an `F_SETSIG` signal for `SIGIO`, and a lease another process's open
-/// breaks.
+/// an `F_SETSIG` signal for `SIGIO` (one another thread owns among them,
+/// which takes it at once), a lease another process's open breaks, and an
+/// open waiting on a lease kept, which a signal ends with `EINTR`.
 #[test]
 fn file_control_locks_signals_and_leases() {
     let out = fwe(&rust_guest("filectl"), &[]);

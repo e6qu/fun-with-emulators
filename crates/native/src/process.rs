@@ -402,6 +402,10 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             true => region::private_parts(&fwe_kernel::mm::tracked()),
         };
         fwe_kernel::timing::mark("fork: prepared");
+        // What children of before made, made here, so that this one finds
+        // it made.
+        crate::jit::before_fork();
+        fwe_kernel::timing::mark("fork: blocks children made, made");
         // A fault signal sent to the child before it is set up is kept
         // for it (`trap::post_early`).
         trap::FORKING.store(host::pid().get(), Ordering::SeqCst);
@@ -454,6 +458,9 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             trap::FORKING.store(0, Ordering::SeqCst);
         }
         fwe_kernel::timing::mark(if pid == 0 { "fork: child" } else { "fork: parent" });
+        if pid == 0 && fwe_kernel::timing::on() {
+            trap::mark_child_calls();
+        }
         let e = if pid < 0 { fwe_kernel::host::last_error() } else { 0 };
         // The child's pid: in the child, its own namespace's; in the
         // parent, as the parent sees it.
@@ -568,8 +575,23 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // was being made. (A stop waits on its mailbox, not for a host
         // signal, which stays held until the guest's mask is taken.)
         KERNEL.deliver_pending(&mut regs);
+        // With 4 KiB pages its code runs by translation (its own pages are
+        // never executable): at its translation, as its fetch would go
+        // there, looked up before signals can land.
+        let translated = if crate::small::active() {
+            crate::jit::forked_entry(regs.pc, (regs.x[16], regs.x[17]))
+        } else {
+            None
+        };
         trap::prepare_guest_entry(&regs);
         fwe_kernel::timing::mark("fork: child enters the guest");
+        if let Some(at) = translated {
+            // SAFETY: [guest] `regs` is the parent's runnable context with x0
+            // cleared (or a handler's, a signal delivered), and `at` the
+            // saved entry of the translation of its pc, the program's `x16`
+            // and `x17` in their slots.
+            unsafe { trap::enter_guest_at(&regs, at) }
+        }
         // SAFETY: [guest] `regs` is the parent's runnable context with x0
         // cleared.
         unsafe { trap::enter_guest_full(&regs) }
@@ -633,6 +655,9 @@ fn fork_with_signals_held(
         let pid = fork();
         if pid == 0 {
             crate::forkcopies::child_begins();
+            if fwe_kernel::timing::on() {
+                fwe_kernel::timing::forked();
+            }
         }
         fwe_kernel::timing::mark("fork: host fork returned");
         // What a failed fork left, kept for the caller across the calls

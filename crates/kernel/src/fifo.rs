@@ -129,13 +129,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = CString::new(dir.join("f").to_str().unwrap()).unwrap();
+        // Both ends close on exec: a child another test spawns meanwhile
+        // would hold the writer open, and the reader would not hang up.
         // SAFETY: [ffi] plain host calls on a FIFO of this test's own.
         unsafe {
             assert_eq!(libc::mkfifo(path.as_ptr(), 0o600), 0);
-            let r = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK);
+            let r = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC);
             assert!(r >= 0);
             assert_eq!(probe(r), Probe::Nothing, "no writer yet");
-            let w = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK);
+            let w = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC);
             assert!(w >= 0);
             assert_eq!(probe(r), Probe::Nothing, "a writer, nothing written");
             assert_eq!(libc::write(w, b"ab".as_ptr().cast(), 2), 2);

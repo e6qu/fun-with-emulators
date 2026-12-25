@@ -596,10 +596,11 @@ pub fn answer_counts() -> Option<String> {
 /// ([`mem_name`]): a header (how many threads it has room for, how many
 /// the process has, 1 once answered, and when it was asked for,
 /// [`ASKED_AT`]), the process's sets (pending against it, ignored,
-/// caught), then each thread's in turn (its [`Tid`] number, its pending
+/// caught) and the signals it holds against its `RLIMIT_SIGPENDING` with
+/// that limit, then each thread's in turn (its [`Tid`] number, its pending
 /// set and its mask), each a word.
 pub const SIGNALS_HEADER: usize = 24;
-pub const SIGNALS_PROCESS: usize = 24;
+pub const SIGNALS_PROCESS: usize = 40;
 pub const SIGNALS_THREAD: usize = 24;
 
 /// In the wake handler: write this process's signal sets into process
@@ -630,6 +631,8 @@ fn answer_signals(caller: i32, token: u64) {
                 put(m, SIGNALS_HEADER, crate::thread::shared_pending());
                 put(m, SIGNALS_HEADER + 8, ignored);
                 put(m, SIGNALS_HEADER + 16, caught);
+                put(m, SIGNALS_HEADER + 24, crate::thread::queued());
+                put(m, SIGNALS_HEADER + 32, crate::rlimits::sigpending());
                 let mut n = 0usize;
                 crate::thread::signal_sets(|tid, pending, blocked| {
                     if n < room {
@@ -678,8 +681,8 @@ pub fn mem_name(pid: i32, token: u64) -> [u8; MEM_NAME] {
 /// process's memory and 1 to write it; the count of ranges; the result,
 /// written by the answer; when it was asked for, [`ASKED_AT`]), the
 /// ranges (address and length), then the data. The answer's result is the bytes copied, `-EFAULT` if none could
-/// be, or [`MEM_RETRY`] when the translation of guest addresses was being
-/// changed.
+/// be, or [`MEM_RETRY`] when the translation of guest addresses, or the
+/// memory behind it ([`crate::uaccess::reached`]), was being changed.
 pub const MEM_HEADER: usize = 24;
 pub const MEM_RETRY: i64 = i64::MIN;
 
@@ -738,19 +741,33 @@ fn answer_mem(caller: i32, token: u64) {
                             break 'ranges;
                         }
                         let buf = m[at..].as_mut_ptr();
+                        // (Through the backend's memory behind the
+                        // translation, made for the copy where it is not
+                        // yet: [`crate::uaccess::reached`].)
                         #[cfg(target_os = "macos")]
-                        let copied = if write {
-                            mach_vm_write(mach_task_self_, host, buf as usize, n as u32) == 0
-                        } else {
-                            let mut out = 0u64;
-                            mach_vm_read_overwrite(mach_task_self_, host, n, buf as u64, &mut out)
-                                == 0
-                                && out == n
-                        };
+                        let copied = crate::uaccess::reached(base + off, n, &mut || {
+                            if write {
+                                mach_vm_write(mach_task_self_, host, buf as usize, n as u32) == 0
+                            } else {
+                                let mut out = 0u64;
+                                mach_vm_read_overwrite(
+                                    mach_task_self_,
+                                    host,
+                                    n,
+                                    buf as u64,
+                                    &mut out,
+                                ) == 0
+                                    && out == n
+                            }
+                        });
                         #[cfg(not(target_os = "macos"))]
                         let copied = {
                             let _ = (host, write, buf);
-                            false
+                            Some(false)
+                        };
+                        let Some(copied) = copied else {
+                            done = MEM_RETRY;
+                            break 'ranges;
                         };
                         if !copied {
                             failed = true;

@@ -458,8 +458,10 @@ fn end() {
     match open(tag, None) {
         Some(mb) if tracer_alive(&mb) => {
             mb.word(W_STATE).store(GONE, Ordering::Release);
-            // A tracer waits for it in its detach ([`detached`]).
+            // A tracer waits for it in its detach ([`detached`]), or on a
+            // request it answers no more ([`ask`]).
             wake_word(mb.word(W_STATE));
+            wake_word(mb.word(W_DONE));
         }
         // Freed, unless made again meanwhile for another tracing.
         Some(mb) => {
@@ -650,6 +652,8 @@ fn report_end(id: i32, tracer: i32, status: i32) {
     let Some(mb) = open(mailbox_tag(id), None) else { return };
     mb.word(W_STATUS).store(status as u32 as u64, Ordering::Release);
     mb.word(W_STATE).store(EXITED, Ordering::Release);
+    // A request the tracer is waiting on is answered no more ([`ask`]).
+    wake_word(mb.word(W_DONE));
     if let Some(inbox) = open(inbox_tag(tracer), None) {
         inbox.word(0).fetch_add(1, Ordering::AcqRel);
         wake_word(inbox.word(0));
@@ -1423,7 +1427,10 @@ pub fn syscall_info(pid: i32) -> Result<Vec<u8>, i32> {
     Ok(b)
 }
 
-/// Ask stopped tracee `mb` (host process `pid`) to do `op`: its result.
+/// Ask stopped tracee `mb` (host process `pid`) to do `op`: its result;
+/// `ESRCH` once it ends or its tracing does, which wakes the wait, as
+/// Linux answers a request of a tracee no longer stopped for its tracer
+/// (verify/tla/TraceAsk.tla).
 fn ask(mb: &Page, pid: i32, op: u64, addr: u64, data: u64) -> Result<i64, i32> {
     mb.word(W_OP).store(op, Ordering::Release);
     mb.word(W_ADDR).store(addr, Ordering::Release);
@@ -1431,11 +1438,14 @@ fn ask(mb: &Page, pid: i32, op: u64, addr: u64, data: u64) -> Result<i64, i32> {
     let req = mb.word(W_REQ).fetch_add(1, Ordering::AcqRel) + 1;
     wake_word(mb.word(W_REQ));
     loop {
+        // The state read first: an answer made before the tracee ended is
+        // seen after it.
+        let state = mb.word(W_STATE).load(Ordering::Acquire);
         let done = mb.word(W_DONE).load(Ordering::Acquire);
         if done == req {
             break;
         }
-        if !alive(proc_of(mb)) {
+        if matches!(state, EXITED | GONE) || !alive(proc_of(mb)) {
             return Err(errno::ESRCH);
         }
         let _ = pid;
@@ -1716,6 +1726,25 @@ pub fn attach_waiting() -> Option<bool> {
     }
     let mb = open(mailbox_tag(self_id()), None)?;
     (tracer_alive(&mb) && !ended(&mb)).then(|| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
+}
+
+/// What [`attach_waiting`] finds, for fwe's notes: this thread traced, no
+/// mailbox of its id, its tracer gone, its tracing ended, or an attach (by
+/// `PTRACE_SEIZE` or not) waiting.
+pub fn attach_noted() -> String {
+    let id = self_id();
+    let what = if traced() {
+        "traced"
+    } else {
+        match open(mailbox_tag(id), None) {
+            None => "no mailbox",
+            Some(mb) if !tracer_alive(&mb) => "its tracer gone",
+            Some(mb) if ended(&mb) => "ended",
+            Some(mb) if mb.word(W_SEIZED).load(Ordering::Acquire) == 1 => "seized",
+            Some(_) => "waiting",
+        }
+    };
+    format!("{what} as {id}")
 }
 
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer
@@ -2143,10 +2172,20 @@ impl<P: crate::Platform> crate::Kernel<P> {
                 return err(e);
             }
             let Some(target) = HostPid::new(target) else { return err(errno::ESRCH) };
-            let r = crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            // For its main thread, whose attach it is, as Linux sends it to
+            // the task: taken by another thread of the process, it would be
+            // that thread's job-control stop, and the main thread's attach
+            // never served.
+            let me = (crate::host::pid().get(), crate::creds::real_uid());
+            let stop = fwe_abi::signal::SIGSTOP;
+            let main = crate::ids::Tid::main_of(target);
+            let r = crate::signote::queue_thread_from(target, main, stop, code, 0, me);
             // In a job-control stop, it stops again for its tracer.
             crate::signote::nudge_stopped(target);
-            return r;
+            return match r {
+                Ok(()) => 0,
+                Err(e) => err(e),
+            };
         }
         if request == PTRACE_INTERRUPT {
             return match interrupt(target) {

@@ -358,6 +358,32 @@ pub fn set_validator(f: Validator) {
     let _ = VALIDATOR.set(f);
 }
 
+/// Run the closure with the backend's host memory for guest range
+/// `[addr, addr + len)` reachable through the translation, from a signal
+/// handler (without waiting or allocating): what it returns, or `None` if
+/// that cannot be now (a lock the backend takes is held), to try again.
+type Reacher = fn(u64, u64, &mut dyn FnMut() -> bool) -> Option<bool>;
+
+static REACHER: std::sync::OnceLock<Reacher> = std::sync::OnceLock::new();
+
+/// Have [`reached`] go through `f`: for a backend whose host memory behind
+/// a translation is made as the guest's memory is first reached, by the
+/// [`set_validator`]'s validator, which a signal handler cannot call.
+pub fn set_reacher(f: Reacher) {
+    let _ = REACHER.set(f);
+}
+
+/// `f` run with the host memory for guest range `[addr, addr + len)`
+/// reachable through the translation, from a signal handler: what it
+/// returns, or `None` to try again later ([`set_reacher`]). Without a
+/// backend's reacher, `f` runs as it is.
+pub fn reached(addr: u64, len: u64, f: &mut dyn FnMut() -> bool) -> Option<bool> {
+    match REACHER.get() {
+        Some(r) => r(addr, len, f),
+        None => Some(f()),
+    }
+}
+
 /// Whether the guest can access `[addr, addr + len)` (writing, with
 /// `write`): always, without a validator (the host faults instead).
 pub fn valid(addr: u64, len: u64, write: bool) -> bool {
