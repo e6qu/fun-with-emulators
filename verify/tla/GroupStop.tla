@@ -160,7 +160,7 @@ Unpark(x) ==
     /\ LET take == IF inflight = {} THEN queued ELSE {}
            mine == posted[x] \/ x \in take
        IN /\ queued' = queued \ take
-          /\ inflight' = take \ {x}
+          /\ inflight' = IF inflight = {} THEN take \ {x} ELSE inflight
           /\ posted' = [posted EXCEPT ![x] = mine]
           /\ woken' = [woken EXCEPT ![x] = FALSE]
           /\ t' = [t EXCEPT ![x] = IF killed \/ mine \/ contSent \/ group = "none"
@@ -168,13 +168,15 @@ Unpark(x) ==
     /\ UNCHANGED <<group, starter, stopSent, contSent, killed, attach, dead>>
 
 (* The queue taken out is posted, each SIGSTOP to its thread, woken if    *)
-(* DrainWakes: it might have looked before the post, and found none.     *)
+(* DrainWakes: it might have looked before the post, and found none. The *)
+(* drain looks again before it ends (`signote::drain`'s `AGAIN`): what   *)
+(* was queued meanwhile, which a look left to it, it takes out next.     *)
 Post ==
     /\ inflight # {}
     /\ posted' = [y \in Threads |-> posted[y] \/ y \in inflight]
     /\ woken' = [y \in Threads |-> woken[y] \/ (DrainWakes /\ y \in inflight)]
-    /\ inflight' = {}
-    /\ UNCHANGED <<t, group, starter, stopSent, contSent, killed, attach, dead, queued>>
+    /\ inflight' = queued /\ queued' = {}
+    /\ UNCHANGED <<t, group, starter, stopSent, contSent, killed, attach, dead>>
 
 (* The tracer resumes its thread, which runs; or the thread's tracing    *)
 (* ends there, a kill reaching it.                                       *)
