@@ -3252,6 +3252,78 @@ def sampled(name, cmd):
     guest = sum(n for (_, w), n in tops.items() if w == "guest")
     top = ", ".join(f"{s} ({w}) {n * 100 // total}%" for (s, w), n in tops.most_common(12))
     print(f"{name}: {guest * 100 // total}% in guest code; top of stack: {top}", file=sys.stderr)
+    busiest(name, out)
+
+
+
+# Host libraries: a frame in one is named by the nearest caller outside
+# them ([`thread_tops`]).
+SAMPLE_HOST_LIBS = ("libsystem_", "libdyld", "libc++", "dyld")
+
+
+def thread_tops(path):
+    """Each thread of a `sample` file's call graph: its samples, and those
+    each frame was the top of the stack in, by the frame and the nearest
+    one below it outside the host's libraries."""
+    threads = []
+    with open(path, errors="replace") as f:
+        lines = iter(f)
+        for line in lines:
+            if line.startswith("Call graph:"):
+                break
+        stack = []
+
+        def pop_to(col):
+            while stack and stack[-1]["col"] >= col:
+                e = stack.pop()
+                if e["n"] > e["kids"]:
+                    threads[-1]["tops"][(e["frame"], e["via"])] += e["n"] - e["kids"]
+
+        for line in lines:
+            if not line.strip() or line.startswith("Total number"):
+                break
+            t = re.match(r"^\s{4}(\d+) Thread_(\d+)\s*(.*)$", line)
+            if t:
+                pop_to(0)
+                threads.append({"id": t.group(2), "name": t.group(3).strip(),
+                                "samples": int(t.group(1)), "tops": collections.Counter()})
+                continue
+            m = re.match(r"^(\s{4}[+!:| ]*)(\d+)\s+(.+?)\s+\(in ([^)]*)\)", line)
+            if not m or not threads:
+                continue
+            col, n, sym, lib = len(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+            pop_to(col)
+            if lib.startswith("<unknown"):
+                frame = "guest code"
+            else:
+                frame = f"{sym[:50]} ({lib})"
+            via = ""
+            if stack:
+                stack[-1]["kids"] += n
+                via = stack[-1]["own"]
+            own = via if lib.startswith(SAMPLE_HOST_LIBS) else frame
+            stack.append({"col": col, "n": n, "frame": frame, "via": via, "own": own, "kids": 0})
+        if threads:
+            pop_to(0)
+    return threads
+
+
+def busiest(name, path, most=3):
+    """Log the threads of `sample` file `path` that ran most (samples with
+    no host call on top), each with where it was: the frames on top of its
+    stack, a host call's by the caller it waits for (a JIT runtime's
+    thread that runs its program, waiting longer under fwe than natively,
+    is held up by what it waits in)."""
+    threads = thread_tops(path)
+    def ran(t):
+        return sum(n for (frame, _), n in t["tops"].items()
+                   if not re.search(r"\((libsystem_kernel|libsystem_pthread)", frame))
+    for t in sorted(threads, key=ran, reverse=True)[:most]:
+        total = sum(t["tops"].values()) or 1
+        tops = ", ".join(f"{frame}{' < ' + via if via and via != frame else ''} {n * 100 // total}%"
+                         for (frame, via), n in t["tops"].most_common(10))
+        print(f"{name}: thread {t['id']} {t['name']}: {total} samples, "
+              f"{ran(t) * 100 // total}% not in a host call; on top: {tops}", file=sys.stderr)
 
 
 def rusage(name, side, cmd, fresh):
@@ -3372,6 +3444,10 @@ def jdk(a, fwe, guest_env, results):
         jit_map=jit_map)
     shutil.rmtree(jit_map, ignore_errors=True)
 
+    # Where its threads wait, under fwe and natively ([`busiest`]).
+    shutil.rmtree(ours_out, ignore_errors=True)
+    os.makedirs(ours_out)
+    sampled("JDK javac", javac)
     # And natively, for what the same work costs the host's kernel.
     shutil.rmtree(theirs_out, ignore_errors=True)
     os.makedirs(theirs_out)
