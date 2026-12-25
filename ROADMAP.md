@@ -162,8 +162,8 @@ Held in CI against the same work natively on the same runner
 | Benchmark | Budget |
 |---|---|
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
-| git; SQLite; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency | 1.5× |
-| a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a JDK at work; Node.js; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
+| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency | 1.5× |
+| a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
 | `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
 | `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
 | thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
@@ -180,16 +180,20 @@ Held in CI against the same work natively on the same runner
 The aim is the JDK's and Node.js's speed; each lever is taken by what it
 gains for its cost and risk, cheapest and soundest first.
 
-- [ ] **Translations made cheaper:** javac's main thread spends about a
-  quarter of its time in fwe making the 50,000 blocks its run takes;
-  each block's cost counted and cut.
-- [ ] **Less made again:** fewer blocks dropped when a runtime patches
-  only a constant in its code (G1 rewrites object addresses at each young
-  collection), and translations kept between runs used more.
-- [ ] **Generated code run in place** only where a probe shows a clear
-  gain and it stays simple and sound (a page with no system call,
-  thread-pointer access or `x18` use); otherwise listed as not planned
-  with its numbers.
+- [x] **Translations made cheaper:** javac's main thread spends about a
+  fifth of its time in fwe making the 50,000 blocks its run takes; each
+  block's cost counted by step, and cut: the program's words read once
+  for a translation and passed down to each pass, each word's original
+  instruction found once (javac: its words read and checked in 223 ns a
+  block).
+- [x] **Less made again:** a flush that changes only moves' immediates
+  (G1 rewriting object addresses) changes their copies in place (javac:
+  336 blocks a run, none dropped for it); the rest measured and not
+  adopted ([Not planned](#not-planned-for-10)).
+- [x] **Generated code run in place** only where a probe shows a clear
+  gain and it stays simple and sound: not for the runtimes measured,
+  listed as not planned with its numbers
+  ([JIT code run in place](#not-planned-for-10)).
 
 **Done when:** the JDK and Node.js hold 1.5×, their budgets back from 2×,
 with LuaJIT's and the translated-code rows holding.
@@ -281,4 +285,16 @@ so programs that probe for them fall back.
 - **Translator techniques measured and not adopted:** lookups without a
   load (4096 functions 19.5–20.3 ns against the table's 19.7), inline
   caches (a call through a register 1.01 ns against 1.02), traces (0.6% of
-  javac's block runs).
+  javac's block runs), a branch's new target changed in place (5,331 of
+  javac's 6,596 blocks a flush drops, made again in about 30 ms of its
+  1.2 s), a kept translation taken at another address than it was made
+  at, every address it holds moved (9,928 of javac's 39,634 generated
+  blocks, about 55 ms).
+- **JIT code run in place:** HotSpot's and V8's code is in memory
+  writable and executable at once, which macOS runs only as `MAP_JIT`
+  memory switched per thread, as Linux code never does; and a copy run at
+  another address makes calls and returns there, against the `bl`
+  offsets the JIT patches and the return addresses it walks. What it
+  could win is bounded by what translation costs javac: making blocks,
+  20% of its main thread's time, and lookups and `x16`/`x17` restores, 25%
+  of its time in translated code.

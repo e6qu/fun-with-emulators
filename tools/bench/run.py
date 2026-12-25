@@ -99,9 +99,12 @@ ROUNDS = 9
 MICRO_ROUNDS = 21
 # The most rounds a row whose rounds under fwe and natively are taken in
 # turn takes ([`rounds_in_turn`]) until its median is steady: a
-# micro-benchmark's, a program's at work, a browser's.
+# micro-benchmark's, a program's at work, a browser's; a JDK's, whose
+# rounds on a busy runner range over 3x (its ratio known within 9-12%
+# after 21).
 MICRO_MOST = 61
 WORKLOAD_MOST = 21
+JDK_MOST = 41
 BROWSER_MOST = 11
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
@@ -453,11 +456,9 @@ BUDGETS = {
     # multi-threaded application; Node.js and LuaJIT running a script),
     # against the same releases built for macOS. javac makes about 50,000
     # translated blocks, each on an exit from translated code into fwe,
-    # and Node.js's run is translated too: both held at 2x (CI's medians:
-    # 1.1-1.8x, 1.0-1.7x) until generated code runs natively (ROADMAP.md
-    # M6 PR 3).
-    "JDK (s)": 2.0,
-    "Node.js (s)": 2.0,
+    # and Node.js's run is translated too.
+    "JDK (s)": 1.5,
+    "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the
     # program's file (the same machine code, natively).
@@ -2138,9 +2139,9 @@ def children_cpu():
 
 
 def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=5,
-             cpu=False):
+             cpu=False, most=WORKLOAD_MOST):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, `rounds` rounds or more ([`rounds_in_turn`]). Each round
+    in turns, `rounds` rounds or more, `most` at most ([`rounds_in_turn`]). Each round
     starts with the directories `fresh` empty. Both are checked to succeed
     and print the same. With `cpu` (a program whose threads work side by
     side), the CPU time each side's processes took is a row of its own
@@ -2179,8 +2180,7 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
 
     # Each round, both sides, logged: how far a runner's noise moves each.
     results["fwe"][name], results["macOS"][name] = rounds_in_turn(
-        name, lambda: one("fwe", ours), lambda: one("macOS", theirs), rounds, WORKLOAD_MOST,
-        "{:.2f}")
+        name, lambda: one("fwe", ours), lambda: one("macOS", theirs), rounds, most, "{:.2f}")
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
     if cpu:
@@ -3423,7 +3423,7 @@ def jdk(a, fwe, guest_env, results):
                               both(bin_ours, "/tmp/jdksrc", "/tmp/jdkout")]
     theirs = ["/bin/sh", "-c", both(bin_theirs, JDK_SRC, theirs_out)]
     workload(results, "JDK (s)", ours, theirs, (ours_out, theirs_out), len(guest_env) + 1,
-             cpu=True)
+             cpu=True, most=JDK_MOST)
     # Where its time goes: fwe's marks for each process (JIT code made
     # writable and prepared again, and how long that took; its system
     # calls and the host's signals).
