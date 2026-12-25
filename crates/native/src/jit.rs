@@ -3976,6 +3976,34 @@ thread_local! {
         const { std::cell::Cell::new((0, std::ptr::null(), 0)) };
     /// How many of those words [`read`] read, from the first.
     static FURTHEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The program's instructions [`insn`] found for those words, by their
+    /// index: each found once, however many of a block's passes and looks
+    /// ahead read it ([`crate::prepare::original`] looks a branch up among
+    /// the sites fwe prepared and the stub regions, under their locks, and
+    /// its target among the program's mappings).
+    static ORIGINAL: std::cell::RefCell<Vec<Option<u32>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The program's instruction at `pc`: [`crate::prepare::original`] of the
+/// word [`read`] gives there, found once for each word [`with_snapshot`]
+/// holds.
+fn insn(pc: u64) -> u32 {
+    let (base, _, n) = SNAPSHOT.with(std::cell::Cell::get);
+    if pc < base || pc >= base + 4 * n as u64 {
+        return crate::prepare::original(pc, read(pc));
+    }
+    let k = ((pc - base) / 4) as usize;
+    if let Some(w) = ORIGINAL.with_borrow(|o| o.get(k).copied().flatten()) {
+        return w;
+    }
+    let w = crate::prepare::original(pc, read(pc));
+    ORIGINAL.with_borrow_mut(|o| {
+        if let Some(e) = o.get_mut(k) {
+            *e = Some(w);
+        }
+    });
+    w
 }
 
 /// The program's words from `g` as far as a block made there reads them:
@@ -3993,6 +4021,10 @@ fn snapshot(g: u64) -> Option<Vec<u32>> {
 fn with_snapshot<R>(g: u64, words: &[u32], work: impl FnOnce() -> R) -> (R, usize) {
     SNAPSHOT.with(|c| c.set((g, words.as_ptr(), words.len())));
     FURTHEST.with(|f| f.set(0));
+    ORIGINAL.with_borrow_mut(|o| {
+        o.clear();
+        o.resize(words.len(), None);
+    });
     let r = work();
     SNAPSHOT.with(|c| c.set((0, std::ptr::null(), 0)));
     (r, FURTHEST.with(std::cell::Cell::get))
@@ -4219,7 +4251,7 @@ fn body_of(
         // Where its words begin, and as what, for a conditional branch of
         // the block's to come to.
         c.entries.push((pc, a.len(H), saved, x18.is_some()));
-        let w = crate::prepare::original(pc, read(pc));
+        let w = insn(pc);
         // A call (`bl`, `blr`) is made once, with one way back after its
         // `bl` where its return comes ([`RETS`]): where it is made already,
         // in another block's words or in this one's made the other way, the
@@ -4390,7 +4422,7 @@ fn uses_x18_first(g: u64) -> bool {
     let page = code_page();
     let mut pc = g;
     for _ in 0..BLOCK_INSNS {
-        let w = crate::prepare::original(pc, read(pc));
+        let w = insn(pc);
         if in_x17(w).is_some() {
             return true;
         }
@@ -4615,7 +4647,7 @@ fn overwritten_after(g: u64) -> Vec<u32> {
     // What each instruction reads and writes, or none where the way on
     // stops.
     let effect = |at: u64| -> Option<(u32, u32)> {
-        let w = crate::prepare::original(at, read(at));
+        let w = insn(at);
         if w & 0xff00_0000 == 0x5400_0000
             || w & 0xffff_f01f == 0xd503_201f
             || w & 0xffff_f01f == 0xd503_301f
