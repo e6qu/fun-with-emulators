@@ -1231,6 +1231,10 @@ static EXIT_NS: AtomicU64 = AtomicU64::new(0);
 static LINES_FLUSHED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Blocks a flush changed in place ([`moved_in_place`]), and the words
+/// of their translations it wrote.
+static MOVED_IN_PLACE: AtomicU64 = AtomicU64::new(0);
+static MOVED_WORDS: AtomicU64 = AtomicU64::new(0);
 static REVIVED: AtomicU64 = AtomicU64::new(0);
 /// Times the code cache was emptied.
 static FLUSHES: AtomicU64 = AtomicU64::new(0);
@@ -1377,7 +1381,7 @@ pub fn counts() -> Option<String> {
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
-             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back, {} made again; dropped for a change of \
+             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back, {} made again, {} changed in place ({} words); dropped for a change of \
              branches' targets only {}, moves' immediates only {}, both {}, else {}{}), the code cache emptied {} times, \
              {} blocks made that fork children made, {} ways out linked that they linked; \
              {} us translating, {} us in ways out, {} waits for the lock ({} us), held {} us in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
@@ -1404,6 +1408,8 @@ pub fn counts() -> Option<String> {
             DROPPED.load(Ordering::Relaxed),
             REVIVED.load(Ordering::Relaxed),
             MADE_AGAIN.load(Ordering::Relaxed),
+            MOVED_IN_PLACE.load(Ordering::Relaxed),
+            MOVED_WORDS.load(Ordering::Relaxed),
             CHANGED[CHANGED_TARGET].load(Ordering::Relaxed),
             CHANGED[CHANGED_MOVE].load(Ordering::Relaxed),
             CHANGED[CHANGED_BOTH].load(Ordering::Relaxed),
@@ -2023,6 +2029,7 @@ fn drop_on(s: &mut State, p: u64, off: u64, end: u64) {
     }
     let mut now = [0u32; SNAPSHOT_WORDS];
     let (mut hit, mut kept) = (Vec::new(), Vec::new());
+    let (mut writes, mut moved) = (Vec::new(), Vec::new());
     for &i in blocks {
         let b = &s.blocks[i];
         if !on(i) {
@@ -2035,10 +2042,26 @@ fn drop_on(s: &mut State, p: u64, off: u64, end: u64) {
             kept.push(i);
             continue;
         }
+        if there && moved_in_place(b, now, &mut writes) {
+            kept.push(i);
+            moved.push((i, now.to_vec()));
+            continue;
+        }
         note_change(&b.source, there.then_some(&now[..]));
         hit.push(i);
     }
-    KEPT.fetch_add((on_line - hit.len()) as u64, Ordering::Relaxed);
+    KEPT.fetch_add((on_line - hit.len() - moved.len()) as u64, Ordering::Relaxed);
+    MOVED_IN_PLACE.fetch_add(moved.len() as u64, Ordering::Relaxed);
+    MOVED_WORDS.fetch_add(writes.len() as u64, Ordering::Relaxed);
+    // Seen by the program once the lock goes ([`State::sync_patched`]),
+    // before its flush returns, as the words it wrote are by the line's
+    // invalidation.
+    for (at, w) in writes {
+        s.patch(at, w);
+    }
+    for (i, words) in moved {
+        s.blocks[i].source = words;
+    }
     if hit.is_empty() {
         return;
     }
@@ -2047,6 +2070,76 @@ fn drop_on(s: &mut State, p: u64, off: u64, end: u64) {
         DROPPED.fetch_add(1, Ordering::Relaxed);
         s.drop_block(i, true);
     }
+}
+
+/// Whether block `b`'s translation stands for the program's words `now`
+/// once words of it change where theirs did, with those changes added to
+/// `writes` (cache address, word): where each word that changed is a
+/// move's immediate alone (`movz`, `movk`, `movn`: the same register and
+/// half, another value) and its translation is that word copied as it was,
+/// standing for it alone. A move reads no register or memory and leads
+/// nowhere, so nothing else of the translation depends on its value:
+/// the copy changed as the program changed its word runs as the program's
+/// does once it has flushed the line. (HotSpot rewrites the addresses its
+/// code loads so as the collector moves objects.) Not where a word that
+/// changed has no copy (read past the block's end, or made into other
+/// words: the program's `x16`, `x17` or `x18`), nor where another word
+/// stands for it (an expansion's), nor in a block counting its runs,
+/// whose counter's words stand for its first; nothing added then. The
+/// protocol, with the translator's look with the lock let go, is
+/// verify/tla/FlushInPlace.tla's.
+fn moved_in_place(b: &Block, now: &[u32], writes: &mut Vec<(u64, u32)>) -> bool {
+    let from = writes.len();
+    for (k, (&was, &is)) in b.source.iter().zip(now).enumerate() {
+        if was == is {
+            continue;
+        }
+        if !moves_immediate(was, is) {
+            writes.truncate(from);
+            return false;
+        }
+        let copies = writes.len();
+        for (j, p) in b.words.iter().enumerate() {
+            let at = b.addr(j);
+            let copy = match *p {
+                Packed::At(x) | Packed::Saved(x) | Packed::SavedX18(x) => usize::from(x) == k,
+                // A fixed word (`mov x30, x16`), its program address the
+                // block's own.
+                Packed::Called(_) => continue,
+                Packed::Undo { g, .. }
+                | Packed::Finish { g, .. }
+                | Packed::Lookup { g, .. }
+                | Packed::Out { g, .. } => {
+                    if usize::from(g) == k {
+                        writes.truncate(from);
+                        return false;
+                    }
+                    continue;
+                }
+            };
+            if !copy {
+                continue;
+            }
+            // SAFETY: [ptr] a word of fwe's code cache (the block's, placed),
+            // readable.
+            if unsafe { (at as *const u32).read() } != was {
+                writes.truncate(from);
+                return false;
+            }
+            writes.push((at, is));
+        }
+        if writes.len() == copies {
+            writes.truncate(from);
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `b` is the wide move `a` is (`movz`, `movk`, `movn`), into
+/// the same register and half, with another immediate.
+fn moves_immediate(a: u32, b: u32) -> bool {
+    a & 0x1f80_0000 == 0x1280_0000 && (a ^ b) & !(0xffff << 5) == 0
 }
 
 /// What a flush changed of the words of the blocks it dropped
@@ -2079,7 +2172,7 @@ fn note_change(was: &[u32], now: Option<&[u32]>) {
     for (&a, &b) in was.iter().zip(now).filter(|(a, b)| a != b) {
         if branch_retargeted(a, b) {
             target = true;
-        } else if a & 0x1f80_0000 == 0x1280_0000 && (a ^ b) & !(0xffff << 5) == 0 {
+        } else if moves_immediate(a, b) {
             moved = true;
         } else {
             CHANGED[CHANGED_ELSE].fetch_add(1, Ordering::Relaxed);

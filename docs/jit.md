@@ -571,6 +571,15 @@ fwe takes that flush as the program's word that the code changed:
   - A translation whose words are as they were stays: a JIT also flushes
     lines whose instructions it left alone (a word of data beside them
     changed, code written next to them).
+  - A translation whose changed words are only moves' immediates
+    (`movz`, `movk`, `movn` into the same register and half), each copied
+    into it as it was, is changed in place (`jit::moved_in_place`): its
+    copies are written as the words are now, and it stays. A move reads
+    nothing and leads nowhere, so nothing else of the translation depends
+    on its value; HotSpot rewrites the object addresses its code loads so
+    at each collection that moves them. A move whose translation is other
+    words (into `x16`, `x17` or `x18`) is dropped as any other change is
+    ([verify/tla/FlushInPlace.tla](../verify/tla/FlushInPlace.tla)).
   - A translation running when its code is flushed goes on to its end:
     the `isb` that follows a flush ends a block, so code that rewrites
     instructions just ahead of itself runs the new ones.
@@ -603,7 +612,7 @@ running, as stale instructions can on Linux on a processor that reports
 
 | Event | Cost | How often |
 |---|---|---|
-| a block's first run | a fault and a translation | once per block, and again after a flush that changed it |
+| a block's first run | a fault and a translation | once per block, and again after a flush that changed it other than in its moves' immediates |
 | a direct branch's first run | a call through the exit gate | once per branch, then linked |
 | a call | the return address set and a `bl` to the target (for `blr`, after a table lookup and through words out of line) | each time |
 | a return | a lookup in the table of returns (about seven instructions) and a `ret` the processor predicts; not held there, a lookup as for an indirect branch | each time |
@@ -618,8 +627,9 @@ What fwe counts, for the benchmarks to report
 
 - **`FWE_TIMING=1`**, as a process exits:
   - blocks translated; ways out taken through fwe and their time; entries
-    by fetch (and their places); cache lines flushed; blocks dropped and
-    taken back; emptyings of the cache; the translator's lock waited for
+    by fetch (and their places); cache lines flushed; blocks dropped,
+    taken back, made again and changed in place, and what changed of
+    those dropped (branches' targets, moves' immediates, else); emptyings of the cache; the translator's lock waited for
     and held, by holder;
   - the blocks made from files and from generated code and the time each
     took, and the time of each step of making or taking one (reading its
