@@ -353,7 +353,11 @@ impl<P: Platform> Kernel<P> {
         let plan = self.inotify_before(n, &a);
         let noted = crate::atime::before(n, &a);
         let security = changes_security(n).then(|| self.cred_marks());
-        let r = crate::linux_result(n, &a, self.dispatch_call(n, a));
+        // A read, counted under way for a FIFO's probe.
+        let read = crate::fifo::reading(n, &a);
+        let r = self.dispatch_call(n, a);
+        drop(read);
+        let r = crate::linux_result(n, &a, r);
         if withheld != crate::landlock::Withheld::default()
             && r >= 0
             && matches!(n, nr::OPENAT | nr::OPENAT2)

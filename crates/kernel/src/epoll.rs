@@ -921,8 +921,11 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
                 continue;
             }
             // Writers gone, nothing left to read: hung up, as Linux
-            // reports a pipe.
-            let bits = if crate::fifo::hung_up(fd) { EPOLLHUP } else { 0 };
+            // reports a pipe. A look that cannot tell ([`crate::fifo`]: a
+            // read overlapped it) changes nothing, and the next slice
+            // looks again.
+            let Some(hung) = crate::fifo::hang_up(fd) else { continue };
+            let bits = if hung { EPOLLHUP } else { 0 };
             // Edge-triggered: once per change, as Linux reports it.
             if bits != 0 && (ev & EPOLLET == 0 || edge(ep, fd, bits)) {
                 ready.push((fd, bits, data));
@@ -1086,6 +1089,22 @@ fn write_events(events: u64, ready: &[(i32, u32, u64)]) -> i64 {
 #[cfg(not(target_os = "linux"))]
 pub(crate) static EDGES: crate::kept::Kept<Vec<(i32, i32, u32)>> =
     crate::kept::Kept::new(Vec::new());
+
+/// A read through `fd` found nothing to read and did not end (`EAGAIN`):
+/// were `fd` a FIFO's read end, its writers are there, so a hang-up an
+/// edge-triggered set last reported of it was none (a probe takes a read
+/// through another descriptor of the FIFO between its looks for one,
+/// [`crate::fifo`]), and the next it finds is news, as Linux reports the
+/// writers' going (verify/tla/FifoHangUp.tla).
+#[inline(never)]
+pub fn read_found_nothing(fd: i32) {
+    #[cfg(target_os = "linux")]
+    let _ = fd;
+    #[cfg(not(target_os = "linux"))]
+    if let Some(mut e) = EDGES.if_used() {
+        e.retain(|k| k.1 != fd || k.2 & fwe_abi::epoll::EPOLLHUP == 0);
+    }
+}
 
 /// Whether `bits` of `fd` are news to epoll set `epfd` (and note them).
 #[cfg(not(target_os = "linux"))]

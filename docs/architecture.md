@@ -2055,7 +2055,15 @@ and of the cgroup tree.
 - **FIFOs** (`crates/kernel/src/fifo.rs`): `epoll` and `ppoll` on a
   FIFO's read end wait in short slices and probe with `select` between
   them (reading nothing), reporting `POLLHUP` once the buffered data is
-  read (once to an edge-triggered or one-shot `epoll` entry). Each slice
+  read (once to an edge-triggered or one-shot `epoll` entry). `select`
+  finds data and the writers' going alike, and the bytes waiting tell
+  them apart: a read through the descriptor that overlaps the two looks,
+  by any thread of the process, leaves the probe unsure, and the next
+  slice looks again. A read through another process's descriptor of the
+  FIFO is not counted, and one that takes the data between the looks
+  makes the probe report a hang-up with the writers still there; a read
+  that then finds nothing (`EAGAIN`) lets an edge-triggered entry take
+  the writers' real going as news (verify/tla/FifoHangUp.tla). Each slice
   is an ordinary wait, which a signal ends and which moves a signal
   blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
   going the host reports, is told from a named FIFO by its `fstat` (the

@@ -1911,8 +1911,11 @@ unsafe fn blocking_syscall_of(nr: u64, a: [u64; 6]) -> Option<i64> {
     // What other processes can look at, current before this one waits.
     maps::flush_before(nr);
     let noted = atime::before(nr, &a);
+    // A read, counted under way for a FIFO's probe ([`fifo::reading`]).
+    let read = fifo::reading(nr, &a);
     // SAFETY: [guest] the caller's guarantee, passed on.
     let r = unsafe { blocking_call(nr, a) }?;
+    drop(read);
     atime::after(noted, r);
     after_write(nr, &a, r);
     // A write the host refused to a sealed memfd, and what a socket that
@@ -1962,6 +1965,12 @@ pub(crate) fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
         )
     {
         epoll::read_from(a[0] as i32, r as u64);
+    }
+    // A read that found nothing and did not end: a FIFO's writers are there.
+    if r == fwe_abi::err(fwe_abi::errno::EAGAIN)
+        && matches!(nr, fwe_abi::nr::READ | fwe_abi::nr::READV | fwe_abi::nr::PREADV2)
+    {
+        epoll::read_found_nothing(a[0] as i32);
     }
     let r = fdmarks::linux_result(nr, a, r);
     let r = net::linux_read_error(nr, a[0] as i32, r);
