@@ -1852,7 +1852,7 @@ pub fn map_image(
             unplace_region(r, true);
         }
     };
-    if !place_regions(&regions, stubs.as_deref(), slots, |_| false, &undo) {
+    if !place_regions(&regions, stubs.as_deref(), slots, |_| false, undo) {
         return Ok(false);
     }
     if !map_image_pages(&file, addr, len, 0) {
@@ -1951,7 +1951,7 @@ pub fn map_load_image(
             unplace_region(r, !ours(r));
         }
     };
-    if !place_regions(&regions, stubs.as_deref(), slots, &ours, &undo) {
+    if !place_regions(&regions, stubs.as_deref(), slots, ours, undo) {
         return None;
     }
     finish_regions(&regions);
