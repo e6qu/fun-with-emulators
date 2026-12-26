@@ -17,7 +17,7 @@ in [README.md](README.md#status); the current limitations, in
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | PRs 1, 2, 4, 5, 6, 9 and 10 done; 3, 7 and 8 left |
+| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 9 and 10 done; 7 and 8 left |
 | M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
 | M8 Virtual networking | Done |
 
@@ -46,6 +46,10 @@ in [README.md](README.md#status); the current limitations, in
 - **M6 PR 2 — Kernel state in memory:** the process store, tmpfs,
   `/dev/shm`, memfds, System V IPC and the cgroup tree in memory every
   fwe process maps, none of it on disk.
+- **M6 PR 3 — JIT runtimes faster:** the JDK and Node.js within 1.5× of
+  macOS; a block's translation made with the program's words read once,
+  and a flush that changes only moves' immediates changing their copies
+  in place.
 - **M6 PR 4 — File lookups without the host:** an image's layers looked
   at once and kept in shared memory; a file opened in two host calls.
 - **M6 PR 5 — `fork` and signals:** `fork`, `wait4`, `waitid` and
@@ -174,29 +178,6 @@ Held in CI against the same work natively on the same runner
 | a function made at run time and run (no native counterpart) | 4 µs |
 
 ### M6 — Native speed and native coverage
-
-#### PR 3 — JIT runtimes faster
-
-The aim is the JDK's and Node.js's speed; each lever is taken by what it
-gains for its cost and risk, cheapest and soundest first.
-
-- [x] **Translations made cheaper:** javac's main thread spends about a
-  fifth of its time in fwe making the 50,000 blocks its run takes; each
-  block's cost counted by step, and cut: the program's words read once
-  for a translation and passed down to each pass, each word's original
-  instruction found once (javac: its words read and checked in 223 ns a
-  block).
-- [x] **Less made again:** a flush that changes only moves' immediates
-  (G1 rewriting object addresses) changes their copies in place (javac:
-  336 blocks a run, none dropped for it); the rest measured and not
-  adopted ([Not planned](#not-planned-for-10)).
-- [x] **Generated code run in place** only where a probe shows a clear
-  gain and it stays simple and sound: not for the runtimes measured,
-  listed as not planned with its numbers
-  ([JIT code run in place](#not-planned-for-10)).
-
-**Done when:** the JDK and Node.js hold 1.5×, their budgets back from 2×,
-with LuaJIT's and the translated-code rows holding.
 
 #### PR 8 — Large images natively
 
