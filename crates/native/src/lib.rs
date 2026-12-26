@@ -340,7 +340,7 @@ impl Platform for NativePlatform {
 
     fn keep_image(&mut self, key: &[u8], addr: u64, len: u64) {
         // SAFETY: [guest] the kernel's mapping, readable and just prepared.
-        unsafe { prepare::keep_image(key, addr, len) };
+        unsafe { prepare::keep_image(key, addr, len, self.slots) };
     }
 
     #[cfg_attr(

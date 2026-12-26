@@ -462,6 +462,20 @@ pub fn stub(site: Site, slots: Slots, stub: u64, ret: u64) -> Vec<u32> {
     words
 }
 
+/// Whether `site`'s stub ([`stub`]) names fwe's own addresses, which
+/// differ in each fwe: the system-call gate's (a system call's, a
+/// flush's) or the exit gate's (a plain `br x18`'s). Every other stub
+/// is made of its site, its own place and the slots it is written for
+/// alone, the same in every fwe.
+pub fn names_fwe(site: Site) -> bool {
+    match site {
+        Site::Syscall { .. } | Site::Flush { .. } => true,
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Site::X18 { insn: BR_X18 } => true,
+        _ => false,
+    }
+}
+
 /// How a site no stub space reaches is carried out from its trap
 /// ([`SITE_TRAP`]), where its code runs natively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

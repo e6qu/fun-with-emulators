@@ -868,7 +868,7 @@ pub unsafe fn prepare(
     // Where every site beyond reach on a host page can be carried out from a
     // trap, the page's code runs natively, those sites traps.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let beyond = match arena.as_deref_mut() {
+    let beyond = match arena {
         Some(a) if !beyond.is_empty() => {
             // SAFETY: [guest] the sites lie inside the caller's range,
             // writable.
@@ -1034,10 +1034,22 @@ unsafe fn trap_beyond(
     }
     if let Some(regions) = IMAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         if !here.is_empty() {
-            regions.push(ImageRegion { at: 0, size: 0, sites: here, trapped: true });
+            regions.push(ImageRegion {
+                at: 0,
+                size: 0,
+                sites: here,
+                trapped: true,
+                copied: Vec::new(),
+            });
         }
         if let Some((r, size)) = region {
-            regions.push(ImageRegion { at: r, size, sites: out, trapped: true });
+            regions.push(ImageRegion {
+                at: r,
+                size,
+                sites: out,
+                trapped: true,
+                copied: Vec::new(),
+            });
         }
     }
     if let Some((r, size)) = region {
@@ -1297,6 +1309,7 @@ unsafe fn redirect(
             size,
             sites: group.iter().map(|&(offset, site)| (base + offset, site)).collect(),
             trapped: false,
+            copied: Vec::new(),
         });
     }
     // SAFETY: [ffi] making our stub region executable and visible to fetch.
@@ -1316,12 +1329,40 @@ unsafe fn redirect(
 /// ([`fwe_kernel::Platform::image_begin`]): where it is, its size, and the
 /// sites its stubs serve, in order; with `trapped`, sites made traps
 /// ([`trap_beyond`]), its stubs their out-of-line ones (a region of size 0
-/// holds those the trap's handler carries out).
+/// holds those the trap's handler carries out). Of a kept image's, which
+/// sites' stubs a mapping copies from the image ([`copyable`]; none of
+/// those of code being prepared).
 struct ImageRegion {
     at: u64,
     size: u64,
     sites: Vec<(u64, Site)>,
     trapped: bool,
+    copied: Vec<bool>,
+}
+
+/// The stub of `site` in the slot at `cursor` of a region (out of line,
+/// with `trapped`), written for `slots`.
+fn region_stub(site: Site, at: u64, cursor: u64, trapped: bool, slots: rewrite::Slots) -> Vec<u32> {
+    if trapped {
+        rewrite::trapped_stub(site, slots, at)
+    } else {
+        rewrite::stub(site, slots, cursor, at + 4)
+    }
+}
+
+/// How far [`copyable`] moves a site and its stub: a multiple of every
+/// page size, as far as a mapping of an image moves from another.
+const MOVED: u64 = 0x10_0000_c000;
+
+/// Whether the stub of `site` at `at`, in the slot at `cursor`, is the same
+/// wherever a mapping places its image, in any fwe: it names none of fwe's
+/// own addresses ([`rewrite::names_fwe`]), and written with its site and
+/// slot moved by [`MOVED`] it is the same, word for word (a stub
+/// materializing an address from its site's place is not).
+fn copyable(site: Site, at: u64, cursor: u64, trapped: bool, slots: rewrite::Slots) -> bool {
+    !rewrite::names_fwe(site)
+        && region_stub(site, at, cursor, trapped, slots)
+            == region_stub(site, at.wrapping_add(MOVED), cursor.wrapping_add(MOVED), trapped, slots)
 }
 
 /// The stub regions of the code being kept as an image, while some is.
@@ -1483,8 +1524,19 @@ pub fn load(d: &mut fwe_kernel::snapshot::Dec, gate: u64) -> Result<(), String> 
     Ok(())
 }
 
-/// Encode `regions` as offsets from `origin`.
-fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origin: u64) {
+/// Encode `regions` as offsets from `origin`, their stubs written for
+/// `slots`.
+fn put_regions(
+    e: &mut fwe_kernel::snapshot::Enc,
+    regions: &[ImageRegion],
+    origin: u64,
+    slots: rewrite::Slots,
+) {
+    e.u32(slots.tp);
+    e.u32(slots.x18);
+    for s in slots.scratch {
+        e.u32(s);
+    }
     e.u64(regions.len() as u64);
     for r in regions {
         e.u64(r.at.wrapping_sub(origin));
@@ -1495,13 +1547,24 @@ fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origi
             e.u64(at.wrapping_sub(origin));
             put_site(e, site);
         }
+        for (i, &(at, site)) in r.sites.iter().enumerate() {
+            let cursor = r.at + (i * STUB_WORDS * 4) as u64;
+            e.u8(u8::from(r.size != 0 && copyable(site, at, cursor, r.trapped, slots)));
+        }
     }
 }
 
 /// The regions [`put_regions`] encoded, placed from `origin`, their system
-/// calls calling this process's gate; `None` if one cannot be made here.
-fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<ImageRegion>> {
+/// calls calling this process's gate, and the slots their stubs were
+/// written for; `None` if one cannot be made here.
+fn get_regions(
+    d: &mut fwe_kernel::snapshot::Dec,
+    origin: u64,
+) -> Option<(rewrite::Slots, Vec<ImageRegion>)> {
     let gate = crate::syscall_gate();
+    let (tp, x18) = (d.u32(), d.u32());
+    let scratch = std::array::from_fn(|_| d.u32());
+    let slots = rewrite::Slots { tp, x18, scratch };
     let n = d.count(32);
     let mut regions = Vec::with_capacity(n);
     for _ in 0..n {
@@ -1512,21 +1575,79 @@ fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<Ima
             let at = origin.wrapping_add(d.u64());
             sites.push((at, get_site(d, gate)?));
         }
-        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites, trapped });
+        let copied = (0..m).map(|_| d.u8() != 0).collect();
+        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites, trapped, copied });
     }
-    Some(regions)
+    Some((slots, regions))
+}
+
+/// The bytes of a placed region's stubs, one slot of [`STUB_WORDS`] for
+/// each of its sites.
+fn stub_bytes(r: &ImageRegion) -> usize {
+    if r.size == 0 { 0 } else { r.sites.len() * STUB_WORDS * 4 }
+}
+
+/// The stubs of `regions` as they are now, one region's after another's:
+/// kept after an image's pages, from which [`place_region`] reads them.
+///
+/// # Safety
+/// Each region of `regions` MUST be mapped and readable, its stubs
+/// written.
+unsafe fn region_stubs(regions: &[ImageRegion]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(regions.iter().map(stub_bytes).sum());
+    for r in regions.iter().filter(|r| stub_bytes(r) != 0) {
+        // SAFETY: [ptr] the caller's guarantee: the region's stubs, written.
+        out.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(r.at as *const u8, stub_bytes(r))
+        });
+    }
+    out
+}
+
+/// The stubs [`region_stubs`] kept after an image's `len` bytes of pages in
+/// `file` (`size` bytes), if `regions`' layout says the file holds them
+/// and they were written for `slots`: `Err` if the file is not what the
+/// layout says or cannot be read, `Ok(None)` if the stubs are for other
+/// slots (each is then written afresh).
+fn read_stubs(
+    file: &std::fs::File,
+    size: u64,
+    len: u64,
+    regions: &[ImageRegion],
+    built: rewrite::Slots,
+    slots: rewrite::Slots,
+) -> Result<Option<Vec<u8>>, ()> {
+    use std::os::unix::fs::FileExt;
+    let bytes: usize = regions.iter().map(stub_bytes).sum();
+    if size != len + bytes as u64 {
+        return Err(());
+    }
+    if built != slots {
+        return Ok(None);
+    }
+    let mut stubs = vec![0u8; bytes];
+    file.read_exact_at(&mut stubs, len).map_err(|_| ())?;
+    Ok(Some(stubs))
 }
 
 /// Map stub region `r` (exactly where it was, or, without `fixed`, only if
-/// nothing is there) and write its stubs for this process: false if it
-/// cannot be.
-fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
+/// nothing is there) and write its stubs for this process, copied from
+/// `kept` (its stubs as [`region_stubs`] kept them, written for `slots`)
+/// where there are those, but each not the same wherever fwe and the image
+/// are ([`copyable`]) written afresh: `None` if it cannot be placed, else
+/// how many stubs were copied.
+fn place_region(
+    r: &ImageRegion,
+    fixed: bool,
+    slots: rewrite::Slots,
+    kept: Option<&[u8]>,
+) -> Option<usize> {
     // Sites made traps that the trap's handler carries out: no stubs.
     if r.size == 0 {
         for &(at, site) in &r.sites {
             note_trapped(at, site, 0);
         }
-        return true;
+        return Some(0);
     }
     // The guest's room there is a place to take (`fwe_kernel::room`).
     let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
@@ -1546,32 +1667,42 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
         )
     };
     if p == libc::MAP_FAILED {
-        return false;
+        return None;
     }
     if p as u64 != r.at {
         // SAFETY: [ptr] the mapping just made, elsewhere.
         unsafe { fwe_kernel::room::unmap(p as u64, r.size) };
-        return false;
+        return None;
     }
     note_stub_region(r.at, r.at + r.size);
     // The guest's memory, as other stub regions are: an `execve` releases it.
     fwe_kernel::mm::track(r.at, r.size);
+    if let Some(kept) = kept {
+        assert_eq!(kept.len(), stub_bytes(r), "a region's kept stubs, one slot for each site");
+        // SAFETY: [ptr] the region just mapped, writable, at least as long as
+        // its sites' slots.
+        unsafe { std::ptr::copy_nonoverlapping(kept.as_ptr(), r.at as *mut u8, kept.len()) };
+    }
+    let mut copied = 0;
     let mut cursor = r.at;
-    for &(at, site) in &r.sites {
-        let words = if r.trapped {
+    for (n, &(at, site)) in r.sites.iter().enumerate() {
+        if r.trapped {
             note_trapped(at, site, cursor);
-            rewrite::trapped_stub(site, slots, at)
         } else {
             note_site(at, site);
-            rewrite::stub(site, slots, cursor, at + 4)
-        };
-        for (i, w) in words.iter().enumerate() {
-            // SAFETY: [ptr] inside the region just mapped, writable.
-            unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+        }
+        if kept.is_some() && r.copied.get(n) == Some(&true) {
+            copied += 1;
+        } else {
+            let words = region_stub(site, at, cursor, r.trapped, slots);
+            for (i, w) in words.iter().enumerate() {
+                // SAFETY: [ptr] inside the region just mapped, writable.
+                unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+            }
         }
         cursor += (STUB_WORDS * 4) as u64;
     }
-    true
+    Some(copied)
 }
 
 /// Undo [`place_region`] for region `r` (`unmap`: one it mapped outside
@@ -1599,6 +1730,40 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
         // sites are forgotten and its code was never made executable.
         unsafe { fwe_kernel::room::unmap(r.at, r.size) };
     }
+}
+
+/// Place each of `regions` ([`place_region`]; `fixed` says which go exactly
+/// where they were), their stubs copied from `stubs` ([`region_stubs`])
+/// where there are those: false, with those placed undone by `undo`, if
+/// one cannot be.
+fn place_regions(
+    regions: &[ImageRegion],
+    stubs: Option<&[u8]>,
+    slots: rewrite::Slots,
+    fixed: impl Fn(&ImageRegion) -> bool,
+    undo: impl Fn(&[ImageRegion]),
+) -> bool {
+    let (mut from, mut copied, mut sites) = (0, 0, 0);
+    for (i, r) in regions.iter().enumerate() {
+        let n = stub_bytes(r);
+        let kept = stubs.map(|s| &s[from..from + n]);
+        from += n;
+        match place_region(r, fixed(r), slots, kept) {
+            Some(c) => copied += c,
+            None => {
+                undo(&regions[..i]);
+                return false;
+            }
+        }
+        sites += if r.size == 0 { 0 } else { r.sites.len() };
+    }
+    if fwe_kernel::timing::on() {
+        fwe_kernel::timing::mark(&format!(
+            "a prepared image's stubs: {copied} copied from it, {} written afresh",
+            sites - copied
+        ));
+    }
+    true
 }
 
 /// Make placed stub regions executable and visible to instruction fetch.
@@ -1642,18 +1807,20 @@ fn map_image_pages(file: &std::fs::File, addr: u64, len: u64, offset: u64) -> bo
 }
 
 /// The mapping [`image_begin`] began, `[addr, addr + len)`, is prepared:
-/// its pages, and its stub regions as offsets from it with their sites,
-/// are kept under `key`.
+/// its pages, and its stub regions as offsets from it with their sites and
+/// their stubs, written for `slots`, are kept under `key`.
 ///
 /// # Safety
 /// The range MUST be readable guest memory.
-pub unsafe fn keep_image(key: &[u8], addr: u64, len: u64) {
+pub unsafe fn keep_image(key: &[u8], addr: u64, len: u64, slots: rewrite::Slots) {
     let Some(regions) = image_regions() else { return };
     let mut e = fwe_kernel::snapshot::Enc::new();
-    put_regions(&mut e, &regions, addr);
+    put_regions(&mut e, &regions, addr, slots);
     // SAFETY: [guest] the caller's guarantee.
     let image = unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) };
-    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), image);
+    // SAFETY: [ptr] the regions this preparation placed, written.
+    let stubs = unsafe { region_stubs(&regions) };
+    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &[image, &stubs]);
 }
 
 /// Map the image kept under `key` at `[addr, addr + len)` with host
@@ -1668,25 +1835,25 @@ pub fn map_image(
     prot: i32,
     slots: rewrite::Slots,
 ) -> Result<bool, fwe_kernel::host::HostErrno> {
-    let Some((layout, file)) = fwe_kernel::prepcache::open_image(key, len) else {
+    let Some((layout, file, size)) = fwe_kernel::prepcache::open_image(key) else {
         return Ok(false);
     };
     let mut d = fwe_kernel::snapshot::Dec::new(&layout);
-    let Some(regions) = get_regions(&mut d, addr) else { return Ok(false) };
+    let Some((built, regions)) = get_regions(&mut d, addr) else { return Ok(false) };
     if d.finish().is_err() {
         return Ok(false);
     }
+    let Ok(stubs) = read_stubs(&file, size, len, &regions, built, slots) else {
+        return Ok(false);
+    };
     // The stub regions first, each only where nothing is.
     let undo = |placed: &[ImageRegion]| {
         for r in placed {
             unplace_region(r, true);
         }
     };
-    for (i, r) in regions.iter().enumerate() {
-        if !place_region(r, false, slots) {
-            undo(&regions[..i]);
-            return Ok(false);
-        }
+    if !place_regions(&regions, stubs.as_deref(), slots, |_| false, &undo) {
+        return Ok(false);
     }
     if !map_image_pages(&file, addr, len, 0) {
         undo(&regions);
@@ -1715,6 +1882,7 @@ pub unsafe fn keep_load_image(
     runs: &[(u64, u64)],
     arena: &StubArena,
     translated: &[(u64, u64)],
+    slots: rewrite::Slots,
 ) {
     let Some(regions) = image_regions() else { return };
     let mut e = fwe_kernel::snapshot::Enc::new();
@@ -1725,15 +1893,16 @@ pub unsafe fn keep_load_image(
         e.u64(at - base);
         e.u64(len);
     }
-    put_regions(&mut e, &regions, base);
-    let mut image = Vec::with_capacity(runs.iter().map(|r| r.1 as usize).sum());
+    put_regions(&mut e, &regions, base, slots);
+    // SAFETY: [ptr] the regions this preparation placed, written.
+    let stubs = unsafe { region_stubs(&regions) };
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(runs.len() + 1);
     for &(at, len) in runs {
         // SAFETY: [guest] the caller's guarantee.
-        image.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(at as *const u8, len as usize)
-        });
+        parts.push(unsafe { std::slice::from_raw_parts(at as *const u8, len as usize) });
     }
-    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &image);
+    parts.push(&stubs);
+    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &parts);
 }
 
 /// Where a kept image's stubs left its arenas ([`map_load_image`]).
@@ -1761,13 +1930,14 @@ pub fn map_load_image(
     slots: rewrite::Slots,
 ) -> Option<MappedImage> {
     let total = runs.iter().map(|r| r.1).sum();
-    let (layout, file) = fwe_kernel::prepcache::open_image(key, total)?;
+    let (layout, file, size) = fwe_kernel::prepcache::open_image(key)?;
     let mut d = fwe_kernel::snapshot::Dec::new(&layout);
     let arena_next = base + d.u64();
     let front_end = base.wrapping_add(d.u64());
     let translated: Vec<(u64, u64)> = (0..d.count(16)).map(|_| (base + d.u64(), d.u64())).collect();
-    let regions = get_regions(&mut d, base)?;
+    let (built, regions) = get_regions(&mut d, base)?;
     d.finish().ok()?;
+    let stubs = read_stubs(&file, size, total, &regions, built, slots).ok()?;
     let mut offset = 0;
     for &(at, len) in runs {
         if !map_image_pages(&file, at, len, offset) {
@@ -1775,14 +1945,14 @@ pub fn map_load_image(
         }
         offset += len;
     }
-    for (i, r) in regions.iter().enumerate() {
-        let ours = r.at >= start && r.at + r.size <= end;
-        if !place_region(r, ours, slots) {
-            for r in &regions[..i] {
-                unplace_region(r, r.at < start || r.at + r.size > end);
-            }
-            return None;
+    let ours = |r: &ImageRegion| r.at >= start && r.at + r.size <= end;
+    let undo = |placed: &[ImageRegion]| {
+        for r in placed {
+            unplace_region(r, !ours(r));
         }
+    };
+    if !place_regions(&regions, stubs.as_deref(), slots, &ours, &undo) {
+        return None;
     }
     finish_regions(&regions);
     Some(MappedImage { arena_next, front_end, translated })
@@ -1880,6 +2050,68 @@ pub unsafe fn flush_icache(_addr: u64, _len: u64) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SLOTS: rewrite::Slots = rewrite::Slots { tp: 16, x18: 24, scratch: [32, 40, 48] };
+
+    /// A mapping copies from its image the stubs that are the same wherever
+    /// the image is mapped and in any fwe: not those materializing an
+    /// address from their site's place, nor those naming fwe's gates.
+    #[test]
+    fn stubs_copied_are_those_the_same_wherever_mapped() {
+        let copy = |site, trapped| copyable(site, 0x40_1000, 0x80_2000, trapped, SLOTS);
+        // mrs x3, tpidr_el0; msr tpidr_el0, x3; add x0, x18, #1.
+        assert!(copy(Site::ReadThreadPointer { rt: 3 }, false));
+        assert!(copy(Site::WriteThreadPointer { rt: 3 }, false));
+        assert!(copy(Site::X18 { insn: 0x9100_0640 }, false));
+        assert!(copy(Site::X18 { insn: 0x9100_0640 }, true));
+        // adrp x18, 0; adr x18, 0; blr x18 (its link register the site's).
+        assert!(!copy(Site::X18 { insn: 0x9000_0012 }, false));
+        assert!(!copy(Site::X18 { insn: 0x1000_0012 }, false));
+        assert!(!copy(Site::X18 { insn: 0xd63f_0240 }, false));
+        assert!(!copy(Site::X18 { insn: 0x9000_0012 }, true));
+        assert!(!copy(Site::Syscall { gate: 0x1_0000_1000 }, false));
+        assert!(!copy(Site::Flush { rt: 3, gate: 0x1_0000_1000 }, false));
+    }
+
+    /// An image's layout comes back with its stubs' slots and which of its
+    /// sites' stubs a mapping copies, placed from wherever it is mapped.
+    #[test]
+    fn an_images_layout_comes_back() {
+        let sites = vec![
+            (0x40_1000, Site::ReadThreadPointer { rt: 3 }),
+            (0x40_2000, Site::X18 { insn: 0x9000_0012 }),
+        ];
+        let regions = [
+            ImageRegion { at: 0x80_0000, size: 0x4000, sites, trapped: false, copied: Vec::new() },
+            ImageRegion {
+                at: 0,
+                size: 0,
+                sites: vec![(0x40_3000, Site::ReadThreadPointer { rt: 4 })],
+                trapped: true,
+                copied: Vec::new(),
+            },
+        ];
+        let mut e = fwe_kernel::snapshot::Enc::new();
+        put_regions(&mut e, &regions, 0x40_0000, SLOTS);
+        let bytes = e.into_bytes();
+        let mut d = fwe_kernel::snapshot::Dec::new(&bytes);
+        let (slots, back) = get_regions(&mut d, 0x1_0040_0000).expect("the layout's regions");
+        assert!(d.finish().is_ok());
+        assert_eq!(slots, SLOTS);
+        assert_eq!(back.len(), 2);
+        assert_eq!((back[0].at, back[0].size, back[0].trapped), (0x1_0080_0000, 0x4000, false));
+        assert_eq!(
+            back[0].sites,
+            [
+                (0x1_0040_1000, Site::ReadThreadPointer { rt: 3 }),
+                (0x1_0040_2000, Site::X18 { insn: 0x9000_0012 })
+            ]
+        );
+        assert_eq!(back[0].copied, [true, false]);
+        assert_eq!((back[1].size, back[1].trapped, &back[1].copied[..]), (0, true, &[false][..]));
+        assert_eq!(stub_bytes(&back[0]), 2 * STUB_WORDS * 4);
+        assert_eq!(stub_bytes(&back[1]), 0);
+    }
 
     /// What a move into a fresh fwe carries of the prepared code comes
     /// back as it was, its system calls' sites calling the new gate.
