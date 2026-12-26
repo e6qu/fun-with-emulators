@@ -876,10 +876,11 @@ pub unsafe fn prepare(
 /// would find: the sites beyond reach (`beyond`, offsets from `start`) and
 /// the system calls among them kept as traps (of `all`); the words of
 /// `code` that no function of the unwind table (`known`) holds, by value;
-/// and the pairs of such words, one after the other, in reach of every
-/// site beyond and of the stub space before or after the image (`arena`):
-/// a branch from a site to the first and one from its stub back to the
-/// second, each to the next.
+/// the pairs of such words, one after the other, in reach of every site
+/// beyond and of the stub space before or after the image (`arena`): a
+/// branch from a site to the first and one from its stub back to the
+/// second, each to the next; and the runs of such words in reach of every
+/// site beyond, by length (a stub takes up to [`STUB_WORDS`]).
 fn band_spare(
     start: u64,
     code: &[u8],
@@ -911,7 +912,18 @@ fn band_spare(
     // reach: (first offset, its value, its pair's value).
     let mut values: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
     let mut pairs = Vec::new();
+    // Runs in reach of the band by length: 1, 2, 3, 4-7, 8-17, 18 or more.
+    let mut runs = [0u64; 6];
     let mut gap = |from: u64, to: u64| {
+        let n = to.saturating_sub(from.next_multiple_of(4)) / 4;
+        if n > 0 && near(start + from, lo) && near(start + to, hi) {
+            runs[match n {
+                1..=3 => n as usize - 1,
+                4..=7 => 3,
+                8..=17 => 4,
+                _ => 5,
+            }] += 1;
+        }
         let mut off = from.next_multiple_of(4);
         while off + 4 <= to {
             *values.entry(word(off)).or_default() += 1;
@@ -941,7 +953,8 @@ fn band_spare(
         "{} sites beyond its stubs' reach from {lo:#x} to {hi:#x}, and {traps} system calls \
          there kept as traps; {spare} words no function of the unwind table holds ({} ranges \
          of functions), most often {}; {} pairs of them one after the other in reach of those \
-         sites and of stub space, {filled} of them both the commonest word",
+         sites and of stub space, {filled} of them both the commonest word; runs of them in \
+         reach of those sites, of 1, 2, 3, 4 to 7, 8 to 17 and 18 or more words: {runs:?}",
         beyond.len(),
         ranges.len(),
         top.join(", "),
