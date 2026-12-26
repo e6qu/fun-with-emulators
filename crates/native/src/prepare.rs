@@ -793,11 +793,16 @@ pub unsafe fn prepare(
         }
         sites = rest;
     }
-    if !beyond.is_empty()
-        && fwe_kernel::timing::on()
-        && let (Some(a), Some(k)) = (arena.as_deref(), known.as_deref())
-    {
-        stats.band = Some(band_spare(start, code, &all, &beyond, k, a));
+    if !beyond.is_empty() && fwe_kernel::timing::on() {
+        stats.band = Some(match (arena.as_deref(), known.as_deref()) {
+            (Some(a), Some(k)) => band_spare(start, code, &all, &beyond, k, a),
+            (_, k) => format!(
+                "{} sites beyond its stubs' reach, and no unwind table describing most of \
+                 its code ({} ranges of functions given)",
+                beyond.len(),
+                k.map_or(0, <[_]>::len)
+            ),
+        });
     }
     // The host pages of the sites beyond reach, runs of them together.
     let host_page = fwe_kernel::mm::host_page_size();

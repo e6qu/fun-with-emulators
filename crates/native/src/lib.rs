@@ -1591,12 +1591,13 @@ pub fn load_image(
                     (loaded.translated[0], loaded.translated[loaded.translated.len() - 1]);
                 let said = format!(
                     "{what}: {kib} KiB of code beyond its stubs' reach, run by translation \
-                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x})",
+                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x}{})",
                     loaded.translated.len(),
                     first.0,
                     last.0 + last.1,
                     loaded.load_base,
-                    loaded.end
+                    loaded.end,
+                    if loaded.from_image { ", mapped from its prepared image" } else { "" }
                 );
                 if strace {
                     tracer.note(&said);
