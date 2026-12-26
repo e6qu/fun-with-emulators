@@ -313,6 +313,25 @@ pub fn lock_waited(exclusive: bool, began: Option<Instant>) {
     }
 }
 
+/// The kernel lock held for itself by the system calls that take it so
+/// ([`crate::klock`]), by number: how many, their nanoseconds, the
+/// longest. What keeps the others waiting.
+static HELD: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static HELD_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static HELD_MAX_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+
+/// System call `nr` let the kernel lock go, held for itself since `began`
+/// ([`call_began`]).
+#[inline]
+pub fn lock_held(nr: u64, began: Option<Instant>) {
+    if let Some(b) = began {
+        let (i, ns) = ((nr as usize).min(HELD.len() - 1), b.elapsed().as_nanos() as u64);
+        HELD[i].fetch_add(1, Relaxed);
+        HELD_NS[i].fetch_add(ns, Relaxed);
+        HELD_MAX_NS[i].fetch_max(ns, Relaxed);
+    }
+}
+
 /// Host signal `sig` taken by fwe's handlers.
 #[inline]
 pub fn signal(sig: i32) {
@@ -334,12 +353,23 @@ pub enum Trap {
     Gate,
     /// A system call's own trap, or a `brk` that is not fwe's.
     Call,
+    /// A site no stub space reaches, made a trap where its code runs
+    /// natively.
+    Site,
+    /// The end of such a site's out-of-line stub.
+    SiteReturn,
 }
 
-const TRAP_NAMES: [&str; 4] =
-    ["exit gate", "gate after its call", "gate before its call", "system calls and others"];
+const TRAP_NAMES: [&str; 6] = [
+    "exit gate",
+    "gate after its call",
+    "gate before its call",
+    "system calls and others",
+    "sites beyond stubs' reach",
+    "their out-of-line stubs' ends",
+];
 
-static TRAPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static TRAPS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// A host `SIGTRAP` taken for `what`, if [`on`].
 #[inline]
@@ -513,6 +543,22 @@ pub fn calls_and_signals() -> String {
             )
         })
         .collect();
+    let mut held: Vec<(usize, u64, u64)> = (0..HELD.len())
+        .map(|i| (i, HELD[i].load(Relaxed), HELD_NS[i].load(Relaxed)))
+        .filter(|h| h.1 > 0)
+        .collect();
+    held.sort_by_key(|h| std::cmp::Reverse(h.2));
+    let held: Vec<String> = held
+        .iter()
+        .take(8)
+        .map(|&(i, n, ns)| {
+            format!(
+                "{i}: {n} ({} ms, the longest {} us)",
+                ns / 1_000_000,
+                HELD_MAX_NS[i].load(Relaxed) / 1000
+            )
+        })
+        .collect();
     let signals: Vec<String> = (0..SIGNALS.len())
         .map(|i| (i, SIGNALS[i].load(Relaxed)))
         .filter(|s| s.1 > 0)
@@ -546,11 +592,13 @@ pub fn calls_and_signals() -> String {
     .collect();
     format!(
         "{total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
-         waited for: {}; host signals by number: {}; traps: {}; faults: {}; \
+         waited for: {}; held for itself, by the calls that held it longest in all: {}; host \
+         signals by number: {}; traps: {}; faults: {}; \
          IPC waiters woken {woken}, of them tried again under the lock {retried}{gpu}",
         calls.join(", "),
         longest.join(", "),
         lock.join(", "),
+        held.join(", "),
         signals.join(", "),
         traps.join(", "),
         faults.join(", ")

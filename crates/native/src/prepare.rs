@@ -29,6 +29,13 @@ pub struct Prepared {
     /// translation ([`crate::jit::code`]), and they hold the program's own
     /// words: none of their sites leads to a stub.
     pub beyond: Vec<(u64, u64)>,
+    /// Sites no stub space reaches made traps ([`rewrite::SITE_TRAP`]),
+    /// their code run natively ([`trap_beyond`]).
+    pub trapped: usize,
+    /// With `FWE_TIMING`, for an image with sites beyond reach: what a way
+    /// from them to stub space through words of the image that no function
+    /// holds would find ([`band_spare`]).
+    pub band: Option<String>,
 }
 
 /// No stub region could be placed within branch range of some sites.
@@ -190,6 +197,44 @@ fn note_site(at: u64, site: Site) {
     SITES.lock().insert(at, site);
 }
 
+/// The sites no stub space reaches made [`rewrite::SITE_TRAP`]s, where
+/// their code runs natively, by address: each one's out-of-line stub
+/// ([`rewrite::Trapped::OutOfLine`]), or 0 for one the trap's handler
+/// carries out itself. Each is in [`SITES`] too.
+static TRAPPED: Noted<u64> = Noted::new();
+
+/// The out-of-line stubs of [`TRAPPED`]'s sites, by address: their sites.
+static TRAPPED_STUBS: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn note_trapped(at: u64, site: Site, stub: u64) {
+    note_site(at, site);
+    TRAPPED.lock().insert(at, stub);
+    if stub != 0 {
+        TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).insert(stub, at);
+    }
+}
+
+fn unnote_trapped(at: u64) {
+    if let Some(stub) = TRAPPED.lock().remove(&at)
+        && stub != 0
+    {
+        TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).remove(&stub);
+    }
+}
+
+/// The site made a trap at `at`, if it is one: what it stands for, and its
+/// out-of-line stub (0 for none).
+pub fn trapped_site(at: u64) -> Option<(Site, u64)> {
+    let stub = *TRAPPED.lock().get(&at)?;
+    Some((site_at(at)?, stub))
+}
+
+/// The site whose out-of-line stub starts at `stub`, if one does.
+pub fn trapped_stub_site(stub: u64) -> Option<u64> {
+    TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).get(&stub).copied()
+}
+
 /// The words around a site that a copy of it holds too, at least, for the
 /// copy to be taken as one ([`copied_from`]).
 const COPIED_WORDS: usize = 8;
@@ -338,6 +383,11 @@ pub fn original(at: u64, w: u32) -> u32 {
     if w == rewrite::TRAP {
         return rewrite::SVC0;
     }
+    if w == rewrite::SITE_TRAP
+        && let Some((site, _)) = trapped_site(at)
+    {
+        return site_insn(site);
+    }
     if w & 0x7c00_0000 == rewrite::B
         && let Some(&own) = CALL_SITES.lock().get(&at)
     {
@@ -376,6 +426,11 @@ pub fn original(at: u64, w: u32) -> u32 {
     if !back {
         return w;
     }
+    site_insn(site)
+}
+
+/// The instruction the program wrote at a site of kind `site`.
+fn site_insn(site: Site) -> u32 {
     match site {
         Site::ReadThreadPointer { rt } => rewrite::MRS_TPIDR | rt,
         Site::WriteThreadPointer { rt } => rewrite::MSR_TPIDR | rt,
@@ -485,6 +540,8 @@ pub fn reset() {
     CALL_SITES.lock().clear();
     COPIES.lock().clear();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TRAPPED.lock().clear();
+    TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// `[addr, addr + len)` is unmapped or mapped anew: the sites noted there
@@ -504,6 +561,12 @@ pub fn forget(addr: u64, len: u64) {
         keep_copies(addr, end);
         SITES.lock().gone(addr, end);
         CALL_SITES.lock().gone(addr, end);
+    }
+    if TRAPPED.lock().holds(addr, end) {
+        let gone: Vec<u64> = TRAPPED.lock().range(addr..end).map(|(&at, _)| at).collect();
+        for at in gone {
+            unnote_trapped(at);
+        }
     }
     COPIES.lock().gone(addr, end);
 }
@@ -549,7 +612,9 @@ pub fn stub_slot(pc: u64) -> Option<(u64, &'static [u32])> {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn stub_to_guest(pc: u64, x: &mut [u64; 31]) -> Option<u64> {
     let (stub, words) = stub_slot(pc)?;
-    let site = rewrite::site_of(words, stub)?;
+    // An out-of-line stub of a trapped site ends in a trap, not a branch
+    // back.
+    let site = trapped_stub_site(stub).or_else(|| rewrite::site_of(words, stub))?;
     let kind = site_at(site)?;
     if kind == (Site::X18 { insn: rewrite::BR_X18 }) {
         return None;
@@ -789,6 +854,30 @@ pub unsafe fn prepare(
         }
         sites = rest;
     }
+    if !beyond.is_empty() && fwe_kernel::timing::on() {
+        stats.band = Some(match (arena.as_deref(), known.as_deref()) {
+            (Some(a), Some(k)) => band_spare(start, code, &all, &beyond, k, a),
+            (_, k) => format!(
+                "{} sites beyond its stubs' reach, and no unwind table describing most of \
+                 its code ({} ranges of functions given)",
+                beyond.len(),
+                k.map_or(0, <[_]>::len)
+            ),
+        });
+    }
+    // Where every site beyond reach on a host page can be carried out from a
+    // trap, the page's code runs natively, those sites traps.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let beyond = match arena {
+        Some(a) if !beyond.is_empty() => {
+            // SAFETY: [guest] the sites lie inside the caller's range,
+            // writable.
+            let (rest, n) = unsafe { trap_beyond(start, beyond, &all, slots, page, a) };
+            stats.trapped = n;
+            rest
+        }
+        _ => beyond,
+    };
     // The host pages of the sites beyond reach, runs of them together.
     let host_page = fwe_kernel::mm::host_page_size();
     for at in beyond {
@@ -859,6 +948,215 @@ pub unsafe fn prepare(
         unsafe { flush_icache(start, len) };
     }
     Ok(stats)
+}
+
+/// Make traps ([`rewrite::SITE_TRAP`]) of the sites no stub space reaches
+/// (`beyond`, offsets from `base` of sites of `all`) on the host pages
+/// whose every such site can be carried out from one
+/// ([`rewrite::trapped`]): those pages' code runs natively, only their
+/// sites through fwe's handler. Those carried out out of line get their
+/// stubs in the arena, anywhere (the handler sends the thread there, and
+/// their trap back to the site). The sites left, whose pages run by
+/// translation, and how many were made traps.
+///
+/// # Safety
+/// The sites MUST be writable guest code that no thread runs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+unsafe fn trap_beyond(
+    base: u64,
+    beyond: Vec<u64>,
+    all: &[(u64, Site)],
+    slots: rewrite::Slots,
+    page: u64,
+    arena: &mut StubArena,
+) -> (Vec<u64>, usize) {
+    let host_page = fwe_kernel::mm::host_page_size();
+    let page_of = |off: u64| (base + off) & !(host_page - 1);
+    // `all` is in the code's order; every site beyond is one of its.
+    let kind = |off: u64| {
+        all[all.binary_search_by_key(&off, |&(o, _)| o).expect("a site beyond is a site")].1
+    };
+    let mut kept: std::collections::BTreeSet<u64> = beyond
+        .iter()
+        .filter(|&&o| rewrite::trapped(kind(o)).is_none())
+        .map(|&o| page_of(o))
+        .collect();
+    let out: Vec<(u64, Site)> = beyond
+        .iter()
+        .filter(|&&o| !kept.contains(&page_of(o)))
+        .filter(|&&o| rewrite::trapped(kind(o)) == Some(rewrite::Trapped::OutOfLine))
+        .map(|&o| (base + o, kind(o)))
+        .collect();
+    let mut region = None;
+    if !out.is_empty() {
+        let size = ((out.len() * STUB_WORDS * 4) as u64).div_ceil(page) * page;
+        let mapped = arena.take(size, |_| true).filter(|&r| {
+            // SAFETY: [ffi] replacing the arena's reserved room just taken
+            // with fresh writable memory, carrying fwe's tag.
+            let p = unsafe {
+                libc::mmap(
+                    r as *mut libc::c_void,
+                    size as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                    STUB_TAG,
+                    0,
+                )
+            };
+            p != libc::MAP_FAILED
+        });
+        match mapped {
+            Some(r) => region = Some((r, size)),
+            // No room for their stubs: their pages run by translation.
+            None => kept.extend(out.iter().map(|&(at, _)| at & !(host_page - 1))),
+        }
+    }
+    let (rest, trap): (Vec<u64>, Vec<u64>) =
+        beyond.into_iter().partition(|&o| kept.contains(&page_of(o)));
+    let mut here = Vec::new();
+    let mut cursor = region.map_or(0, |(r, _)| r);
+    for &off in &trap {
+        let (at, site) = (base + off, kind(off));
+        if rewrite::trapped(site) == Some(rewrite::Trapped::OutOfLine) {
+            for (i, w) in rewrite::trapped_stub(site, slots, at).iter().enumerate() {
+                // SAFETY: [ptr] inside the region just mapped, writable.
+                unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+            }
+            note_trapped(at, site, cursor);
+            cursor += (STUB_WORDS * 4) as u64;
+        } else {
+            note_trapped(at, site, 0);
+            here.push((at, site));
+        }
+        // SAFETY: [guest] the site is writable guest code (the caller's
+        // guarantee).
+        unsafe { (at as *mut u32).write(rewrite::SITE_TRAP) };
+    }
+    if let Some(regions) = IMAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if !here.is_empty() {
+            regions.push(ImageRegion {
+                at: 0,
+                size: 0,
+                sites: here,
+                trapped: true,
+                copied: Vec::new(),
+            });
+        }
+        if let Some((r, size)) = region {
+            regions.push(ImageRegion {
+                at: r,
+                size,
+                sites: out,
+                trapped: true,
+                copied: Vec::new(),
+            });
+        }
+    }
+    if let Some((r, size)) = region {
+        note_stub_region(r, r + size);
+        // SAFETY: [ffi] making our stub region executable and visible to
+        // fetch.
+        unsafe {
+            libc::mprotect(
+                r as *mut libc::c_void,
+                size as usize,
+                libc::PROT_READ | libc::PROT_EXEC,
+            );
+            flush_icache(r, size);
+        }
+    }
+    (rest, trap.len())
+}
+
+/// What the middle of an image wider than a branch reaches holds, and
+/// what a way from its sites to stub space through the image's own words
+/// would find: the sites beyond reach (`beyond`, offsets from `start`) and
+/// the system calls among them kept as traps (of `all`); the words of
+/// `code` that no function of the unwind table (`known`) holds, by value;
+/// the pairs of such words, one after the other, in reach of every site
+/// beyond and of the stub space before or after the image (`arena`): a
+/// branch from a site to the first and one from its stub back to the
+/// second, each to the next; and the runs of such words in reach of every
+/// site beyond, by length (a stub takes up to [`STUB_WORDS`]).
+fn band_spare(
+    start: u64,
+    code: &[u8],
+    all: &[(u64, Site)],
+    beyond: &[u64],
+    known: &[(u64, u64)],
+    arena: &StubArena,
+) -> String {
+    let lo = start + beyond.iter().min().copied().unwrap_or(0);
+    let hi = start + beyond.iter().max().copied().unwrap_or(0) + 4;
+    let traps = all
+        .iter()
+        .filter(|(off, site)| {
+            matches!(site, Site::Syscall { .. }) && (lo..hi).contains(&(start + off))
+        })
+        .count();
+    // (A megabyte spare each way: a stub's region is placed in steps.)
+    let near = |a: u64, b: u64| a.abs_diff(b) + (1 << 20) < BRANCH_RANGE;
+    let in_reach = |h: u64| {
+        near(h, lo) && near(h, hi + 4) && (near(h, arena.front_end) || near(h + 4, arena.next))
+    };
+    let mut ranges = known.to_vec();
+    ranges.sort_unstable();
+    let word = |off: u64| {
+        let i = off as usize;
+        u32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]])
+    };
+    // The words between the functions, by value, and the pairs of them in
+    // reach: (first offset, its value, its pair's value).
+    let mut values: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    let mut pairs = Vec::new();
+    // Runs in reach of the band by length: 1, 2, 3, 4-7, 8-17, 18 or more.
+    let mut runs = [0u64; 6];
+    let mut gap = |from: u64, to: u64| {
+        let n = to.saturating_sub(from.next_multiple_of(4)) / 4;
+        if n > 0 && near(start + from, lo) && near(start + to, hi) {
+            runs[match n {
+                1..=3 => n as usize - 1,
+                4..=7 => 3,
+                8..=17 => 4,
+                _ => 5,
+            }] += 1;
+        }
+        let mut off = from.next_multiple_of(4);
+        while off + 4 <= to {
+            *values.entry(word(off)).or_default() += 1;
+            if off + 8 <= to && (off - from.next_multiple_of(4)).is_multiple_of(8) {
+                pairs.push((off, word(off), word(off + 4)));
+            }
+            off += 4;
+        }
+    };
+    let mut at = 0;
+    for &(off, len) in &ranges {
+        if off > at {
+            gap(at, off);
+        }
+        at = at.max(off + len);
+    }
+    gap(at, code.len() as u64);
+    let spare: u64 = values.values().sum();
+    let mut most: Vec<(u32, u64)> = values.into_iter().collect();
+    most.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let commonest = most.first().map(|&(v, _)| v);
+    let reached: Vec<_> = pairs.iter().filter(|&&(off, ..)| in_reach(start + off)).collect();
+    let filled =
+        reached.iter().filter(|&&&(_, a, b)| Some(a) == commonest && Some(b) == commonest).count();
+    let top: Vec<String> = most.iter().take(6).map(|(v, n)| format!("{v:#010x} {n}")).collect();
+    format!(
+        "{} sites beyond its stubs' reach from {lo:#x} to {hi:#x}, and {traps} system calls \
+         there kept as traps; {spare} words no function of the unwind table holds ({} ranges \
+         of functions), most often {}; {} pairs of them one after the other in reach of those \
+         sites and of stub space, {filled} of them both the commonest word; runs of them in \
+         reach of those sites, of 1, 2, 3, 4 to 7, 8 to 17 and 18 or more words: {runs:?}",
+        beyond.len(),
+        ranges.len(),
+        top.join(", "),
+        reached.len()
+    )
 }
 
 /// Invalidate the instruction cache for the pages holding the words at
@@ -1010,6 +1308,8 @@ unsafe fn redirect(
             at: region,
             size,
             sites: group.iter().map(|&(offset, site)| (base + offset, site)).collect(),
+            trapped: false,
+            copied: Vec::new(),
         });
     }
     // SAFETY: [ffi] making our stub region executable and visible to fetch.
@@ -1027,11 +1327,42 @@ unsafe fn redirect(
 
 /// A stub region of code being kept as an image
 /// ([`fwe_kernel::Platform::image_begin`]): where it is, its size, and the
-/// sites its stubs serve, in order.
+/// sites its stubs serve, in order; with `trapped`, sites made traps
+/// ([`trap_beyond`]), its stubs their out-of-line ones (a region of size 0
+/// holds those the trap's handler carries out). Of a kept image's, which
+/// sites' stubs a mapping copies from the image ([`copyable`]; none of
+/// those of code being prepared).
 struct ImageRegion {
     at: u64,
     size: u64,
     sites: Vec<(u64, Site)>,
+    trapped: bool,
+    copied: Vec<bool>,
+}
+
+/// The stub of `site` in the slot at `cursor` of a region (out of line,
+/// with `trapped`), written for `slots`.
+fn region_stub(site: Site, at: u64, cursor: u64, trapped: bool, slots: rewrite::Slots) -> Vec<u32> {
+    if trapped {
+        rewrite::trapped_stub(site, slots, at)
+    } else {
+        rewrite::stub(site, slots, cursor, at + 4)
+    }
+}
+
+/// How far [`copyable`] moves a site and its stub: a multiple of every
+/// page size, as far as a mapping of an image moves from another.
+const MOVED: u64 = 0x10_0000_c000;
+
+/// Whether the stub of `site` at `at`, in the slot at `cursor`, is the same
+/// wherever a mapping places its image, in any fwe: it names none of fwe's
+/// own addresses ([`rewrite::names_fwe`]), and written with its site and
+/// slot moved by [`MOVED`] it is the same, word for word (a stub
+/// materializing an address from its site's place is not).
+fn copyable(site: Site, at: u64, cursor: u64, trapped: bool, slots: rewrite::Slots) -> bool {
+    !rewrite::names_fwe(site)
+        && region_stub(site, at, cursor, trapped, slots)
+            == region_stub(site, at.wrapping_add(MOVED), cursor.wrapping_add(MOVED), trapped, slots)
 }
 
 /// The stub regions of the code being kept as an image, while some is.
@@ -1128,6 +1459,13 @@ pub fn save(e: &mut fwe_kernel::snapshot::Enc) {
         e.u64(end);
         e.u64(next);
     }
+    drop(room);
+    let trapped = TRAPPED.lock();
+    e.u64(trapped.len() as u64);
+    for (&at, &stub) in trapped.iter() {
+        e.u64(at);
+        e.u64(stub);
+    }
 }
 
 /// In the fresh fwe a move made: what [`save`] kept, its system calls'
@@ -1171,46 +1509,146 @@ pub fn load(d: &mut fwe_kernel::snapshot::Dec, gate: u64) -> Result<(), String> 
     for _ in 0..n {
         room.push((d.u64(), d.u64(), d.u64()));
     }
+    drop(room);
+    // The sites are in `SITES` already.
+    let n = d.count(16);
+    let mut trapped = TRAPPED.lock();
+    let mut stubs = TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..n {
+        let (at, stub) = (d.u64(), d.u64());
+        trapped.insert(at, stub);
+        if stub != 0 {
+            stubs.insert(stub, at);
+        }
+    }
     Ok(())
 }
 
-/// Encode `regions` as offsets from `origin`.
-fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origin: u64) {
+/// Encode `regions` as offsets from `origin`, their stubs written for
+/// `slots`.
+fn put_regions(
+    e: &mut fwe_kernel::snapshot::Enc,
+    regions: &[ImageRegion],
+    origin: u64,
+    slots: rewrite::Slots,
+) {
+    e.u32(slots.tp);
+    e.u32(slots.x18);
+    for s in slots.scratch {
+        e.u32(s);
+    }
     e.u64(regions.len() as u64);
     for r in regions {
         e.u64(r.at.wrapping_sub(origin));
         e.u64(r.size);
+        e.u64(u64::from(r.trapped));
         e.u64(r.sites.len() as u64);
         for &(at, site) in &r.sites {
             e.u64(at.wrapping_sub(origin));
             put_site(e, site);
         }
+        for (i, &(at, site)) in r.sites.iter().enumerate() {
+            let cursor = r.at + (i * STUB_WORDS * 4) as u64;
+            e.u8(u8::from(r.size != 0 && copyable(site, at, cursor, r.trapped, slots)));
+        }
     }
 }
 
 /// The regions [`put_regions`] encoded, placed from `origin`, their system
-/// calls calling this process's gate; `None` if one cannot be made here.
-fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<ImageRegion>> {
+/// calls calling this process's gate, and the slots their stubs were
+/// written for; `None` if one cannot be made here.
+fn get_regions(
+    d: &mut fwe_kernel::snapshot::Dec,
+    origin: u64,
+) -> Option<(rewrite::Slots, Vec<ImageRegion>)> {
     let gate = crate::syscall_gate();
-    let n = d.count(24);
+    let (tp, x18) = (d.u32(), d.u32());
+    let scratch = std::array::from_fn(|_| d.u32());
+    let slots = rewrite::Slots { tp, x18, scratch };
+    let n = d.count(32);
     let mut regions = Vec::with_capacity(n);
     for _ in 0..n {
-        let (rel, size) = (d.u64(), d.u64());
+        let (rel, size, trapped) = (d.u64(), d.u64(), d.u64() != 0);
         let m = d.count(16);
         let mut sites = Vec::with_capacity(m);
         for _ in 0..m {
             let at = origin.wrapping_add(d.u64());
             sites.push((at, get_site(d, gate)?));
         }
-        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites });
+        let copied = (0..m).map(|_| d.u8() != 0).collect();
+        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites, trapped, copied });
     }
-    Some(regions)
+    Some((slots, regions))
+}
+
+/// The bytes of a placed region's stubs, one slot of [`STUB_WORDS`] for
+/// each of its sites.
+fn stub_bytes(r: &ImageRegion) -> usize {
+    if r.size == 0 { 0 } else { r.sites.len() * STUB_WORDS * 4 }
+}
+
+/// The stubs of `regions` as they are now, one region's after another's:
+/// kept after an image's pages, from which [`place_region`] reads them.
+///
+/// # Safety
+/// Each region of `regions` MUST be mapped and readable, its stubs
+/// written.
+unsafe fn region_stubs(regions: &[ImageRegion]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(regions.iter().map(stub_bytes).sum());
+    for r in regions.iter().filter(|r| stub_bytes(r) != 0) {
+        // SAFETY: [ptr] the caller's guarantee: the region's stubs, written.
+        out.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(r.at as *const u8, stub_bytes(r))
+        });
+    }
+    out
+}
+
+/// The stubs [`region_stubs`] kept after an image's `len` bytes of pages in
+/// `file` (`size` bytes), if `regions`' layout says the file holds them
+/// and they were written for `slots`: `Err` if the file is not what the
+/// layout says or cannot be read, `Ok(None)` if the stubs are for other
+/// slots (each is then written afresh).
+fn read_stubs(
+    file: &std::fs::File,
+    size: u64,
+    len: u64,
+    regions: &[ImageRegion],
+    built: rewrite::Slots,
+    slots: rewrite::Slots,
+) -> Result<Option<Vec<u8>>, ()> {
+    use std::os::unix::fs::FileExt;
+    let bytes: usize = regions.iter().map(stub_bytes).sum();
+    if size != len + bytes as u64 {
+        return Err(());
+    }
+    if built != slots {
+        return Ok(None);
+    }
+    let mut stubs = vec![0u8; bytes];
+    file.read_exact_at(&mut stubs, len).map_err(|_| ())?;
+    Ok(Some(stubs))
 }
 
 /// Map stub region `r` (exactly where it was, or, without `fixed`, only if
-/// nothing is there) and write its stubs for this process: false if it
-/// cannot be.
-fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
+/// nothing is there) and write its stubs for this process, copied from
+/// `kept` (its stubs as [`region_stubs`] kept them, written for `slots`)
+/// where there are those, but each not the same wherever fwe and the image
+/// are ([`copyable`]) written afresh: `None` if it cannot be placed, else
+/// how many stubs were copied.
+fn place_region(
+    r: &ImageRegion,
+    fixed: bool,
+    slots: rewrite::Slots,
+    kept: Option<&[u8]>,
+) -> Option<usize> {
+    // Sites made traps that the trap's handler carries out: no stubs.
+    if r.size == 0 {
+        for &(at, site) in &r.sites {
+            note_trapped(at, site, 0);
+        }
+        return Some(0);
+    }
     // The guest's room there is a place to take (`fwe_kernel::room`).
     let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | if fixed { libc::MAP_FIXED } else { 0 };
@@ -1229,26 +1667,42 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
         )
     };
     if p == libc::MAP_FAILED {
-        return false;
+        return None;
     }
     if p as u64 != r.at {
         // SAFETY: [ptr] the mapping just made, elsewhere.
         unsafe { fwe_kernel::room::unmap(p as u64, r.size) };
-        return false;
+        return None;
     }
     note_stub_region(r.at, r.at + r.size);
     // The guest's memory, as other stub regions are: an `execve` releases it.
     fwe_kernel::mm::track(r.at, r.size);
+    if let Some(kept) = kept {
+        assert_eq!(kept.len(), stub_bytes(r), "a region's kept stubs, one slot for each site");
+        // SAFETY: [ptr] the region just mapped, writable, at least as long as
+        // its sites' slots.
+        unsafe { std::ptr::copy_nonoverlapping(kept.as_ptr(), r.at as *mut u8, kept.len()) };
+    }
+    let mut copied = 0;
     let mut cursor = r.at;
-    for &(at, site) in &r.sites {
-        note_site(at, site);
-        for (i, w) in rewrite::stub(site, slots, cursor, at + 4).iter().enumerate() {
-            // SAFETY: [ptr] inside the region just mapped, writable.
-            unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+    for (n, &(at, site)) in r.sites.iter().enumerate() {
+        if r.trapped {
+            note_trapped(at, site, cursor);
+        } else {
+            note_site(at, site);
+        }
+        if kept.is_some() && r.copied.get(n) == Some(&true) {
+            copied += 1;
+        } else {
+            let words = region_stub(site, at, cursor, r.trapped, slots);
+            for (i, w) in words.iter().enumerate() {
+                // SAFETY: [ptr] inside the region just mapped, writable.
+                unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+            }
         }
         cursor += (STUB_WORDS * 4) as u64;
     }
-    true
+    Some(copied)
 }
 
 /// Undo [`place_region`] for region `r` (`unmap`: one it mapped outside
@@ -1261,6 +1715,14 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
             sites.remove(&at);
         }
     }
+    if r.trapped {
+        for &(at, _) in &r.sites {
+            unnote_trapped(at);
+        }
+    }
+    if r.size == 0 {
+        return;
+    }
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
     fwe_kernel::mm::untrack(r.at, r.size);
     if unmap {
@@ -1270,9 +1732,43 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
     }
 }
 
+/// Place each of `regions` ([`place_region`]; `fixed` says which go exactly
+/// where they were), their stubs copied from `stubs` ([`region_stubs`])
+/// where there are those: false, with those placed undone by `undo`, if
+/// one cannot be.
+fn place_regions(
+    regions: &[ImageRegion],
+    stubs: Option<&[u8]>,
+    slots: rewrite::Slots,
+    fixed: impl Fn(&ImageRegion) -> bool,
+    undo: impl Fn(&[ImageRegion]),
+) -> bool {
+    let (mut from, mut copied, mut sites) = (0, 0, 0);
+    for (i, r) in regions.iter().enumerate() {
+        let n = stub_bytes(r);
+        let kept = stubs.map(|s| &s[from..from + n]);
+        from += n;
+        match place_region(r, fixed(r), slots, kept) {
+            Some(c) => copied += c,
+            None => {
+                undo(&regions[..i]);
+                return false;
+            }
+        }
+        sites += if r.size == 0 { 0 } else { r.sites.len() };
+    }
+    if fwe_kernel::timing::on() {
+        fwe_kernel::timing::mark(&format!(
+            "a prepared image's stubs: {copied} copied from it, {} written afresh",
+            sites - copied
+        ));
+    }
+    true
+}
+
 /// Make placed stub regions executable and visible to instruction fetch.
 fn finish_regions(regions: &[ImageRegion]) {
-    for r in regions {
+    for r in regions.iter().filter(|r| r.size != 0) {
         // SAFETY: [ffi] a stub region just written.
         unsafe {
             libc::mprotect(
@@ -1311,18 +1807,20 @@ fn map_image_pages(file: &std::fs::File, addr: u64, len: u64, offset: u64) -> bo
 }
 
 /// The mapping [`image_begin`] began, `[addr, addr + len)`, is prepared:
-/// its pages, and its stub regions as offsets from it with their sites,
-/// are kept under `key`.
+/// its pages, and its stub regions as offsets from it with their sites and
+/// their stubs, written for `slots`, are kept under `key`.
 ///
 /// # Safety
 /// The range MUST be readable guest memory.
-pub unsafe fn keep_image(key: &[u8], addr: u64, len: u64) {
+pub unsafe fn keep_image(key: &[u8], addr: u64, len: u64, slots: rewrite::Slots) {
     let Some(regions) = image_regions() else { return };
     let mut e = fwe_kernel::snapshot::Enc::new();
-    put_regions(&mut e, &regions, addr);
+    put_regions(&mut e, &regions, addr, slots);
     // SAFETY: [guest] the caller's guarantee.
     let image = unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) };
-    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), image);
+    // SAFETY: [ptr] the regions this preparation placed, written.
+    let stubs = unsafe { region_stubs(&regions) };
+    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &[image, &stubs]);
 }
 
 /// Map the image kept under `key` at `[addr, addr + len)` with host
@@ -1337,25 +1835,25 @@ pub fn map_image(
     prot: i32,
     slots: rewrite::Slots,
 ) -> Result<bool, fwe_kernel::host::HostErrno> {
-    let Some((layout, file)) = fwe_kernel::prepcache::open_image(key, len) else {
+    let Some((layout, file, size)) = fwe_kernel::prepcache::open_image(key) else {
         return Ok(false);
     };
     let mut d = fwe_kernel::snapshot::Dec::new(&layout);
-    let Some(regions) = get_regions(&mut d, addr) else { return Ok(false) };
+    let Some((built, regions)) = get_regions(&mut d, addr) else { return Ok(false) };
     if d.finish().is_err() {
         return Ok(false);
     }
+    let Ok(stubs) = read_stubs(&file, size, len, &regions, built, slots) else {
+        return Ok(false);
+    };
     // The stub regions first, each only where nothing is.
     let undo = |placed: &[ImageRegion]| {
         for r in placed {
             unplace_region(r, true);
         }
     };
-    for (i, r) in regions.iter().enumerate() {
-        if !place_region(r, false, slots) {
-            undo(&regions[..i]);
-            return Ok(false);
-        }
+    if !place_regions(&regions, stubs.as_deref(), slots, |_| false, undo) {
+        return Ok(false);
     }
     if !map_image_pages(&file, addr, len, 0) {
         undo(&regions);
@@ -1384,6 +1882,7 @@ pub unsafe fn keep_load_image(
     runs: &[(u64, u64)],
     arena: &StubArena,
     translated: &[(u64, u64)],
+    slots: rewrite::Slots,
 ) {
     let Some(regions) = image_regions() else { return };
     let mut e = fwe_kernel::snapshot::Enc::new();
@@ -1394,15 +1893,16 @@ pub unsafe fn keep_load_image(
         e.u64(at - base);
         e.u64(len);
     }
-    put_regions(&mut e, &regions, base);
-    let mut image = Vec::with_capacity(runs.iter().map(|r| r.1 as usize).sum());
+    put_regions(&mut e, &regions, base, slots);
+    // SAFETY: [ptr] the regions this preparation placed, written.
+    let stubs = unsafe { region_stubs(&regions) };
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(runs.len() + 1);
     for &(at, len) in runs {
         // SAFETY: [guest] the caller's guarantee.
-        image.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(at as *const u8, len as usize)
-        });
+        parts.push(unsafe { std::slice::from_raw_parts(at as *const u8, len as usize) });
     }
-    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &image);
+    parts.push(&stubs);
+    fwe_kernel::prepcache::store_image(key, &e.into_bytes(), &parts);
 }
 
 /// Where a kept image's stubs left its arenas ([`map_load_image`]).
@@ -1430,13 +1930,14 @@ pub fn map_load_image(
     slots: rewrite::Slots,
 ) -> Option<MappedImage> {
     let total = runs.iter().map(|r| r.1).sum();
-    let (layout, file) = fwe_kernel::prepcache::open_image(key, total)?;
+    let (layout, file, size) = fwe_kernel::prepcache::open_image(key)?;
     let mut d = fwe_kernel::snapshot::Dec::new(&layout);
     let arena_next = base + d.u64();
     let front_end = base.wrapping_add(d.u64());
     let translated: Vec<(u64, u64)> = (0..d.count(16)).map(|_| (base + d.u64(), d.u64())).collect();
-    let regions = get_regions(&mut d, base)?;
+    let (built, regions) = get_regions(&mut d, base)?;
     d.finish().ok()?;
+    let stubs = read_stubs(&file, size, total, &regions, built, slots).ok()?;
     let mut offset = 0;
     for &(at, len) in runs {
         if !map_image_pages(&file, at, len, offset) {
@@ -1444,14 +1945,14 @@ pub fn map_load_image(
         }
         offset += len;
     }
-    for (i, r) in regions.iter().enumerate() {
-        let ours = r.at >= start && r.at + r.size <= end;
-        if !place_region(r, ours, slots) {
-            for r in &regions[..i] {
-                unplace_region(r, r.at < start || r.at + r.size > end);
-            }
-            return None;
+    let ours = |r: &ImageRegion| r.at >= start && r.at + r.size <= end;
+    let undo = |placed: &[ImageRegion]| {
+        for r in placed {
+            unplace_region(r, !ours(r));
         }
+    };
+    if !place_regions(&regions, stubs.as_deref(), slots, ours, undo) {
+        return None;
     }
     finish_regions(&regions);
     Some(MappedImage { arena_next, front_end, translated })
@@ -1549,6 +2050,68 @@ pub unsafe fn flush_icache(_addr: u64, _len: u64) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SLOTS: rewrite::Slots = rewrite::Slots { tp: 16, x18: 24, scratch: [32, 40, 48] };
+
+    /// A mapping copies from its image the stubs that are the same wherever
+    /// the image is mapped and in any fwe: not those materializing an
+    /// address from their site's place, nor those naming fwe's gates.
+    #[test]
+    fn stubs_copied_are_those_the_same_wherever_mapped() {
+        let copy = |site, trapped| copyable(site, 0x40_1000, 0x80_2000, trapped, SLOTS);
+        // mrs x3, tpidr_el0; msr tpidr_el0, x3; add x0, x18, #1.
+        assert!(copy(Site::ReadThreadPointer { rt: 3 }, false));
+        assert!(copy(Site::WriteThreadPointer { rt: 3 }, false));
+        assert!(copy(Site::X18 { insn: 0x9100_0640 }, false));
+        assert!(copy(Site::X18 { insn: 0x9100_0640 }, true));
+        // adrp x18, 0; adr x18, 0; blr x18 (its link register the site's).
+        assert!(!copy(Site::X18 { insn: 0x9000_0012 }, false));
+        assert!(!copy(Site::X18 { insn: 0x1000_0012 }, false));
+        assert!(!copy(Site::X18 { insn: 0xd63f_0240 }, false));
+        assert!(!copy(Site::X18 { insn: 0x9000_0012 }, true));
+        assert!(!copy(Site::Syscall { gate: 0x1_0000_1000 }, false));
+        assert!(!copy(Site::Flush { rt: 3, gate: 0x1_0000_1000 }, false));
+    }
+
+    /// An image's layout comes back with its stubs' slots and which of its
+    /// sites' stubs a mapping copies, placed from wherever it is mapped.
+    #[test]
+    fn an_images_layout_comes_back() {
+        let sites = vec![
+            (0x40_1000, Site::ReadThreadPointer { rt: 3 }),
+            (0x40_2000, Site::X18 { insn: 0x9000_0012 }),
+        ];
+        let regions = [
+            ImageRegion { at: 0x80_0000, size: 0x4000, sites, trapped: false, copied: Vec::new() },
+            ImageRegion {
+                at: 0,
+                size: 0,
+                sites: vec![(0x40_3000, Site::ReadThreadPointer { rt: 4 })],
+                trapped: true,
+                copied: Vec::new(),
+            },
+        ];
+        let mut e = fwe_kernel::snapshot::Enc::new();
+        put_regions(&mut e, &regions, 0x40_0000, SLOTS);
+        let bytes = e.into_bytes();
+        let mut d = fwe_kernel::snapshot::Dec::new(&bytes);
+        let (slots, back) = get_regions(&mut d, 0x1_0040_0000).expect("the layout's regions");
+        assert!(d.finish().is_ok());
+        assert_eq!(slots, SLOTS);
+        assert_eq!(back.len(), 2);
+        assert_eq!((back[0].at, back[0].size, back[0].trapped), (0x1_0080_0000, 0x4000, false));
+        assert_eq!(
+            back[0].sites,
+            [
+                (0x1_0040_1000, Site::ReadThreadPointer { rt: 3 }),
+                (0x1_0040_2000, Site::X18 { insn: 0x9000_0012 })
+            ]
+        );
+        assert_eq!(back[0].copied, [true, false]);
+        assert_eq!((back[1].size, back[1].trapped, &back[1].copied[..]), (0, true, &[false][..]));
+        assert_eq!(stub_bytes(&back[0]), 2 * STUB_WORDS * 4);
+        assert_eq!(stub_bytes(&back[1]), 0);
+    }
 
     /// What a move into a fresh fwe carries of the prepared code comes
     /// back as it was, its system calls' sites calling the new gate.

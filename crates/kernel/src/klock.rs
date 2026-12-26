@@ -222,7 +222,11 @@ impl<P: Platform> KernelLock<P> {
                 return;
             }
         }
-        self.lock().as_mut().expect("kernel initialized").run_syscall(regs);
+        let mut kernel = self.lock();
+        let held = crate::timing::call_began();
+        kernel.as_mut().expect("kernel initialized").run_syscall(regs);
+        drop(kernel);
+        crate::timing::lock_held(nr, held);
         self.deliver_pending(regs);
     }
 

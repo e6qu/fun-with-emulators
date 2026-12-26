@@ -24,7 +24,14 @@
 //!   stack;
 //! - `events faults F cow C pageins P unix U mach M switches S`: the
 //!   task's counts of page faults, copy-on-write faults, page-ins, BSD and
-//!   Mach system calls and context switches (`TASK_EVENTS_INFO`).
+//!   Mach system calls and context switches (`TASK_EVENTS_INFO`);
+//! - `sampler looks L timed T unsuspended S unread R spawn E`: the
+//!   sampler's own counts, so a profile that holds no time says why: its
+//!   looks at the task's threads, the threads found to have run since
+//!   their last look, those `thread_suspend` refused, those whose registers
+//!   could not be read, and the errno its thread's start failed with (0
+//!   when it started). The file is first written as the sampler starts,
+//!   so each image that samples leaves one.
 //!
 //! `TID` is the host's thread id (`pthread_threadid_np`'s). The
 //! benchmarks (`tools/bench/run.py`) read the files, and name what is at
@@ -32,7 +39,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::SeqCst};
 
 /// The directory profiles go to, read once as the image starts.
 static DIR: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
@@ -42,6 +49,15 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// parent's sampler might have held the lock as it forked, starts a fresh
 /// one ([`forked`]).
 static FOUND: AtomicPtr<Mutex<Found>> = AtomicPtr::new(std::ptr::null_mut());
+/// The sampler's own counts, this image's (or fork child's): its looks,
+/// the threads it found to have run since their last look, those it could
+/// not suspend and those whose registers it could not read; and the errno
+/// its thread's start failed with.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
+static TIMED: AtomicU64 = AtomicU64::new(0);
+static UNSUSPENDED: AtomicU64 = AtomicU64::new(0);
+static UNREAD: AtomicU64 = AtomicU64::new(0);
+static SPAWN_ERRNO: AtomicI32 = AtomicI32::new(0);
 
 /// The most frames a stack keeps.
 const FRAMES: usize = 24;
@@ -87,15 +103,15 @@ unsafe extern "C" {
     fn mach_vm_read_overwrite(task: u32, at: u64, size: u64, to: u64, read: *mut u64) -> i32;
     fn mach_vm_deallocate(task: u32, at: u64, size: u64) -> i32;
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
-    fn mach_absolute_time() -> u64;
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
-/// The host's monotonic clock in nanoseconds (its ticks are nanoseconds
-/// on Apple silicon: `mach_timebase_info` gives 125/3 on some, which the
-/// file's name needs only to tell images apart).
+/// The host's monotonic clock in nanoseconds (`CLOCK_UPTIME_RAW`'s; the
+/// counter's own ticks, `mach_absolute_time`'s, are 125/3 ns each on Apple
+/// silicon).
 fn now() -> u64 {
-    // SAFETY: [ffi] no arguments.
-    unsafe { mach_absolute_time() }
+    // SAFETY: [ffi] plain host call taking a clock's id.
+    unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
 }
 
 /// Take `FWE_PROFILE` from the environment and, if it names a directory,
@@ -135,7 +151,13 @@ fn begin() {
     // The parent's (in a fork child) is left as it is: its lock might be
     // held.
     FOUND.store(found, SeqCst);
-    let _ = std::thread::Builder::new().name("fwe-profile".into()).spawn(sample);
+    for c in [&LOOKS, &TIMED, &UNSUSPENDED, &UNREAD] {
+        c.store(0, SeqCst);
+    }
+    let started = std::thread::Builder::new().name("fwe-profile".into()).spawn(sample);
+    SPAWN_ERRNO.store(started.err().map_or(0, |e| e.raw_os_error().unwrap_or(-1)), SeqCst);
+    // A file at once: an image whose sampler finds nothing still says so.
+    write();
 }
 
 fn found() -> Option<std::sync::MutexGuard<'static, Found>> {
@@ -249,6 +271,7 @@ fn sample() {
 
 /// One look at each of the task's threads but the sampler (`me`).
 fn look(me: u32) {
+    LOOKS.fetch_add(1, SeqCst);
     let mut list: *mut u32 = std::ptr::null_mut();
     let mut count = 0u32;
     // SAFETY: [ffi] out-parameters for the task's threads, an array Mach
@@ -284,10 +307,12 @@ fn visit(port: u32, frames: &mut [u64; FRAMES]) {
     if du + ds == 0 {
         return;
     }
+    TIMED.fetch_add(1, SeqCst);
     // (The lock let go first: the thread might wait for it.)
     drop(f);
     // SAFETY: [ffi] a thread of this task, resumed below.
     if unsafe { thread_suspend(port) } != 0 {
+        UNSUSPENDED.fetch_add(1, SeqCst);
         return;
     }
     let (n, in_kernel) = stack(port, frames);
@@ -295,6 +320,7 @@ fn visit(port: u32, frames: &mut [u64; FRAMES]) {
     unsafe { thread_resume(port) };
     let Some(mut f) = found() else { return };
     if n == 0 {
+        UNREAD.fetch_add(1, SeqCst);
         return;
     }
     let frames = frames[..n].to_vec();
@@ -349,6 +375,15 @@ fn write() {
              switches {switches}"
         );
     }
+    let _ = writeln!(
+        text,
+        "sampler looks {} timed {} unsuspended {} unread {} spawn {}",
+        LOOKS.load(SeqCst),
+        TIMED.load(SeqCst),
+        UNSUSPENDED.load(SeqCst),
+        UNREAD.load(SeqCst),
+        SPAWN_ERRNO.load(SeqCst)
+    );
     let start = f.start;
     drop(f);
     let pid = std::process::id();

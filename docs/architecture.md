@@ -446,16 +446,24 @@ flowchart TD
 - **Images:** a mapping of a file's code, and the program and dynamic
   linker fwe's loader loads, are also kept as their pages as preparation
   left them, in a file beside the record (`prepcache::store_image`), with
-  where their stub regions were (as offsets) and the sites each serves.
+  where their stub regions were (as offsets), the sites each serves and
+  the stubs as written, for the slots the layout names.
   A later mapping of the same range of the same file maps the image in
   its place (`Platform::map_image` in `crates/native/src/prepare.rs`;
   the loader's `map_load_image`, its stubs back in the arena), writable,
   then given its protections (macOS maps no file executable at once). Its
   pages are the host's cached ones, shared by every process and never
-  copied; only the stubs, which name the process's gate and slots, are
-  written. Where a stub region's place is taken, the mapping is prepared
-  from the record instead. The process that makes an image writes every
-  word at once.
+  copied; only the stubs are written. They are copied from the image,
+  but for those that differ from one mapping to another, which are written
+  afresh: a stub naming fwe's gates (a system call's, a flush's, a plain
+  `br x18`'s), whose addresses differ in each fwe, or one materializing an
+  address from its site's place (an `adr` into `x18`, a `blr x18`'s
+  return). Which is which is found as the image is kept: each stub is
+  written again for its site moved by a multiple of every page size, and
+  is copied only if it comes out the same. A process whose slots differ
+  from the layout's writes every stub. Where a stub region's place is
+  taken, the mapping is prepared from the record instead. The process
+  that makes an image writes every word at once.
 - **Lazy writes** (`crates/kernel/src/lazycode.rs`), for code with no
   image being made: the stubs are written as it is mapped, but the words
   its pages owe (branches to stubs, system calls made traps) are kept

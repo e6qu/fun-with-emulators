@@ -1671,14 +1671,24 @@ def round_profile(name, out, pids):
     translations of code made at run time among it) and in the host's
     libraries; fwe's functions with what they call; the kernel's time by
     the host call it was entered for; and each process's page faults,
-    copies on write, page-ins, host calls and context switches. For
-    reading only: a failure is said and the run goes on."""
+    copies on write, page-ins, host calls and context switches, what its
+    samplers counted of themselves, and whether its environment asked for
+    them. For reading only: a failure is said and the run goes on."""
     procs = {pid: what for pid, what, _ in browser_processes(pids)}
     regions = {pid: host_regions(pid) for pid in procs}
+    # The processes whose environment has no FWE_PROFILE (macOS's `ps -E`
+    # shows it after the command), whose images do not sample.
+    unasked = collections.Counter()
+    for pid, what in procs.items():
+        shown = subprocess.run(["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)],
+                               capture_output=True, text=True, errors="replace").stdout
+        if shown and "FWE_PROFILE=" not in shown:
+            unasked[what] += 1
     profiles = {pid: p for pid, p in read_profiles(out).items() if pid in procs}
     shutil.rmtree(out, ignore_errors=True)
     if not profiles:
-        print(f"{name}: no process wrote a profile", file=sys.stderr)
+        print(f"{name}: no process wrote a profile; without FWE_PROFILE: "
+              f"{dict(unasked) or 'none'}", file=sys.stderr)
         return
     # Each process's fwe: its own slide (every exec starts a fresh one).
     fwes = {}
@@ -1726,8 +1736,12 @@ def round_profile(name, out, pids):
     funcs = collections.defaultdict(collections.Counter)
     calls = collections.defaultdict(collections.Counter)
     events = collections.defaultdict(collections.Counter)
+    samplers = collections.defaultdict(collections.Counter)
     for pid, p in profiles.items():
         what = procs[pid]
+        samplers[what].update(p["sampler"])
+        samplers[what]["images"] += p["images"]
+        samplers[what].update(f"spawn errno {e}" for e in p["spawn"])
         by_place, by_name = kinds[what]
         for (_, pc), us in p["pcs"].items():
             place, detail = where(pid, pc)
@@ -1754,10 +1768,13 @@ def round_profile(name, out, pids):
         withs = "; ".join(f"{f} {100 * n / total:.1f}%" for f, n in funcs[what].most_common(20))
         host = ", ".join(f"{c} {us / 1e3:.0f} ms" for c, us in calls[what].most_common(12))
         counts = ", ".join(f"{k} {v}" for k, v in events[what].items())
+        own = ", ".join(f"{k} {v}" for k, v in samplers[what].items())
         print(f"  {what}: {total / 1e3:.0f} ms of CPU: {places}\n    named: {top}\n"
               f"    fwe's functions with what they call: {withs}\n"
               f"    the kernel's, by the host call it was in: {host}\n"
-              f"    events: {counts}", file=sys.stderr, flush=True)
+              f"    events: {counts}\n"
+              f"    the samplers: {own}; processes without FWE_PROFILE: {unasked[what]}",
+              file=sys.stderr, flush=True)
 
 
 def in_region(regions, pc, test):
@@ -1963,6 +1980,11 @@ def browsers(a, fwe, results):
                                          "file://" + os.path.join(PAGES, page)]
             return logged(cmd, key, name, side="macOS")[0]
 
+    # The browser's code prepared afresh in the first run, so its counters
+    # say what preparing it finds (an earlier work's run might have kept its
+    # image).
+    for entry in glob.glob(f"/private/var/folders/*/*/T/fwe-{os.getuid()}/v*-prepared/*"):
+        os.remove(entry)
     for row, page, key in (("Chromium page load (ms)", "load.html", "load"),
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.
@@ -2584,12 +2606,18 @@ def read_profiles(out):
     lists of (thread, microseconds, frames) with each frame "0x..."
     innermost first, user time by its stack and the kernel's by the stack
     the thread entered it from; "events", the task's counts by name
-    (faults, cow, pageins, unix, mach, switches), summed over its images."""
+    (faults, cow, pageins, unix, mach, switches), summed over its images;
+    "sampler", the samplers' own counts by name (looks, timed,
+    unsuspended, unread), summed, and "images", how many wrote a file;
+    "spawn", the errnos their threads' starts failed with (0 for none)."""
     found = {}
     for path in glob.glob(os.path.join(out, "*-*.txt")):
         pid = int(os.path.basename(path).split("-")[0])
         p = found.setdefault(pid, {"pcs": collections.Counter(), "user": [], "system": [],
-                                   "events": collections.Counter()})
+                                   "events": collections.Counter(),
+                                   "sampler": collections.Counter(), "images": 0,
+                                   "spawn": []})
+        p["images"] += 1
         stack = None
         with open(path, errors="replace") as f:
             for line in f:
@@ -2607,6 +2635,12 @@ def read_profiles(out):
                 elif w and w[0] == "events":
                     for k, v in zip(w[1::2], w[2::2]):
                         p["events"][k] += int(v)
+                elif w and w[0] == "sampler":
+                    for k, v in zip(w[1::2], w[2::2]):
+                        if k == "spawn":
+                            p["spawn"].append(int(v))
+                        else:
+                            p["sampler"][k] += int(v)
     return found
 
 

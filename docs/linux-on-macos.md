@@ -486,13 +486,23 @@ A stub lies within a `b` instruction's reach (128 MiB either way):
   before it too.
 - **An image wider still** (Chromium's is 266 MiB, its code 224 MiB):
   its middle has nothing but the image in reach. A system call there
-  keeps its trap, and the pages holding its other sites run by
-  translation, as a JIT's code does ([jit.md](jit.md)); native code's
-  calls into them fault once and are then linked. What that code calls
-  runs by translation too, and each process reuses the translations
-  earlier runs kept. In CI Chromium loads a page in 1.7 to 2.9 times
-  the time Chrome for Testing takes on macOS (the last ten runs). `--strace` says how much
-  code this covers ("KiB of code beyond its stubs' reach").
+  keeps its trap, and each other site becomes a trap of its own
+  (`brk #0x4c59`), so that code runs natively, each of those sites
+  costing a trap:
+  - a thread-pointer access, a compare or test branch on `x18`, or a
+    branch through it without authentication is carried out on the
+    registers by fwe's handler;
+  - another instruction naming `x18` is sent to a stub anywhere, whose
+    last word (`brk #0x4c5a`) traps back past the site;
+  - a page holding a site neither carries out (a cache flush, an
+    authenticated branch through `x18`) runs by translation, as a JIT's
+    code does ([jit.md](jit.md)): native code's calls into it fault once
+    and are then linked, what it calls runs by translation too, and each
+    process reuses the translations earlier runs kept.
+
+  `--strace` says how many sites are traps ("sites beyond its stubs'
+  reach made traps") and how much code runs by translation ("KiB of
+  code beyond its stubs' reach").
 - **Code mapped later:** fwe reserves regions near the code, and code the
   guest let fwe place that finds none is mapped again where there is
   room. Otherwise the preparation fails: the guest's `mmap` gets
