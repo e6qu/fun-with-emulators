@@ -29,6 +29,10 @@ pub struct Prepared {
     /// translation ([`crate::jit::code`]), and they hold the program's own
     /// words: none of their sites leads to a stub.
     pub beyond: Vec<(u64, u64)>,
+    /// With `FWE_TIMING`, for an image with sites beyond reach: what a way
+    /// from them to stub space through words of the image that no function
+    /// holds would find ([`band_spare`]).
+    pub band: Option<String>,
 }
 
 /// No stub region could be placed within branch range of some sites.
@@ -789,6 +793,12 @@ pub unsafe fn prepare(
         }
         sites = rest;
     }
+    if !beyond.is_empty()
+        && fwe_kernel::timing::on()
+        && let (Some(a), Some(k)) = (arena.as_deref(), known.as_deref())
+    {
+        stats.band = Some(band_spare(start, code, &all, &beyond, k, a));
+    }
     // The host pages of the sites beyond reach, runs of them together.
     let host_page = fwe_kernel::mm::host_page_size();
     for at in beyond {
@@ -859,6 +869,84 @@ pub unsafe fn prepare(
         unsafe { flush_icache(start, len) };
     }
     Ok(stats)
+}
+
+/// What the middle of an image wider than a branch reaches holds, and
+/// what a way from its sites to stub space through the image's own words
+/// would find: the sites beyond reach (`beyond`, offsets from `start`) and
+/// the system calls among them kept as traps (of `all`); the words of
+/// `code` that no function of the unwind table (`known`) holds, by value;
+/// and the pairs of such words, one after the other, in reach of every
+/// site beyond and of the stub space before or after the image (`arena`):
+/// a branch from a site to the first and one from its stub back to the
+/// second, each to the next.
+fn band_spare(
+    start: u64,
+    code: &[u8],
+    all: &[(u64, Site)],
+    beyond: &[u64],
+    known: &[(u64, u64)],
+    arena: &StubArena,
+) -> String {
+    let lo = start + beyond.iter().min().copied().unwrap_or(0);
+    let hi = start + beyond.iter().max().copied().unwrap_or(0) + 4;
+    let traps = all
+        .iter()
+        .filter(|(off, site)| {
+            matches!(site, Site::Syscall { .. }) && (lo..hi).contains(&(start + off))
+        })
+        .count();
+    // (A megabyte spare each way: a stub's region is placed in steps.)
+    let near = |a: u64, b: u64| a.abs_diff(b) + (1 << 20) < BRANCH_RANGE;
+    let in_reach = |h: u64| {
+        near(h, lo) && near(h, hi + 4) && (near(h, arena.front_end) || near(h + 4, arena.next))
+    };
+    let mut ranges = known.to_vec();
+    ranges.sort_unstable();
+    let word = |off: u64| {
+        let i = off as usize;
+        u32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]])
+    };
+    // The words between the functions, by value, and the pairs of them in
+    // reach: (first offset, its value, its pair's value).
+    let mut values: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    let mut pairs = Vec::new();
+    let mut gap = |from: u64, to: u64| {
+        let mut off = from.next_multiple_of(4);
+        while off + 4 <= to {
+            *values.entry(word(off)).or_default() += 1;
+            if off + 8 <= to && (off - from.next_multiple_of(4)).is_multiple_of(8) {
+                pairs.push((off, word(off), word(off + 4)));
+            }
+            off += 4;
+        }
+    };
+    let mut at = 0;
+    for &(off, len) in &ranges {
+        if off > at {
+            gap(at, off);
+        }
+        at = at.max(off + len);
+    }
+    gap(at, code.len() as u64);
+    let spare: u64 = values.values().sum();
+    let mut most: Vec<(u32, u64)> = values.into_iter().collect();
+    most.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let commonest = most.first().map(|&(v, _)| v);
+    let reached: Vec<_> = pairs.iter().filter(|&&(off, ..)| in_reach(start + off)).collect();
+    let filled =
+        reached.iter().filter(|&&&(_, a, b)| Some(a) == commonest && Some(b) == commonest).count();
+    let top: Vec<String> = most.iter().take(6).map(|(v, n)| format!("{v:#010x} {n}")).collect();
+    format!(
+        "{} sites beyond its stubs' reach from {lo:#x} to {hi:#x}, and {traps} system calls \
+         there kept as traps; {spare} words no function of the unwind table holds ({} ranges \
+         of functions), most often {}; {} pairs of them one after the other in reach of those \
+         sites and of stub space, {filled} of them both the commonest word",
+        beyond.len(),
+        ranges.len(),
+        top.join(", "),
+        reached.len()
+    )
 }
 
 /// Invalidate the instruction cache for the pages holding the words at

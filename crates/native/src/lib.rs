@@ -1566,6 +1566,9 @@ pub fn load_image(
                         stats.syscalls, stats.stubs, stats.x18_deferred
                     ));
                 }
+                if let Some(band) = &stats.band {
+                    fwe_kernel::timing::mark(&format!("{what}: {band}"));
+                }
                 Ok(stats.beyond)
             })
             .map_err(Error::Load)?;
