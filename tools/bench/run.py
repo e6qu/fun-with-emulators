@@ -1980,6 +1980,11 @@ def browsers(a, fwe, results):
                                          "file://" + os.path.join(PAGES, page)]
             return logged(cmd, key, name, side="macOS")[0]
 
+    # The browser's code prepared afresh in the first run, so its counters
+    # say what preparing it finds (an earlier work's run might have kept its
+    # image).
+    for entry in glob.glob(f"/private/var/folders/*/*/T/fwe-{os.getuid()}/v*-prepared/*"):
+        os.remove(entry)
     for row, page, key in (("Chromium page load (ms)", "load.html", "load"),
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.

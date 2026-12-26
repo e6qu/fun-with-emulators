@@ -103,15 +103,15 @@ unsafe extern "C" {
     fn mach_vm_read_overwrite(task: u32, at: u64, size: u64, to: u64, read: *mut u64) -> i32;
     fn mach_vm_deallocate(task: u32, at: u64, size: u64) -> i32;
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
-    fn mach_absolute_time() -> u64;
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
-/// The host's monotonic clock in nanoseconds (its ticks are nanoseconds
-/// on Apple silicon: `mach_timebase_info` gives 125/3 on some, which the
-/// file's name needs only to tell images apart).
+/// The host's monotonic clock in nanoseconds (`CLOCK_UPTIME_RAW`'s; the
+/// counter's own ticks, `mach_absolute_time`'s, are 125/3 ns each on Apple
+/// silicon).
 fn now() -> u64 {
-    // SAFETY: [ffi] no arguments.
-    unsafe { mach_absolute_time() }
+    // SAFETY: [ffi] plain host call taking a clock's id.
+    unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
 }
 
 /// Take `FWE_PROFILE` from the environment and, if it names a directory,
