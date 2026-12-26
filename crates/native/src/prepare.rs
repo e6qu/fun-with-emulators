@@ -29,6 +29,9 @@ pub struct Prepared {
     /// translation ([`crate::jit::code`]), and they hold the program's own
     /// words: none of their sites leads to a stub.
     pub beyond: Vec<(u64, u64)>,
+    /// Sites no stub space reaches made traps ([`rewrite::SITE_TRAP`]),
+    /// their code run natively ([`trap_beyond`]).
+    pub trapped: usize,
     /// With `FWE_TIMING`, for an image with sites beyond reach: what a way
     /// from them to stub space through words of the image that no function
     /// holds would find ([`band_spare`]).
@@ -194,6 +197,44 @@ fn note_site(at: u64, site: Site) {
     SITES.lock().insert(at, site);
 }
 
+/// The sites no stub space reaches made [`rewrite::SITE_TRAP`]s, where
+/// their code runs natively, by address: each one's out-of-line stub
+/// ([`rewrite::Trapped::OutOfLine`]), or 0 for one the trap's handler
+/// carries out itself. Each is in [`SITES`] too.
+static TRAPPED: Noted<u64> = Noted::new();
+
+/// The out-of-line stubs of [`TRAPPED`]'s sites, by address: their sites.
+static TRAPPED_STUBS: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn note_trapped(at: u64, site: Site, stub: u64) {
+    note_site(at, site);
+    TRAPPED.lock().insert(at, stub);
+    if stub != 0 {
+        TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).insert(stub, at);
+    }
+}
+
+fn unnote_trapped(at: u64) {
+    if let Some(stub) = TRAPPED.lock().remove(&at)
+        && stub != 0
+    {
+        TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).remove(&stub);
+    }
+}
+
+/// The site made a trap at `at`, if it is one: what it stands for, and its
+/// out-of-line stub (0 for none).
+pub fn trapped_site(at: u64) -> Option<(Site, u64)> {
+    let stub = *TRAPPED.lock().get(&at)?;
+    Some((site_at(at)?, stub))
+}
+
+/// The site whose out-of-line stub starts at `stub`, if one does.
+pub fn trapped_stub_site(stub: u64) -> Option<u64> {
+    TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).get(&stub).copied()
+}
+
 /// The words around a site that a copy of it holds too, at least, for the
 /// copy to be taken as one ([`copied_from`]).
 const COPIED_WORDS: usize = 8;
@@ -342,6 +383,11 @@ pub fn original(at: u64, w: u32) -> u32 {
     if w == rewrite::TRAP {
         return rewrite::SVC0;
     }
+    if w == rewrite::SITE_TRAP
+        && let Some((site, _)) = trapped_site(at)
+    {
+        return site_insn(site);
+    }
     if w & 0x7c00_0000 == rewrite::B
         && let Some(&own) = CALL_SITES.lock().get(&at)
     {
@@ -380,6 +426,11 @@ pub fn original(at: u64, w: u32) -> u32 {
     if !back {
         return w;
     }
+    site_insn(site)
+}
+
+/// The instruction the program wrote at a site of kind `site`.
+fn site_insn(site: Site) -> u32 {
     match site {
         Site::ReadThreadPointer { rt } => rewrite::MRS_TPIDR | rt,
         Site::WriteThreadPointer { rt } => rewrite::MSR_TPIDR | rt,
@@ -489,6 +540,8 @@ pub fn reset() {
     CALL_SITES.lock().clear();
     COPIES.lock().clear();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TRAPPED.lock().clear();
+    TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// `[addr, addr + len)` is unmapped or mapped anew: the sites noted there
@@ -508,6 +561,12 @@ pub fn forget(addr: u64, len: u64) {
         keep_copies(addr, end);
         SITES.lock().gone(addr, end);
         CALL_SITES.lock().gone(addr, end);
+    }
+    if TRAPPED.lock().holds(addr, end) {
+        let gone: Vec<u64> = TRAPPED.lock().range(addr..end).map(|(&at, _)| at).collect();
+        for at in gone {
+            unnote_trapped(at);
+        }
     }
     COPIES.lock().gone(addr, end);
 }
@@ -553,7 +612,9 @@ pub fn stub_slot(pc: u64) -> Option<(u64, &'static [u32])> {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn stub_to_guest(pc: u64, x: &mut [u64; 31]) -> Option<u64> {
     let (stub, words) = stub_slot(pc)?;
-    let site = rewrite::site_of(words, stub)?;
+    // An out-of-line stub of a trapped site ends in a trap, not a branch
+    // back.
+    let site = trapped_stub_site(stub).or_else(|| rewrite::site_of(words, stub))?;
     let kind = site_at(site)?;
     if kind == (Site::X18 { insn: rewrite::BR_X18 }) {
         return None;
@@ -804,6 +865,19 @@ pub unsafe fn prepare(
             ),
         });
     }
+    // Where every site beyond reach on a host page can be carried out from a
+    // trap, the page's code runs natively, those sites traps.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let beyond = match arena.as_deref_mut() {
+        Some(a) if !beyond.is_empty() => {
+            // SAFETY: [guest] the sites lie inside the caller's range,
+            // writable.
+            let (rest, n) = unsafe { trap_beyond(start, beyond, &all, slots, page, a) };
+            stats.trapped = n;
+            rest
+        }
+        _ => beyond,
+    };
     // The host pages of the sites beyond reach, runs of them together.
     let host_page = fwe_kernel::mm::host_page_size();
     for at in beyond {
@@ -874,6 +948,112 @@ pub unsafe fn prepare(
         unsafe { flush_icache(start, len) };
     }
     Ok(stats)
+}
+
+/// Make traps ([`rewrite::SITE_TRAP`]) of the sites no stub space reaches
+/// (`beyond`, offsets from `base` of sites of `all`) on the host pages
+/// whose every such site can be carried out from one
+/// ([`rewrite::trapped`]): those pages' code runs natively, only their
+/// sites through fwe's handler. Those carried out out of line get their
+/// stubs in the arena, anywhere (the handler sends the thread there, and
+/// their trap back to the site). The sites left, whose pages run by
+/// translation, and how many were made traps.
+///
+/// # Safety
+/// The sites MUST be writable guest code that no thread runs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+unsafe fn trap_beyond(
+    base: u64,
+    beyond: Vec<u64>,
+    all: &[(u64, Site)],
+    slots: rewrite::Slots,
+    page: u64,
+    arena: &mut StubArena,
+) -> (Vec<u64>, usize) {
+    let host_page = fwe_kernel::mm::host_page_size();
+    let page_of = |off: u64| (base + off) & !(host_page - 1);
+    // `all` is in the code's order; every site beyond is one of its.
+    let kind = |off: u64| {
+        all[all.binary_search_by_key(&off, |&(o, _)| o).expect("a site beyond is a site")].1
+    };
+    let mut kept: std::collections::BTreeSet<u64> = beyond
+        .iter()
+        .filter(|&&o| rewrite::trapped(kind(o)).is_none())
+        .map(|&o| page_of(o))
+        .collect();
+    let out: Vec<(u64, Site)> = beyond
+        .iter()
+        .filter(|&&o| !kept.contains(&page_of(o)))
+        .filter(|&&o| rewrite::trapped(kind(o)) == Some(rewrite::Trapped::OutOfLine))
+        .map(|&o| (base + o, kind(o)))
+        .collect();
+    let mut region = None;
+    if !out.is_empty() {
+        let size = ((out.len() * STUB_WORDS * 4) as u64).div_ceil(page) * page;
+        let mapped = arena.take(size, |_| true).filter(|&r| {
+            // SAFETY: [ffi] replacing the arena's reserved room just taken
+            // with fresh writable memory, carrying fwe's tag.
+            let p = unsafe {
+                libc::mmap(
+                    r as *mut libc::c_void,
+                    size as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                    STUB_TAG,
+                    0,
+                )
+            };
+            p != libc::MAP_FAILED
+        });
+        match mapped {
+            Some(r) => region = Some((r, size)),
+            // No room for their stubs: their pages run by translation.
+            None => kept.extend(out.iter().map(|&(at, _)| at & !(host_page - 1))),
+        }
+    }
+    let (rest, trap): (Vec<u64>, Vec<u64>) =
+        beyond.into_iter().partition(|&o| kept.contains(&page_of(o)));
+    let mut here = Vec::new();
+    let mut cursor = region.map_or(0, |(r, _)| r);
+    for &off in &trap {
+        let (at, site) = (base + off, kind(off));
+        if rewrite::trapped(site) == Some(rewrite::Trapped::OutOfLine) {
+            for (i, w) in rewrite::trapped_stub(site, slots, at).iter().enumerate() {
+                // SAFETY: [ptr] inside the region just mapped, writable.
+                unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
+            }
+            note_trapped(at, site, cursor);
+            cursor += (STUB_WORDS * 4) as u64;
+        } else {
+            note_trapped(at, site, 0);
+            here.push((at, site));
+        }
+        // SAFETY: [guest] the site is writable guest code (the caller's
+        // guarantee).
+        unsafe { (at as *mut u32).write(rewrite::SITE_TRAP) };
+    }
+    if let Some(regions) = IMAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if !here.is_empty() {
+            regions.push(ImageRegion { at: 0, size: 0, sites: here, trapped: true });
+        }
+        if let Some((r, size)) = region {
+            regions.push(ImageRegion { at: r, size, sites: out, trapped: true });
+        }
+    }
+    if let Some((r, size)) = region {
+        note_stub_region(r, r + size);
+        // SAFETY: [ffi] making our stub region executable and visible to
+        // fetch.
+        unsafe {
+            libc::mprotect(
+                r as *mut libc::c_void,
+                size as usize,
+                libc::PROT_READ | libc::PROT_EXEC,
+            );
+            flush_icache(r, size);
+        }
+    }
+    (rest, trap.len())
 }
 
 /// What the middle of an image wider than a branch reaches holds, and
@@ -1116,6 +1296,7 @@ unsafe fn redirect(
             at: region,
             size,
             sites: group.iter().map(|&(offset, site)| (base + offset, site)).collect(),
+            trapped: false,
         });
     }
     // SAFETY: [ffi] making our stub region executable and visible to fetch.
@@ -1133,11 +1314,14 @@ unsafe fn redirect(
 
 /// A stub region of code being kept as an image
 /// ([`fwe_kernel::Platform::image_begin`]): where it is, its size, and the
-/// sites its stubs serve, in order.
+/// sites its stubs serve, in order; with `trapped`, sites made traps
+/// ([`trap_beyond`]), its stubs their out-of-line ones (a region of size 0
+/// holds those the trap's handler carries out).
 struct ImageRegion {
     at: u64,
     size: u64,
     sites: Vec<(u64, Site)>,
+    trapped: bool,
 }
 
 /// The stub regions of the code being kept as an image, while some is.
@@ -1234,6 +1418,13 @@ pub fn save(e: &mut fwe_kernel::snapshot::Enc) {
         e.u64(end);
         e.u64(next);
     }
+    drop(room);
+    let trapped = TRAPPED.lock();
+    e.u64(trapped.len() as u64);
+    for (&at, &stub) in trapped.iter() {
+        e.u64(at);
+        e.u64(stub);
+    }
 }
 
 /// In the fresh fwe a move made: what [`save`] kept, its system calls'
@@ -1277,6 +1468,18 @@ pub fn load(d: &mut fwe_kernel::snapshot::Dec, gate: u64) -> Result<(), String> 
     for _ in 0..n {
         room.push((d.u64(), d.u64(), d.u64()));
     }
+    drop(room);
+    // The sites are in `SITES` already.
+    let n = d.count(16);
+    let mut trapped = TRAPPED.lock();
+    let mut stubs = TRAPPED_STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..n {
+        let (at, stub) = (d.u64(), d.u64());
+        trapped.insert(at, stub);
+        if stub != 0 {
+            stubs.insert(stub, at);
+        }
+    }
     Ok(())
 }
 
@@ -1286,6 +1489,7 @@ fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origi
     for r in regions {
         e.u64(r.at.wrapping_sub(origin));
         e.u64(r.size);
+        e.u64(u64::from(r.trapped));
         e.u64(r.sites.len() as u64);
         for &(at, site) in &r.sites {
             e.u64(at.wrapping_sub(origin));
@@ -1298,17 +1502,17 @@ fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origi
 /// calls calling this process's gate; `None` if one cannot be made here.
 fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<ImageRegion>> {
     let gate = crate::syscall_gate();
-    let n = d.count(24);
+    let n = d.count(32);
     let mut regions = Vec::with_capacity(n);
     for _ in 0..n {
-        let (rel, size) = (d.u64(), d.u64());
+        let (rel, size, trapped) = (d.u64(), d.u64(), d.u64() != 0);
         let m = d.count(16);
         let mut sites = Vec::with_capacity(m);
         for _ in 0..m {
             let at = origin.wrapping_add(d.u64());
             sites.push((at, get_site(d, gate)?));
         }
-        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites });
+        regions.push(ImageRegion { at: origin.wrapping_add(rel), size, sites, trapped });
     }
     Some(regions)
 }
@@ -1317,6 +1521,13 @@ fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<Ima
 /// nothing is there) and write its stubs for this process: false if it
 /// cannot be.
 fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
+    // Sites made traps that the trap's handler carries out: no stubs.
+    if r.size == 0 {
+        for &(at, site) in &r.sites {
+            note_trapped(at, site, 0);
+        }
+        return true;
+    }
     // The guest's room there is a place to take (`fwe_kernel::room`).
     let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | if fixed { libc::MAP_FIXED } else { 0 };
@@ -1347,8 +1558,14 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
     fwe_kernel::mm::track(r.at, r.size);
     let mut cursor = r.at;
     for &(at, site) in &r.sites {
-        note_site(at, site);
-        for (i, w) in rewrite::stub(site, slots, cursor, at + 4).iter().enumerate() {
+        let words = if r.trapped {
+            note_trapped(at, site, cursor);
+            rewrite::trapped_stub(site, slots, at)
+        } else {
+            note_site(at, site);
+            rewrite::stub(site, slots, cursor, at + 4)
+        };
+        for (i, w) in words.iter().enumerate() {
             // SAFETY: [ptr] inside the region just mapped, writable.
             unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
         }
@@ -1367,6 +1584,14 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
             sites.remove(&at);
         }
     }
+    if r.trapped {
+        for &(at, _) in &r.sites {
+            unnote_trapped(at);
+        }
+    }
+    if r.size == 0 {
+        return;
+    }
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
     fwe_kernel::mm::untrack(r.at, r.size);
     if unmap {
@@ -1378,7 +1603,7 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
 
 /// Make placed stub regions executable and visible to instruction fetch.
 fn finish_regions(regions: &[ImageRegion]) {
-    for r in regions {
+    for r in regions.iter().filter(|r| r.size != 0) {
         // SAFETY: [ffi] a stub region just written.
         unsafe {
             libc::mprotect(

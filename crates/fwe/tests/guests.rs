@@ -14623,18 +14623,24 @@ fn proc_hidepid_and_subset_hide_as_linux() {
 }
 
 /// A program whose image is larger than a branch reaches across
-/// (guests/asm/bigimage.S): the code in its middle, which uses `x18` and
-/// the thread pointer, has no place for stubs in reach outside the image,
-/// and runs by translation; the rest runs prepared in place, calling into
-/// it a thousand times.
+/// (guests/asm/bigimage.S): the code in its middle has no place for stubs
+/// in reach outside the image. Where it uses `x18` and the thread pointer,
+/// it runs natively, those sites traps carried out by fwe (out of line,
+/// for `x18`); the page that also flushes its cache line runs by
+/// translation. The rest runs prepared in place, calling into both a
+/// thousand times.
 #[test]
-fn code_beyond_its_stubs_reach_runs_by_translation() {
+fn code_beyond_its_stubs_reach_runs_from_traps_or_by_translation() {
     let prog = build_asm("bigimage", &["-pie", "--no-dynamic-linker"]);
     let out = fwe(&prog, &[]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stdout(&out), "big image: ok\n", "{err}");
     assert_eq!(out.status.code(), Some(0));
-    assert!(err.contains("KiB of code beyond its stubs' reach, run by translation"), "{err}");
+    assert!(
+        err.contains("3 sites beyond its stubs' reach made traps, their code run natively"),
+        "{err}"
+    );
+    assert!(err.contains("16 KiB of code beyond its stubs' reach, run by translation"), "{err}");
 }
 
 /// What guests/c/faultesr.c prints where a fault's frame holds its

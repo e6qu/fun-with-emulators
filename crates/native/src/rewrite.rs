@@ -47,6 +47,15 @@ pub const TRAP_IMM: u32 = 0x4c58;
 /// `brk #TRAP_IMM`.
 pub const TRAP: u32 = 0xd420_0000 | (TRAP_IMM << 5);
 
+/// `brk #0x4c59` ("LY"): a site no stub space reaches, where its code runs
+/// natively (the middle of an image wider than a branch reaches across),
+/// carried out by fwe's handler ([`trapped`]).
+pub const SITE_TRAP: u32 = 0xd420_0000 | (0x4c59 << 5);
+
+/// `brk #0x4c5a` ("LZ"): the end of an out-of-line stub of a
+/// [`SITE_TRAP`], which goes on past its site ([`trapped_stub`]).
+pub const SITE_RETURN: u32 = 0xd420_0000 | (0x4c5a << 5);
+
 pub(crate) const NOP: u32 = 0xd503_201f;
 pub(crate) const RT_MASK: u32 = 0x1f;
 /// `mrs xN, tpidr_el0`
@@ -449,6 +458,84 @@ pub fn stub(site: Site, slots: Slots, stub: u64, ret: u64) -> Vec<u32> {
     let mut words = stub_body(site, slots, ret - 4);
     let at = stub + 4 * words.len() as u64;
     words.push(branch(at, ret).expect("stub placed within branch range of its site"));
+    assert!(words.len() <= STUB_WORDS, "a stub longer than its slot");
+    words
+}
+
+/// How a site no stub space reaches is carried out from its trap
+/// ([`SITE_TRAP`]), where its code runs natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trapped {
+    /// On the registers by fwe's handler ([`carry_out`]): a thread-pointer
+    /// access, a compare or test branch on `x18`, a branch through it
+    /// without authentication.
+    Here,
+    /// By a stub anywhere, which the handler sends the thread to and which
+    /// ends in [`SITE_RETURN`] ([`trapped_stub`]): another instruction
+    /// naming `x18`.
+    OutOfLine,
+}
+
+/// How `site` is carried out from its trap, or `None` for one that is
+/// not (a flush, which goes to the gate; an authenticated branch through
+/// `x18`, whose key only the hardware holds): its code runs by translation.
+pub fn trapped(site: Site) -> Option<Trapped> {
+    match site {
+        Site::ReadThreadPointer { .. } | Site::WriteThreadPointer { .. } => Some(Trapped::Here),
+        Site::X18 { insn } if crate::decode::x18_branch(insn) => Some(Trapped::Here),
+        Site::X18 { insn } if crate::decode::x18_indirect(insn).is_some() => {
+            ((insn >> 11) & 1 == 0).then_some(Trapped::Here)
+        }
+        Site::X18 { .. } => Some(Trapped::OutOfLine),
+        Site::Syscall { .. } | Site::Flush { .. } => None,
+    }
+}
+
+/// Carry out [`Trapped::Here`] site `site` at `pc` on the program's
+/// general registers `x` (`x[18]` the program's `x18`), its thread pointer
+/// `tp`: the address it goes on at, and the thread pointer it set, if it
+/// set one.
+pub fn carry_out(site: Site, pc: u64, x: &mut [u64; 31], tp: u64) -> Option<(u64, Option<u64>)> {
+    let reg = |x: &[u64; 31], r: u32| if r == 31 { 0 } else { x[r as usize] };
+    match site {
+        Site::ReadThreadPointer { rt } => {
+            if rt != 31 {
+                x[rt as usize] = tp;
+            }
+            Some((pc + 4, None))
+        }
+        Site::WriteThreadPointer { rt } => Some((pc + 4, Some(reg(x, rt)))),
+        Site::X18 { insn } if crate::decode::x18_branch(insn) => {
+            let v = x[18];
+            let negated = (insn >> 24) & 1 == 1;
+            let (taken, imm) = if (insn >> 25) & 0x3f == 0b011010 {
+                // cbz, cbnz: of `w18` or `x18`.
+                let v = if insn >> 31 == 1 { v } else { v & 0xffff_ffff };
+                ((v == 0) != negated, (((insn >> 5) & 0x7ffff) as i64) << 45 >> 45)
+            } else {
+                // tbz, tbnz: bit b5:b40.
+                let bit = ((insn >> 31) << 5) | ((insn >> 19) & 0x1f);
+                (((v >> bit) & 1 == 0) != negated, (((insn >> 5) & 0x3fff) as i64) << 50 >> 50)
+            };
+            Some((if taken { pc.wrapping_add_signed(imm * 4) } else { pc + 4 }, None))
+        }
+        Site::X18 { insn } if (insn >> 11) & 1 == 0 => {
+            let link = crate::decode::x18_indirect(insn)?;
+            let to = x[18];
+            if link {
+                x[30] = pc + 4;
+            }
+            Some((to, None))
+        }
+        _ => None,
+    }
+}
+
+/// The out-of-line stub of [`Trapped::OutOfLine`] site `site` at `pc`,
+/// placed anywhere: its words, then [`SITE_RETURN`].
+pub fn trapped_stub(site: Site, slots: Slots, pc: u64) -> Vec<u32> {
+    let mut words = stub_body(site, slots, pc);
+    words.push(SITE_RETURN);
     assert!(words.len() <= STUB_WORDS, "a stub longer than its slot");
     words
 }
@@ -1075,6 +1162,86 @@ mod tests {
     fn trap_encoding() {
         // brk #0x4c58
         assert_eq!(TRAP, 0xd429_8b00);
+        // brk #0x4c59, brk #0x4c5a
+        assert_eq!(SITE_TRAP, 0xd429_8b20);
+        assert_eq!(SITE_RETURN, 0xd429_8b40);
+    }
+
+    /// A site beyond its stubs' reach carried out from its trap: the thread
+    /// pointer read and set, `x18`'s compare and test branches taken and
+    /// not, branches through it with and without the link.
+    #[test]
+    fn carries_out_trapped_sites() {
+        let pc = 0x1000;
+        let mut x = [0u64; 31];
+        x[9] = 7;
+        let read = Site::ReadThreadPointer { rt: 9 };
+        assert_eq!(trapped(read), Some(Trapped::Here));
+        assert_eq!(carry_out(read, pc, &mut x, 0xabc), Some((pc + 4, None)));
+        assert_eq!(x[9], 0xabc);
+        x[3] = 0x5000;
+        let write = Site::WriteThreadPointer { rt: 3 };
+        assert_eq!(carry_out(write, pc, &mut x, 0xabc), Some((pc + 4, Some(0x5000))));
+        let zero = Site::WriteThreadPointer { rt: 31 };
+        assert_eq!(carry_out(zero, pc, &mut x, 0xabc), Some((pc + 4, Some(0))));
+
+        // cbz x18, +8; cbnz w18, -4; tbnz x18, #33, +12.
+        let (cbz, cbnz_w, tbnz) = (0xb400_0052, 0x35ff_fff2, 0xb708_0072);
+        for insn in [cbz, cbnz_w, tbnz] {
+            assert_eq!(trapped(Site::X18 { insn }), Some(Trapped::Here));
+        }
+        x[18] = 0;
+        assert_eq!(carry_out(Site::X18 { insn: cbz }, pc, &mut x, 0), Some((pc + 8, None)));
+        assert_eq!(carry_out(Site::X18 { insn: cbnz_w }, pc, &mut x, 0), Some((pc + 4, None)));
+        assert_eq!(carry_out(Site::X18 { insn: tbnz }, pc, &mut x, 0), Some((pc + 4, None)));
+        // Only the high word set: `w18` is zero, bit 33 is set.
+        x[18] = 1 << 33;
+        assert_eq!(carry_out(Site::X18 { insn: cbz }, pc, &mut x, 0), Some((pc + 4, None)));
+        assert_eq!(carry_out(Site::X18 { insn: cbnz_w }, pc, &mut x, 0), Some((pc + 4, None)));
+        assert_eq!(carry_out(Site::X18 { insn: tbnz }, pc, &mut x, 0), Some((pc + 12, None)));
+        x[18] = 1;
+        assert_eq!(carry_out(Site::X18 { insn: cbnz_w }, pc, &mut x, 0), Some((pc - 4, None)));
+
+        // blr x18, br x18, ret x18; braa x18, x1 is not carried out.
+        x[18] = 0x9000;
+        x[30] = 0;
+        let blr = Site::X18 { insn: 0xd63f_0240 };
+        assert_eq!(carry_out(blr, pc, &mut x, 0), Some((0x9000, None)));
+        assert_eq!(x[30], pc + 4);
+        for insn in [BR_X18, 0xd65f_0240] {
+            assert_eq!(trapped(Site::X18 { insn }), Some(Trapped::Here));
+            assert_eq!(carry_out(Site::X18 { insn }, pc, &mut x, 0), Some((0x9000, None)));
+        }
+        assert_eq!(trapped(Site::X18 { insn: 0xd71f_0a41 }), None);
+        assert_eq!(trapped(Site::Flush { rt: 0, gate: 0 }), None);
+    }
+
+    /// Another instruction naming `x18` goes out of line: its stub's words,
+    /// then the trap back, in a slot; a thread stopped at that trap is past
+    /// its site.
+    #[test]
+    fn trapped_stub_ends_in_its_return() {
+        // add x0, x18, #1
+        let site = Site::X18 { insn: 0x9100_0640 };
+        assert_eq!(trapped(site), Some(Trapped::OutOfLine));
+        let w = trapped_stub(site, DUMMY_SLOTS, 0x1000);
+        assert_eq!(w.last(), Some(&SITE_RETURN));
+        assert!(w.len() <= STUB_WORDS);
+        let stub = 0x8000;
+        let at = stub + 4 * (w.len() as u64 - 1);
+        let mut x = [0u64; 31];
+        let pc = to_guest(
+            &w,
+            stub,
+            (0x1000, site),
+            at,
+            0x7000,
+            (&DUMMY_SLOTS.scratch, DUMMY_SLOTS.x18),
+            &mut x,
+            |_| 0,
+            |_, _| {},
+        );
+        assert_eq!(pc, 0x1004);
     }
 
     #[test]

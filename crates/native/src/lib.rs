@@ -1569,6 +1569,17 @@ pub fn load_image(
                 if let Some(band) = &stats.band {
                     fwe_kernel::timing::mark(&format!("{what}: {band}"));
                 }
+                if stats.trapped != 0 && (strace || fwe_kernel::timing::on()) {
+                    let said = format!(
+                        "{what}: {} sites beyond its stubs' reach made traps, their code run \
+                         natively",
+                        stats.trapped
+                    );
+                    if strace {
+                        tracer.note(&said);
+                    }
+                    fwe_kernel::timing::mark(&said);
+                }
                 Ok(stats.beyond)
             })
             .map_err(Error::Load)?;

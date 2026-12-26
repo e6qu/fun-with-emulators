@@ -965,6 +965,14 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         unsafe { resume_guest(ctx) };
         return;
     }
+    // A site no stub space reaches, or its out-of-line stub's end.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    // SAFETY: [guest] the thread was executing at `pc`, so it is mapped.
+    if let Some(w @ (crate::rewrite::SITE_TRAP | crate::rewrite::SITE_RETURN)) = unsafe { insn(pc) }
+        && site_trap(ctx, pc, w)
+    {
+        return;
+    }
     // The gate's trap: the guest's state is in this thread's block.
     // SAFETY: [guest] the thread was executing at `pc`, so it is mapped.
     let from_gate = crate::gate::in_gate(pc) && unsafe { insn(pc) } == Some(crate::gate::GATE_TRAP);
@@ -995,6 +1003,54 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         fwe_kernel::timing::trapped(fwe_kernel::timing::Trap::Call);
     }
     syscall_trap(ctx, in_guest, from_gate);
+}
+
+/// The trap `w` at `pc`: a site no stub space reaches
+/// ([`crate::rewrite::SITE_TRAP`]), carried out here or sent to its
+/// out-of-line stub, or that stub's end ([`crate::rewrite::SITE_RETURN`]),
+/// gone on past its site, the guest resumed; false, nothing done, for a
+/// `brk` of the program's own with that immediate. `ctx` is the handler's
+/// ucontext.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn site_trap(ctx: *mut libc::c_void, pc: u64, w: u32) -> bool {
+    use crate::prepare::{stub_slot, trapped_site, trapped_stub_site};
+    // The site, and what carries it out: past it (its stub's end), its
+    // stub, or the handler (a stub of 0).
+    let (site, to) = if w == crate::rewrite::SITE_RETURN {
+        let Some(at) = stub_slot(pc).and_then(|(stub, _)| trapped_stub_site(stub)) else {
+            return false;
+        };
+        fwe_kernel::timing::trapped(fwe_kernel::timing::Trap::SiteReturn);
+        (None, at + 4)
+    } else {
+        let Some((site, stub)) = trapped_site(pc) else { return false };
+        fwe_kernel::timing::trapped(fwe_kernel::timing::Trap::Site);
+        ((stub == 0).then_some(site), stub)
+    };
+    // SAFETY: [shared] the kernel passes a valid ucontext for SA_SIGINFO
+    // handlers.
+    let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
+    let _host = HostCode::enter_blocked();
+    let mut regs = regs_from(mc);
+    regs.pc = to;
+    if let Some(site) = site {
+        let key = (crate::thread_pointer_slot() / 8) as libc::pthread_key_t;
+        // SAFETY: [ffi] `key` is the process-wide key fwe allocated for the
+        // thread pointer's slot.
+        let tp = unsafe { libc::pthread_getspecific(key) } as u64;
+        let (to, set) = crate::rewrite::carry_out(site, pc, &mut regs.x, tp)
+            .expect("a site made a trap is carried out from it");
+        if let Some(tp) = set {
+            // SAFETY: [ffi] as above.
+            unsafe { libc::pthread_setspecific(key, tp as *const libc::c_void) };
+        }
+        regs.pc = to;
+    }
+    settle(&mut regs);
+    regs_to(mc, &regs);
+    // SAFETY: [shared] `ctx` is this handler's ucontext.
+    unsafe { resume_guest(ctx) };
+    true
 }
 
 /// The guest at a system call, its state in `ctx` with `pc` on the call's

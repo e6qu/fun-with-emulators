@@ -334,12 +334,23 @@ pub enum Trap {
     Gate,
     /// A system call's own trap, or a `brk` that is not fwe's.
     Call,
+    /// A site no stub space reaches, made a trap where its code runs
+    /// natively.
+    Site,
+    /// The end of such a site's out-of-line stub.
+    SiteReturn,
 }
 
-const TRAP_NAMES: [&str; 4] =
-    ["exit gate", "gate after its call", "gate before its call", "system calls and others"];
+const TRAP_NAMES: [&str; 6] = [
+    "exit gate",
+    "gate after its call",
+    "gate before its call",
+    "system calls and others",
+    "sites beyond stubs' reach",
+    "their out-of-line stubs' ends",
+];
 
-static TRAPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static TRAPS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// A host `SIGTRAP` taken for `what`, if [`on`].
 #[inline]
