@@ -1,10 +1,17 @@
 /* Two POSIX timers of one standard signal (SIGALRM), each periodic: Linux
  * queues each timer's signal entry of its own, so both are taken, each
  * with its own value, however often one fires while the other's is
- * pending. A wait for them is bounded: one that ends with neither taken,
- * or takes one only as the bound ends, tells, before the counts, what
- * each timer had left and what the process's `status` says of its
- * signals.
+ * pending. The program waits for them for at least 200 ms, and on until
+ * each is taken more than 5 times (at most 10 s): a host that runs the
+ * process seldom delays the count, and only a timer never taken is
+ * starved.
+ *
+ * A wait for them is bounded: one that ends with neither taken, or takes
+ * one only as the bound ends, while the process ran (a thread of its own
+ * that sleeps 1 ms at a time never went half as long unrun), is a wake
+ * lost, and tells, before the counts, what each timer had left and what
+ * the process's `status` says of its signals. One the host held the whole
+ * process through is told on stderr only.
  *
  * Prototypes and the kernel's structures are declared locally so the guest
  * builds with a bare `clang --target=aarch64-linux-gnu` and no Linux/libc
@@ -41,7 +48,11 @@ int sigemptyset(void *set);
 int sigaddset(void *set, int sig);
 int sigprocmask(int how, const void *set, void *old);
 int clock_gettime(int clock, struct timespec *ts);
+int nanosleep(const struct timespec *req, struct timespec *rem);
 int printf(const char *format, ...);
+int dprintf(int fd, const char *format, ...);
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
 
 #define CLOCK_MONOTONIC 1
 #define SIGALRM 14
@@ -80,6 +91,28 @@ static long now_ms(void) {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* The longest the watcher went unrun since the main thread last cleared
+ * it, in milliseconds. */
+static volatile long unrun;
+
+/* The watcher: sleeps 1 ms at a time and notes the longest gap between
+ * its wakes, which is as long as the host ran none of the process. Its
+ * mask, the main thread's, blocks SIGALRM. */
+static void *watcher(void *arg) {
+    (void)arg;
+    struct timespec ms = {0, 1000000};
+    long last = now_ms();
+    for (;;) {
+        nanosleep(&ms, 0);
+        long now = now_ms();
+        if (now - last > unrun) {
+            unrun = now - last;
+        }
+        last = now;
+    }
+    return 0;
+}
+
 int main(void) {
     /* `sigset_t` and `siginfo_t` are 128 bytes each. */
     unsigned long set[16], info[16];
@@ -102,14 +135,30 @@ int main(void) {
         struct itimerspec its = {{0, 2000000}, {0, 1000000 * (i + 1)}};
         timer_settime(timers[i], 0, &its, 0);
     }
+    pthread_t w;
+    if (pthread_create(&w, 0, watcher, 0) != 0) {
+        printf("pthread_create failed\n");
+        return 1;
+    }
     int count[3] = {0, 0, 0};
-    long start = now_ms(), end = start + 200;
+    long start = now_ms();
     struct timespec bound = {1, 0};
-    while (now_ms() < end) {
+    for (;;) {
+        long at = now_ms() - start;
+        if (at >= 10000 || (at >= 200 && count[1] > 5 && count[2] > 5)) {
+            break;
+        }
         long asked = now_ms();
+        unrun = 0;
         int got = sigtimedwait(set, info, &bound);
-        if (got != SIGALRM || now_ms() - asked > 900) {
-            stalled(timers, got, now_ms() - start, count);
+        long waited = now_ms() - asked;
+        if (got != SIGALRM || waited > 900) {
+            if (unrun * 2 < waited) {
+                stalled(timers, got, now_ms() - start, count);
+            } else {
+                dprintf(2, "a wait of %ld ms, the process unrun for %ld ms of it\n", waited,
+                        unrun);
+            }
         }
         if (got != SIGALRM) {
             continue;

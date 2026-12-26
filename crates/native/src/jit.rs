@@ -886,7 +886,7 @@ impl Block {
 
     /// Whether the program's words it was made from are still there.
     fn unchanged(&self) -> bool {
-        words_at(self.g, self.source.len()).is_some_and(|w| w == self.source)
+        words_still(self.g, &self.source)
     }
 }
 
@@ -1231,6 +1231,10 @@ static EXIT_NS: AtomicU64 = AtomicU64::new(0);
 static LINES_FLUSHED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Blocks a flush changed in place ([`moved_in_place`]), and the words
+/// of their translations it wrote.
+static MOVED_IN_PLACE: AtomicU64 = AtomicU64::new(0);
+static MOVED_WORDS: AtomicU64 = AtomicU64::new(0);
 static REVIVED: AtomicU64 = AtomicU64::new(0);
 /// Times the code cache was emptied.
 static FLUSHES: AtomicU64 = AtomicU64::new(0);
@@ -1377,7 +1381,8 @@ pub fn counts() -> Option<String> {
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
-             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times, \
+             {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back, {} made again, {} changed in place ({} words); dropped for a change of \
+             branches' targets only {}, moves' immediates only {}, both {}, else {}{}), the code cache emptied {} times, \
              {} blocks made that fork children made, {} ways out linked that they linked; \
              {} us translating, {} us in ways out, {} waits for the lock ({} us), held {} us in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
@@ -1402,6 +1407,14 @@ pub fn counts() -> Option<String> {
             KEPT.load(Ordering::Relaxed),
             DROPPED.load(Ordering::Relaxed),
             REVIVED.load(Ordering::Relaxed),
+            MADE_AGAIN.load(Ordering::Relaxed),
+            MOVED_IN_PLACE.load(Ordering::Relaxed),
+            MOVED_WORDS.load(Ordering::Relaxed),
+            CHANGED[CHANGED_TARGET].load(Ordering::Relaxed),
+            CHANGED[CHANGED_MOVE].load(Ordering::Relaxed),
+            CHANGED[CHANGED_BOTH].load(Ordering::Relaxed),
+            CHANGED[CHANGED_ELSE].load(Ordering::Relaxed),
+            changed_else_kinds(),
             FLUSHES.load(Ordering::Relaxed),
             FOR_CHILDREN.load(Ordering::Relaxed),
             LINKED_FOR_CHILDREN.load(Ordering::Relaxed),
@@ -1424,6 +1437,21 @@ pub fn counts() -> Option<String> {
             + "; "
             + counted.as_deref().unwrap_or_default()
     })
+}
+
+/// For [`counts`]: the commonest of the changes counted else
+/// ([`CHANGED_ELSE_KINDS`]), each as its instructions' top 11 bits
+/// before and after.
+fn changed_else_kinds() -> String {
+    let mut kinds =
+        CHANGED_ELSE_KINDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    kinds.sort_unstable_by_key(|k| std::cmp::Reverse(k.2));
+    kinds.iter().take(6).map(|&(a, b, n)| format!("{:08x}>{:08x} {n}", a << 21, b << 21)).fold(
+        String::new(),
+        |all, k| {
+            if all.is_empty() { format!(", most often: {k}") } else { all + ", " + &k }
+        },
+    )
 }
 
 /// For [`counts`]: of the first blocks made for fork children, how many
@@ -1999,9 +2027,41 @@ fn drop_on(s: &mut State, p: u64, off: u64, end: u64) {
     if on_line == 0 {
         return;
     }
-    let (hit, kept): (Vec<usize>, Vec<usize>) =
-        blocks.iter().partition(|&&i| on(i) && !s.blocks[i].unchanged());
-    KEPT.fetch_add((on_line - hit.len()) as u64, Ordering::Relaxed);
+    let mut now = [0u32; SNAPSHOT_WORDS];
+    let (mut hit, mut kept) = (Vec::new(), Vec::new());
+    let (mut writes, mut moved) = (Vec::new(), Vec::new());
+    for &i in blocks {
+        let b = &s.blocks[i];
+        if !on(i) {
+            kept.push(i);
+            continue;
+        }
+        let now = &mut now[..b.source.len()];
+        let there = words_into(b.g, now);
+        if there && now == &b.source[..] {
+            kept.push(i);
+            continue;
+        }
+        if there && moved_in_place(b, now, &mut writes) {
+            kept.push(i);
+            moved.push((i, now.to_vec()));
+            continue;
+        }
+        note_change(&b.source, there.then_some(&now[..]));
+        hit.push(i);
+    }
+    KEPT.fetch_add((on_line - hit.len() - moved.len()) as u64, Ordering::Relaxed);
+    MOVED_IN_PLACE.fetch_add(moved.len() as u64, Ordering::Relaxed);
+    MOVED_WORDS.fetch_add(writes.len() as u64, Ordering::Relaxed);
+    // Seen by the program once the lock goes ([`State::sync_patched`]),
+    // before its flush returns, as the words it wrote are by the line's
+    // invalidation.
+    for (at, w) in writes {
+        s.patch(at, w);
+    }
+    for (i, words) in moved {
+        s.blocks[i].source = words;
+    }
     if hit.is_empty() {
         return;
     }
@@ -2010,6 +2070,145 @@ fn drop_on(s: &mut State, p: u64, off: u64, end: u64) {
         DROPPED.fetch_add(1, Ordering::Relaxed);
         s.drop_block(i, true);
     }
+}
+
+/// Whether block `b`'s translation stands for the program's words `now`
+/// once words of it change where theirs did, with those changes added to
+/// `writes` (cache address, word): where each word that changed is a
+/// move's immediate alone (`movz`, `movk`, `movn`: the same register and
+/// half, another value) and its translation is that word copied as it was,
+/// standing for it alone. A move reads no register or memory and leads
+/// nowhere, so nothing else of the translation depends on its value:
+/// the copy changed as the program changed its word runs as the program's
+/// does once it has flushed the line. (HotSpot rewrites the addresses its
+/// code loads so as the collector moves objects.) Not where a word that
+/// changed has no copy (read past the block's end, or made into other
+/// words: the program's `x16`, `x17` or `x18`), nor where another word
+/// stands for it (an expansion's), nor in a block counting its runs,
+/// whose counter's words stand for its first; nothing added then. The
+/// protocol, with the translator's look with the lock let go, is
+/// verify/tla/FlushInPlace.tla's.
+fn moved_in_place(b: &Block, now: &[u32], writes: &mut Vec<(u64, u32)>) -> bool {
+    let from = writes.len();
+    for (k, (&was, &is)) in b.source.iter().zip(now).enumerate() {
+        if was == is {
+            continue;
+        }
+        if !moves_immediate(was, is) {
+            writes.truncate(from);
+            return false;
+        }
+        let copies = writes.len();
+        for (j, p) in b.words.iter().enumerate() {
+            let at = b.addr(j);
+            let copy = match *p {
+                Packed::At(x) | Packed::Saved(x) | Packed::SavedX18(x) => usize::from(x) == k,
+                // A fixed word (`mov x30, x16`), its program address the
+                // block's own.
+                Packed::Called(_) => continue,
+                Packed::Undo { g, .. }
+                | Packed::Finish { g, .. }
+                | Packed::Lookup { g, .. }
+                | Packed::Out { g, .. } => {
+                    if usize::from(g) == k {
+                        writes.truncate(from);
+                        return false;
+                    }
+                    continue;
+                }
+            };
+            if !copy {
+                continue;
+            }
+            // SAFETY: [ptr] a word of fwe's code cache (the block's, placed),
+            // readable.
+            if unsafe { (at as *const u32).read() } != was {
+                writes.truncate(from);
+                return false;
+            }
+            writes.push((at, is));
+        }
+        if writes.len() == copies {
+            writes.truncate(from);
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `b` is the wide move `a` is (`movz`, `movk`, `movn`), into
+/// the same register and half, with another immediate.
+fn moves_immediate(a: u32, b: u32) -> bool {
+    a & 0x1f80_0000 == 0x1280_0000 && (a ^ b) & !(0xffff << 5) == 0
+}
+
+/// What a flush changed of the words of the blocks it dropped
+/// ([`drop_on`]), for the counts: only branches' targets (the same branch,
+/// to another place), only moves' immediates (`movz`, `movk`, `movn`: the
+/// same register and half, another value), both, or else (another
+/// instruction, or nothing there to read).
+static CHANGED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+const CHANGED_TARGET: usize = 0;
+const CHANGED_MOVE: usize = 1;
+const CHANGED_BOTH: usize = 2;
+const CHANGED_ELSE: usize = 3;
+
+/// Of the changes counted else, the instructions' top 11 bits (their kind)
+/// before and after, and how often.
+static CHANGED_ELSE_KINDS: std::sync::Mutex<Vec<(u32, u32, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Dropped blocks made again ([`revive`] found them changed).
+static MADE_AGAIN: AtomicU64 = AtomicU64::new(0);
+
+/// Count what changed of a dropped block's words: `was` as it was made
+/// from, `now` as they are, none where they are not there to read.
+fn note_change(was: &[u32], now: Option<&[u32]>) {
+    let Some(now) = now else {
+        CHANGED[CHANGED_ELSE].fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let (mut target, mut moved) = (false, false);
+    for (&a, &b) in was.iter().zip(now).filter(|(a, b)| a != b) {
+        if branch_retargeted(a, b) {
+            target = true;
+        } else if moves_immediate(a, b) {
+            moved = true;
+        } else {
+            CHANGED[CHANGED_ELSE].fetch_add(1, Ordering::Relaxed);
+            let mut kinds =
+                CHANGED_ELSE_KINDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = (a >> 21, b >> 21);
+            match kinds.iter_mut().find(|k| (k.0, k.1) == key) {
+                Some(k) => k.2 += 1,
+                None => kinds.push((key.0, key.1, 1)),
+            }
+            return;
+        }
+    }
+    let class = match (target, moved) {
+        (true, true) => CHANGED_BOTH,
+        (true, false) => CHANGED_TARGET,
+        _ => CHANGED_MOVE,
+    };
+    CHANGED[class].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether `b` is the branch `a` is, to another place: `b`, `bl`,
+/// `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, their condition and register
+/// the same.
+fn branch_retargeted(a: u32, b: u32) -> bool {
+    // The bits each keeps: all but its target's.
+    let fixed = if a & 0x7c00_0000 == 0x1400_0000 {
+        0xfc00_0000
+    } else if a & 0xff00_0010 == 0x5400_0000 || a & 0x7e00_0000 == 0x3400_0000 {
+        0xff00_001f
+    } else if a & 0x7e00_0000 == 0x3600_0000 {
+        0xfff8_001f
+    } else {
+        return false;
+    };
+    (a ^ b) & fixed == 0
 }
 
 /// Whether the program ever had code run by translation ([`code`], or a
@@ -3138,7 +3337,8 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> Option<usize> {
         // (Made at 0, its words standing anywhere; placed below.)
         let (made, looked) = s.unlocked(|| {
             let began = Clock::now();
-            let made = with_snapshot(g, &source, || translate(g, 0, followed, &known, unsaved));
+            let made =
+                with_snapshot(g, &source, |snap| translate(snap, g, 0, followed, &known, unsaved));
             began.add_to(&TRANSLATE_NS);
             made
         });
@@ -3146,7 +3346,7 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> Option<usize> {
         // (Past the block's own words, those it looked at ahead.)
         lap.step(jitcount::STEP_TRANSLATE);
         let looked = looked.max(read_words);
-        let same = words_at(g, looked).is_some_and(|w| w[..] == source[..looked]);
+        let same = words_still(g, &source[..looked]);
         if s.by_g.contains_key(&g) || !same || followed == s.in_region(g) {
             continue;
         }
@@ -3354,6 +3554,16 @@ fn place(
 /// entry for the program's own `x16` and `x17` if `unsaved`.
 fn revive(s: &mut State, g: u64, p: u64, unsaved: bool) -> Option<usize> {
     let i = s.dormant.remove(&g)?;
+    let taken = take_back(s, g, p, unsaved, i);
+    if taken.is_none() {
+        // (Made again.)
+        MADE_AGAIN.fetch_add(1, Ordering::Relaxed);
+    }
+    taken
+}
+
+/// [`revive`] of dropped block `i`.
+fn take_back(s: &mut State, g: u64, p: u64, unsaved: bool, i: usize) -> Option<usize> {
     let b = &s.blocks[i];
     if b.retired || b.followed == s.in_region(g) || b.g & !(page_size() - 1) != p {
         return None;
@@ -3941,22 +4151,6 @@ pub(crate) fn guest_word(at: u64) -> Option<u32> {
     }
 }
 
-/// The program's instruction at `g`, from the words [`with_snapshot`]
-/// holds there while it translates, or read from its memory: 0 (`udf #0`)
-/// where nothing is there to read ([`words_at`]).
-fn read(g: u64) -> u32 {
-    let (base, words, n) = SNAPSHOT.with(std::cell::Cell::get);
-    if g >= base && g < base + 4 * n as u64 {
-        let k = ((g - base) / 4) as usize;
-        FURTHEST.with(|f| f.set(f.get().max(k + 1)));
-        // SAFETY: [ptr] inside the words `with_snapshot` keeps alive while it
-        // runs.
-        return unsafe { words.add(k).read() };
-    }
-    let mut w = [0u8; 4];
-    fwe_kernel::uaccess::read_into(g, &mut w).map_or(0, |()| u32::from_le_bytes(w))
-}
-
 /// The program's `n` words from `g` as its memory holds them now, or
 /// `None` where they are not there to read: code that runs by translation
 /// can go while fwe reads it (another thread, or another process sharing
@@ -3964,38 +4158,113 @@ fn read(g: u64) -> u32 {
 /// fault, not fwe. Read as a copy from the guest is, its fault recovered
 /// (through fwe's view of it, with 4 KiB pages: [`crate::small`]).
 fn words_at(g: u64, n: usize) -> Option<Vec<u32>> {
-    let mut bytes = vec![0u8; 4 * n];
-    fwe_kernel::uaccess::read_into(g, &mut bytes).ok()?;
-    Some(bytes.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect())
+    let mut words = vec![0u32; n];
+    words_into(g, &mut words).then_some(words)
 }
 
-thread_local! {
-    /// The program's words [`read`] reads where it is asked for them: from
-    /// an address, so many ([`with_snapshot`]).
-    static SNAPSHOT: std::cell::Cell<(u64, *const u32, usize)> =
-        const { std::cell::Cell::new((0, std::ptr::null(), 0)) };
-    /// How many of those words [`read`] read, from the first.
-    static FURTHEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// [`words_at`] into `words`, as many as it holds: whether they were there
+/// to read.
+fn words_into(g: u64, words: &mut [u32]) -> bool {
+    // SAFETY: [ptr] the bytes of `words`, which this borrows whole; any
+    // bytes are a `u32` (the host's order, little-endian, is the
+    // program's).
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), 4 * words.len()) };
+    fwe_kernel::uaccess::read_into(g, bytes).is_ok()
 }
+
+/// Whether the program's words from `g` are `words` still: read as
+/// [`words_at`] reads them, into the stack.
+fn words_still(g: u64, words: &[u32]) -> bool {
+    let mut now = [0u32; SNAPSHOT_WORDS];
+    let now = &mut now[..words.len()];
+    words_into(g, now) && now == words
+}
+
+/// The most words a block made from reads ([`snapshot`]): its own, and
+/// those past them its looks ahead read.
+const SNAPSHOT_WORDS: usize = BLOCK_INSNS + 16;
 
 /// The program's words from `g` as far as a block made there reads them:
 /// up to its page's end (its own, with 4 KiB pages, whose neighbours can
 /// be other mappings'). `None` where they are not there to read.
 fn snapshot(g: u64) -> Option<Vec<u32>> {
     let page = code_page();
-    let n = (BLOCK_INSNS + 16).min((((g | (page - 1)) + 1 - g) / 4) as usize);
+    let n = SNAPSHOT_WORDS.min((((g | (page - 1)) + 1 - g) / 4) as usize);
     words_at(g, n)
 }
 
-/// `work`, with [`read`] taking the program's words from `g` from `words`:
-/// a translation made from one look at them, which another thread might be
-/// changing meanwhile. And how many of them it read, from the first.
-fn with_snapshot<R>(g: u64, words: &[u32], work: impl FnOnce() -> R) -> (R, usize) {
-    SNAPSHOT.with(|c| c.set((g, words.as_ptr(), words.len())));
-    FURTHEST.with(|f| f.set(0));
-    let r = work();
-    SNAPSHOT.with(|c| c.set((0, std::ptr::null(), 0)));
-    (r, FURTHEST.with(std::cell::Cell::get))
+/// The program's words a translation is made from, from one look at them
+/// ([`snapshot`]), which another thread might be changing meanwhile;
+/// passed to each pass and look ahead of the translation, which read
+/// them through it, and no thread-local: each look at one costs a call on
+/// macOS.
+struct Snap<'a> {
+    /// The words, and the program address of the first.
+    base: u64,
+    words: &'a [u32],
+    /// How many of them were read, from the first.
+    furthest: std::cell::Cell<usize>,
+    /// The program's instruction found for each ([`Snap::insn`]), where
+    /// `found` has its index's bit: each found once, however many of a
+    /// block's passes and looks ahead read it ([`crate::prepare::original`]
+    /// looks a branch up among the sites fwe prepared and the stub
+    /// regions, under their locks, and its target among the program's
+    /// mappings).
+    original: [std::cell::Cell<u32>; SNAPSHOT_WORDS],
+    found: std::cell::Cell<u128>,
+}
+
+const _: () = assert!(SNAPSHOT_WORDS <= 128, "a bit of `Snap::found` for each word");
+
+impl Snap<'_> {
+    /// The index of the word at `g`, if it is one of them.
+    fn index(&self, g: u64) -> Option<usize> {
+        (g >= self.base && g < self.base + 4 * self.words.len() as u64)
+            .then(|| ((g - self.base) / 4) as usize)
+    }
+
+    /// The program's word at `g`, from them, or read from its memory: 0
+    /// (`udf #0`) where nothing is there to read ([`words_at`]).
+    fn read(&self, g: u64) -> u32 {
+        if let Some(k) = self.index(g) {
+            self.furthest.set(self.furthest.get().max(k + 1));
+            return self.words[k];
+        }
+        let mut w = [0u8; 4];
+        fwe_kernel::uaccess::read_into(g, &mut w).map_or(0, |()| u32::from_le_bytes(w))
+    }
+
+    /// The program's instruction at `pc`: [`crate::prepare::original`] of
+    /// the word [`Snap::read`] gives there, found once for each of them.
+    fn insn(&self, pc: u64) -> u32 {
+        let Some(k) = self.index(pc) else {
+            return crate::prepare::original(pc, self.read(pc));
+        };
+        if (self.found.get() >> k) & 1 != 0 {
+            return self.original[k].get();
+        }
+        let w = crate::prepare::original(pc, self.read(pc));
+        self.original[k].set(w);
+        self.found.set(self.found.get() | (1 << k));
+        w
+    }
+}
+
+/// `work`, given the program's words from `g` as `words` ([`Snap`]): a
+/// translation made from one look at them. And how many of them it read,
+/// from the first.
+fn with_snapshot<R>(g: u64, words: &[u32], work: impl FnOnce(&Snap) -> R) -> (R, usize) {
+    assert!(words.len() <= SNAPSHOT_WORDS, "a snapshot of {} words", words.len());
+    let snap = Snap {
+        base: g,
+        words,
+        furthest: std::cell::Cell::new(0),
+        original: [const { std::cell::Cell::new(0) }; SNAPSHOT_WORDS],
+        found: std::cell::Cell::new(0),
+    };
+    let r = work(&snap);
+    (r, snap.furthest.get())
 }
 
 /// A block's translation ([`translate`]).
@@ -4035,7 +4304,14 @@ thread_local! {
 /// words, and what each stands for; with an entry for the program's own
 /// `x16` and `x17` if `unsaved` (or free: its first word takes them back).
 /// A block ends at its page's end, so it is made from that page alone.
-fn translate(g: u64, t: u64, followed: bool, known: &[(u64, u64)], unsaved: bool) -> Made {
+fn translate(
+    snap: &Snap,
+    g: u64,
+    t: u64,
+    followed: bool,
+    known: &[(u64, u64)],
+    unsaved: bool,
+) -> Made {
     // A lookup, which read an entry's address and translation at once,
     // and a direct branch with the program's `x16` and `x17` saved in their
     // slots (as a lookup saves them), enter at the saved entry, past the
@@ -4054,7 +4330,7 @@ fn translate(g: u64, t: u64, followed: bool, known: &[(u64, u64)], unsaved: bool
     if let Some(at) = counters {
         a.extend(H, counter(at), Word::Saved(g));
     }
-    let Body { end, restore, x18 } = body_of(g, t, followed, true, None, c, a);
+    let Body { end, restore, x18 } = body_of(snap, g, t, followed, true, None, c, a);
     // A direct branch with the program's own registers enters where the
     // block takes them back; if it does not at once, at its words up to
     // there made again with them in their registers. (fwe going on from a
@@ -4084,7 +4360,7 @@ fn translate(g: u64, t: u64, followed: bool, known: &[(u64, u64)], unsaved: bool
                 a.extend(H, counter(at + 8), Word::Saved(g));
                 push_restore(a, H, Word::Saved(g));
             }
-            body_of(g, t, followed, false, restore, c, a);
+            body_of(snap, g, t, followed, false, restore, c, a);
             second = Some(a.len(H) - start);
             Some(start)
         }
@@ -4170,7 +4446,9 @@ impl Calls {
 /// and at a call it makes or a branch through a register it looks up saved
 /// (noted in `c` as the words were made saved): a lookup saves them first
 /// either way.
+#[allow(clippy::too_many_arguments)]
 fn body_of(
+    snap: &Snap,
     g: u64,
     t: u64,
     followed: bool,
@@ -4193,7 +4471,7 @@ fn body_of(
     // it: a way out holding it enters there past the load, and a loop
     // that keeps a value in it loads it from its slot only once.
     let mut x18_entry = None;
-    if saved && uses_x18_first(g) {
+    if saved && uses_x18_first(snap, g) {
         load_x18(g, a);
         x18 = Some(false);
         x18_entry = Some(a.len(H));
@@ -4219,7 +4497,7 @@ fn body_of(
         // Where its words begin, and as what, for a conditional branch of
         // the block's to come to.
         c.entries.push((pc, a.len(H), saved, x18.is_some()));
-        let w = crate::prepare::original(pc, read(pc));
+        let w = snap.insn(pc);
         // A call (`bl`, `blr`) is made once, with one way back after its
         // `bl` where its return comes ([`RETS`]): where it is made already,
         // in another block's words or in this one's made the other way, the
@@ -4271,7 +4549,7 @@ fn body_of(
         // held in `x17` there.
         let call_at = (call && first).then_some((a.len(H), saved, x18.is_some()));
         if crate::decode::may_name_x18(w) && quiet.is_none() {
-            quiet = Some(overwritten_after(g));
+            quiet = Some(overwritten_after(snap, g));
         }
         let quiet_here = quiet.as_ref().map_or(0, |q| q[((pc - g) / 4) as usize]);
         // `bl`, `blr`
@@ -4386,11 +4664,11 @@ struct Body {
 
 /// Whether the block at `g` names `x18` before it restores the program's
 /// `x16` and `x17` or branches ([`body_of`]).
-fn uses_x18_first(g: u64) -> bool {
+fn uses_x18_first(snap: &Snap, g: u64) -> bool {
     let page = code_page();
     let mut pc = g;
     for _ in 0..BLOCK_INSNS {
-        let w = crate::prepare::original(pc, read(pc));
+        let w = snap.insn(pc);
         if in_x17(w).is_some() {
             return true;
         }
@@ -4609,13 +4887,13 @@ fn x18_beside(w: u32, quiet: u32) -> Option<(Vec<u32>, usize)> {
 /// another branch or an instruction [`crate::decode::operands`] does not
 /// know: scratch registers whose values nothing soon waits for. Each
 /// instruction is decoded once, the masks made from the last back.
-fn overwritten_after(g: u64) -> Vec<u32> {
+fn overwritten_after(snap: &Snap, g: u64) -> Vec<u32> {
     let page = code_page();
-    let n = (BLOCK_INSNS + 16).min((((g | (page - 1)) + 1 - g) / 4) as usize);
+    let n = SNAPSHOT_WORDS.min((((g | (page - 1)) + 1 - g) / 4) as usize);
     // What each instruction reads and writes, or none where the way on
     // stops.
     let effect = |at: u64| -> Option<(u32, u32)> {
-        let w = crate::prepare::original(at, read(at));
+        let w = snap.insn(at);
         if w & 0xff00_0000 == 0x5400_0000
             || w & 0xffff_f01f == 0xd503_201f
             || w & 0xffff_f01f == 0xd503_301f
@@ -5512,8 +5790,8 @@ mod tests {
         let g = 0x0200_1976_c000;
         // add x0, x0, #1; bl +0x100; ret
         let mut words = vec![0x9100_0400, 0x9400_0040, 0xd65f_03c0];
-        words.resize(BLOCK_INSNS + 16, 0xd65f_03c0);
-        let (made, _) = with_snapshot(g, &words, || translate(g, 0, false, &[], true));
+        words.resize(SNAPSHOT_WORDS, 0xd65f_03c0);
+        let (made, _) = with_snapshot(g, &words, |snap| translate(snap, g, 0, false, &[], true));
         let a = &made.room.asm;
         assert_eq!(made.entry, ENTRY_AT);
         let k = ENTRY_AT - 1;
@@ -5602,8 +5880,8 @@ mod tests {
         // cbz x1, +8; mov x0, x18; bl +0x100; add x0, x0, #1; ret
         let mut words = vec![0xb400_0041, 0xaa1203e0, 0x9400_0040, 0x9100_0400, 0xd65f_03c0];
         // As far as a block's look ahead reads ([`snapshot`]).
-        words.resize(BLOCK_INSNS + 16, 0xd65f_03c0);
-        let (made, _) = with_snapshot(g, &words, || translate(g, 0, false, &[], true));
+        words.resize(SNAPSHOT_WORDS, 0xd65f_03c0);
+        let (made, _) = with_snapshot(g, &words, |snap| translate(snap, g, 0, false, &[], true));
         let pads = &made.room.c.pads;
         let mut rets: Vec<u64> = pads.iter().map(|p| p.0).collect();
         rets.dedup();

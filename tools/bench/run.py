@@ -99,9 +99,12 @@ ROUNDS = 9
 MICRO_ROUNDS = 21
 # The most rounds a row whose rounds under fwe and natively are taken in
 # turn takes ([`rounds_in_turn`]) until its median is steady: a
-# micro-benchmark's, a program's at work, a browser's.
+# micro-benchmark's, a program's at work, a browser's; a JDK's, whose
+# rounds on a busy runner range over 3x (its ratio known within 9-12%
+# after 21).
 MICRO_MOST = 61
 WORKLOAD_MOST = 21
+JDK_MOST = 41
 BROWSER_MOST = 11
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
@@ -453,11 +456,9 @@ BUDGETS = {
     # multi-threaded application; Node.js and LuaJIT running a script),
     # against the same releases built for macOS. javac makes about 50,000
     # translated blocks, each on an exit from translated code into fwe,
-    # and Node.js's run is translated too: both held at 2x (CI's medians:
-    # 1.1-1.8x, 1.0-1.7x) until generated code runs natively (ROADMAP.md
-    # M6 PR 3).
-    "JDK (s)": 2.0,
-    "Node.js (s)": 2.0,
+    # and Node.js's run is translated too.
+    "JDK (s)": 1.5,
+    "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the
     # program's file (the same machine code, natively).
@@ -2138,9 +2139,9 @@ def children_cpu():
 
 
 def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=5,
-             cpu=False):
+             cpu=False, most=WORKLOAD_MOST):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, `rounds` rounds or more ([`rounds_in_turn`]). Each round
+    in turns, `rounds` rounds or more, `most` at most ([`rounds_in_turn`]). Each round
     starts with the directories `fresh` empty. Both are checked to succeed
     and print the same. With `cpu` (a program whose threads work side by
     side), the CPU time each side's processes took is a row of its own
@@ -2179,8 +2180,7 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
 
     # Each round, both sides, logged: how far a runner's noise moves each.
     results["fwe"][name], results["macOS"][name] = rounds_in_turn(
-        name, lambda: one("fwe", ours), lambda: one("macOS", theirs), rounds, WORKLOAD_MOST,
-        "{:.2f}")
+        name, lambda: one("fwe", ours), lambda: one("macOS", theirs), rounds, most, "{:.2f}")
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
     if cpu:
@@ -3252,6 +3252,78 @@ def sampled(name, cmd):
     guest = sum(n for (_, w), n in tops.items() if w == "guest")
     top = ", ".join(f"{s} ({w}) {n * 100 // total}%" for (s, w), n in tops.most_common(12))
     print(f"{name}: {guest * 100 // total}% in guest code; top of stack: {top}", file=sys.stderr)
+    busiest(name, out)
+
+
+
+# Host libraries: a frame in one is named by the nearest caller outside
+# them ([`thread_tops`]).
+SAMPLE_HOST_LIBS = ("libsystem_", "libdyld", "libc++", "dyld")
+
+
+def thread_tops(path):
+    """Each thread of a `sample` file's call graph: its samples, and those
+    each frame was the top of the stack in, by the frame and the nearest
+    one below it outside the host's libraries."""
+    threads = []
+    with open(path, errors="replace") as f:
+        lines = iter(f)
+        for line in lines:
+            if line.startswith("Call graph:"):
+                break
+        stack = []
+
+        def pop_to(col):
+            while stack and stack[-1]["col"] >= col:
+                e = stack.pop()
+                if e["n"] > e["kids"]:
+                    threads[-1]["tops"][(e["frame"], e["via"])] += e["n"] - e["kids"]
+
+        for line in lines:
+            if not line.strip() or line.startswith("Total number"):
+                break
+            t = re.match(r"^\s{4}(\d+) Thread_(\d+)\s*(.*)$", line)
+            if t:
+                pop_to(0)
+                threads.append({"id": t.group(2), "name": t.group(3).strip(),
+                                "samples": int(t.group(1)), "tops": collections.Counter()})
+                continue
+            m = re.match(r"^(\s{4}[+!:| ]*)(\d+)\s+(.+?)\s+\(in ([^)]*)\)", line)
+            if not m or not threads:
+                continue
+            col, n, sym, lib = len(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+            pop_to(col)
+            if lib.startswith("<unknown"):
+                frame = "guest code"
+            else:
+                frame = f"{sym[:50]} ({lib})"
+            via = ""
+            if stack:
+                stack[-1]["kids"] += n
+                via = stack[-1]["own"]
+            own = via if lib.startswith(SAMPLE_HOST_LIBS) else frame
+            stack.append({"col": col, "n": n, "frame": frame, "via": via, "own": own, "kids": 0})
+        if threads:
+            pop_to(0)
+    return threads
+
+
+def busiest(name, path, most=3):
+    """Log the threads of `sample` file `path` that ran most (samples with
+    no host call on top), each with where it was: the frames on top of its
+    stack, a host call's by the caller it waits for (a JIT runtime's
+    thread that runs its program, waiting longer under fwe than natively,
+    is held up by what it waits in)."""
+    threads = thread_tops(path)
+    def ran(t):
+        return sum(n for (frame, _), n in t["tops"].items()
+                   if not re.search(r"\((libsystem_kernel|libsystem_pthread)", frame))
+    for t in sorted(threads, key=ran, reverse=True)[:most]:
+        total = sum(t["tops"].values()) or 1
+        tops = ", ".join(f"{frame}{' < ' + via if via and via != frame else ''} {n * 100 // total}%"
+                         for (frame, via), n in t["tops"].most_common(10))
+        print(f"{name}: thread {t['id']} {t['name']}: {total} samples, "
+              f"{ran(t) * 100 // total}% not in a host call; on top: {tops}", file=sys.stderr)
 
 
 def rusage(name, side, cmd, fresh):
@@ -3351,7 +3423,7 @@ def jdk(a, fwe, guest_env, results):
                               both(bin_ours, "/tmp/jdksrc", "/tmp/jdkout")]
     theirs = ["/bin/sh", "-c", both(bin_theirs, JDK_SRC, theirs_out)]
     workload(results, "JDK (s)", ours, theirs, (ours_out, theirs_out), len(guest_env) + 1,
-             cpu=True)
+             cpu=True, most=JDK_MOST)
     # Where its time goes: fwe's marks for each process (JIT code made
     # writable and prepared again, and how long that took; its system
     # calls and the host's signals).
@@ -3372,6 +3444,10 @@ def jdk(a, fwe, guest_env, results):
         jit_map=jit_map)
     shutil.rmtree(jit_map, ignore_errors=True)
 
+    # Where its threads wait, under fwe and natively ([`busiest`]).
+    shutil.rmtree(ours_out, ignore_errors=True)
+    os.makedirs(ours_out)
+    sampled("JDK javac", javac)
     # And natively, for what the same work costs the host's kernel.
     shutil.rmtree(theirs_out, ignore_errors=True)
     os.makedirs(theirs_out)

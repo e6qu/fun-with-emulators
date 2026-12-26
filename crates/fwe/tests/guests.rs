@@ -1844,6 +1844,28 @@ fn jit_code_stays_translated_through_flushes_of_its_data() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// JIT code whose moves' immediates the program rewrites and flushes
+/// before each of 2000 calls (guests/c/jitmove.c): each call returns the
+/// value just written, through `x0` and through `x16`, and the translation
+/// loading it into `x0` is changed in place at each flush rather than
+/// dropped and made again.
+#[test]
+fn jit_code_moves_changed_in_place() {
+    let prog = build_c("jitmove", Libc::Musl, true, true);
+    let root = libc_rootfs(Libc::Musl, "jitmove");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog).env("FWE_TIMING", "1");
+    let out = run_bounded(cmd);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout(&out), "get: each value as written\nget16: each value as written\n", "{err}");
+    assert_eq!(out.status.code(), Some(0));
+    let moved = *jit_counts(&err, " made again, ")
+        .first()
+        .unwrap_or_else(|| panic!("no count of blocks changed in place: {err}"));
+    assert!(moved >= 1999, "{moved} blocks changed in place: {err}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Memory a position-independent program asks for near its own code with
 /// a hint (guests/c/nearcode.c), as LuaJIT asks for room for its machine
 /// code within a branch's reach: it goes at the hint, below the program,
