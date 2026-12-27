@@ -1,239 +1,271 @@
-//! A mutex that goes to the threads waiting for it in turn: the kernel
-//! lock's writers' mutex ([`crate::klock`]).
+//! The kernel lock's writers' mutex ([`crate::klock`]): taken by a thread
+//! that finds it free, and reserved for a thread that has waited past
+//! [`BOUND`] (`verify/tla/WritersMutex.tla`).
 //!
-//! The host's default mutex goes to whichever thread asks for it first,
-//! most often the one that just let it go: a thread making one exclusive
-//! call after another would keep the others out. On macOS this is a host
-//! mutex with the fair-share policy (`PTHREAD_MUTEX_POLICY_FAIRSHARE_NP`),
-//! which hands the mutex to a waiter as its holder lets it go, while the
-//! waiters sleep. Elsewhere (the kernel crate's tests on Linux) a thread
-//! that would take it while others wait yields to them first.
+//! A mutex handed to its waiters in turn is unheld from the moment its
+//! holder lets it go until the waiter it woke runs: on a busy machine, up
+//! to a scheduling slice each time, in which no thread makes an exclusive
+//! call (a convoy). One that goes to whichever thread asks first lets a
+//! thread making one exclusive call after another take it back each time,
+//! ahead of a waiter the host has yet to run. This one is taken by any
+//! running thread that finds it free. A thread that has waited [`BOUND`]
+//! for it queues in the turnstile, which goes to its waiters in turn; the
+//! one at its head is starving, and the holder lets the mutex go reserved
+//! for it, which no other thread takes.
+//!
+//! Threads sleep while they wait, on the host's wait on an address
+//! (`__ulock_wait2` on macOS, a private futex on Linux, where the kernel
+//! crate's tests run): the mutex's word while it holds what the thread
+//! saw, until the bound has passed, and then the turnstile's, with no
+//! time limit.
 
-#[cfg(target_os = "macos")]
-pub use host::{FairGuard, FairMutex};
-#[cfg(not(target_os = "macos"))]
-pub use yielding::{FairGuard, FairMutex};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-mod host {
-    use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
+/// How long a thread waits for the mutex before it queues for it in turn.
+pub const BOUND: Duration = Duration::from_millis(1);
 
-    /// `<pthread.h>`'s policy that hands the mutex to its waiters in turn.
-    const PTHREAD_MUTEX_POLICY_FAIRSHARE_NP: libc::c_int = 1;
+/// How many times a thread looks again before it sleeps.
+const SPINS: u32 = 64;
 
-    unsafe extern "C" {
-        fn pthread_mutexattr_setpolicy_np(
-            attr: *mut libc::pthread_mutexattr_t,
-            policy: libc::c_int,
-        ) -> libc::c_int;
+/// The mutex's word: free for any thread.
+const FREE: u32 = 0;
+/// Held.
+const HELD: u32 = 1;
+/// Let go for the turnstile's head alone.
+const RESERVED: u32 = 2;
+
+/// Waits for a mutex that went past [`BOUND`], each then taken in turn
+/// (`FWE_TIMING`'s report of the kernel lock).
+pub static PAST_BOUND: AtomicU64 = AtomicU64::new(0);
+
+/// A mutex that goes to a running thread that finds it free, and in turn
+/// to the threads that have waited [`BOUND`] for it.
+pub struct FairMutex {
+    word: AtomicU32,
+    /// Threads in [`FairMutex::lock_slow`].
+    waiting: AtomicU32,
+    /// 1 while the turnstile's head waits for the mutex.
+    starving: AtomicU32,
+    /// The turnstile: the next ticket given, and the ticket whose turn it is.
+    tickets: AtomicU32,
+    serving: AtomicU32,
+}
+
+/// A [`FairMutex`] held.
+pub struct FairGuard<'a> {
+    mutex: &'a FairMutex,
+}
+
+impl Default for FairMutex {
+    fn default() -> FairMutex {
+        FairMutex::new()
+    }
+}
+
+impl FairMutex {
+    pub const fn new() -> FairMutex {
+        FairMutex {
+            word: AtomicU32::new(FREE),
+            waiting: AtomicU32::new(0),
+            starving: AtomicU32::new(0),
+            tickets: AtomicU32::new(0),
+            serving: AtomicU32::new(0),
+        }
     }
 
-    /// A host mutex with the fair-share policy, made as it is first taken
-    /// (a host mutex with a policy of its own has no static initializer)
-    /// and never moved after.
-    pub struct FairMutex {
-        host: AtomicPtr<libc::pthread_mutex_t>,
-    }
-
-    /// A [`FairMutex`] held.
-    pub struct FairGuard<'a> {
-        host: *mut libc::pthread_mutex_t,
-        _mutex: std::marker::PhantomData<&'a FairMutex>,
-    }
-
-    /// Make the host mutex at `m` fair-share.
-    ///
-    /// # Safety
-    /// `m` MUST be valid for a `pthread_mutex_t` and used by no thread.
+    /// The mutex: at once if it is free, else when it is next free, or in
+    /// turn once this thread has waited [`BOUND`].
     #[cfg_attr(
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
-    unsafe fn init(m: *mut libc::pthread_mutex_t) {
-        let mut attr = std::mem::MaybeUninit::<libc::pthread_mutexattr_t>::uninit();
-        // SAFETY: [ffi] an attribute object initialized before use, destroyed
-        // after; `m` as the caller promises.
-        unsafe {
-            let rc = libc::pthread_mutexattr_init(attr.as_mut_ptr());
-            assert_eq!(rc, 0, "pthread_mutexattr_init");
-            let rc = pthread_mutexattr_setpolicy_np(
-                attr.as_mut_ptr(),
-                PTHREAD_MUTEX_POLICY_FAIRSHARE_NP,
-            );
-            assert_eq!(rc, 0, "pthread_mutexattr_setpolicy_np");
-            let rc = libc::pthread_mutex_init(m, attr.as_ptr());
-            assert_eq!(rc, 0, "pthread_mutex_init");
-            libc::pthread_mutexattr_destroy(attr.as_mut_ptr());
+    pub fn lock(&self) -> FairGuard<'_> {
+        if self.word.compare_exchange(FREE, HELD, SeqCst, SeqCst).is_err() {
+            self.lock_slow();
         }
+        FairGuard { mutex: self }
     }
 
-    impl FairMutex {
-        pub const fn new() -> FairMutex {
-            FairMutex { host: AtomicPtr::new(std::ptr::null_mut()) }
-        }
-
-        /// The host mutex, made by the first thread to want it.
-        #[cfg_attr(
-            target_os = "macos",
-            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-        )]
-        fn host(&self) -> *mut libc::pthread_mutex_t {
-            let p = self.host.load(SeqCst);
-            if !p.is_null() {
-                return p;
+    /// The mutex, which another thread held or had reserved: counted
+    /// waiting, so that its holder wakes the sleepers as it lets it go.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    fn lock_slow(&self) {
+        self.waiting.fetch_add(1, SeqCst);
+        let began = Instant::now();
+        let mut spins = 0;
+        // Within the bound: free, as any thread takes it.
+        let took = loop {
+            let seen = self.word.load(SeqCst);
+            if seen == FREE {
+                if self.word.compare_exchange(FREE, HELD, SeqCst, SeqCst).is_ok() {
+                    break true;
+                }
+                continue;
             }
-            let mine =
-                Box::into_raw(Box::new(std::mem::MaybeUninit::<libc::pthread_mutex_t>::uninit()))
-                    .cast::<libc::pthread_mutex_t>();
-            // SAFETY: [ffi] memory of its own, which no other thread has seen.
-            unsafe { init(mine) };
-            match self.host.compare_exchange(std::ptr::null_mut(), mine, SeqCst, SeqCst) {
-                Ok(_) => mine,
-                Err(theirs) => {
-                    // SAFETY: [ffi] made above, never published: destroyed and
-                    // freed as it was made.
-                    unsafe {
-                        libc::pthread_mutex_destroy(mine);
-                        drop(Box::from_raw(
-                            mine.cast::<std::mem::MaybeUninit<libc::pthread_mutex_t>>(),
-                        ));
+            let waited = began.elapsed();
+            if waited >= BOUND {
+                break false;
+            }
+            if spins < SPINS {
+                spins += 1;
+                std::hint::spin_loop();
+                continue;
+            }
+            wait(&self.word, seen, Some(BOUND - waited));
+        };
+        if !took {
+            PAST_BOUND.fetch_add(1, Relaxed);
+            // In turn: the turnstile's head, starving, takes it free or
+            // reserved for it.
+            let ticket = self.tickets.fetch_add(1, SeqCst);
+            loop {
+                let serving = self.serving.load(SeqCst);
+                if serving == ticket {
+                    break;
+                }
+                wait(&self.serving, serving, None);
+            }
+            self.starving.store(1, SeqCst);
+            loop {
+                let seen = self.word.load(SeqCst);
+                if seen != HELD {
+                    if self.word.compare_exchange(seen, HELD, SeqCst, SeqCst).is_ok() {
+                        break;
                     }
-                    theirs
+                    continue;
                 }
+                wait(&self.word, HELD, None);
+            }
+            // Read by the holder alone, which this thread now is.
+            self.starving.store(0, SeqCst);
+            let next = ticket.wrapping_add(1);
+            self.serving.store(next, SeqCst);
+            if self.tickets.load(SeqCst) != next {
+                wake(&self.serving, true);
             }
         }
+        self.waiting.fetch_sub(1, SeqCst);
+    }
 
-        /// The mutex, once the threads waiting before this one have had it.
-        #[cfg_attr(
-            target_os = "macos",
-            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-        )]
-        pub fn lock(&self) -> FairGuard<'_> {
-            let host = self.host();
-            // SAFETY: [ffi] a host mutex made by `host`, alive as long as
-            // `self`.
-            let rc = unsafe { libc::pthread_mutex_lock(host) };
-            assert_eq!(rc, 0, "pthread_mutex_lock");
-            FairGuard { host, _mutex: std::marker::PhantomData }
-        }
-
-        /// In the child of a host `fork` made by a thread holding the
-        /// mutex, which is the child's only thread: the mutex made anew,
-        /// held by it. The parent's threads that waited for it are none of
-        /// the child's, yet the host mutex's own record of them would make
-        /// its release in the child a handoff to a thread that is not
-        /// there.
-        ///
-        /// # Safety
-        /// Only in such a child, holding `_held`, before any other thread
-        /// of it starts.
-        #[cfg_attr(
-            target_os = "macos",
-            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-        )]
-        pub unsafe fn forked_child(&self, _held: &FairGuard<'_>) {
-            let host = self.host.load(SeqCst);
-            // SAFETY: [ffi] the child's own copy of the mutex, which no other
-            // thread uses: made again in place, and taken again for the
-            // guard the caller holds.
-            unsafe {
-                init(host);
-                let rc = libc::pthread_mutex_lock(host);
-                assert_eq!(rc, 0, "pthread_mutex_lock");
-            }
+    /// Let it go: reserved for the turnstile's head if a thread is
+    /// starving, free if not; the sleepers woken if a thread waits (every
+    /// one if the mutex is reserved or a thread is starving, as the
+    /// starving thread might be any of them).
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    fn unlock(&self) {
+        let next = if self.starving.load(SeqCst) != 0 { RESERVED } else { FREE };
+        self.word.store(next, SeqCst);
+        if self.waiting.load(SeqCst) != 0 {
+            let all = next == RESERVED || self.starving.load(SeqCst) != 0;
+            wake(&self.word, all);
         }
     }
 
-    impl Default for FairMutex {
-        fn default() -> FairMutex {
-            FairMutex::new()
-        }
+    /// In the child of a host `fork` made by a thread holding the mutex,
+    /// which is the child's only thread: the mutex held by it, with none
+    /// waiting. The parent's threads that waited, or held the turnstile,
+    /// are none of the child's.
+    ///
+    /// # Safety
+    /// Only in such a child, holding `_held`, before any other thread of it
+    /// starts.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    pub unsafe fn forked_child(&self, _held: &FairGuard<'_>) {
+        self.word.store(HELD, SeqCst);
+        self.waiting.store(0, SeqCst);
+        self.starving.store(0, SeqCst);
+        self.tickets.store(0, SeqCst);
+        self.serving.store(0, SeqCst);
     }
+}
 
-    impl Drop for FairMutex {
-        fn drop(&mut self) {
-            let p = *self.host.get_mut();
-            if !p.is_null() {
-                // SAFETY: [ffi] made by `host`, unheld (no guard outlives
-                // `self`).
-                unsafe {
-                    libc::pthread_mutex_destroy(p);
-                    drop(Box::from_raw(p.cast::<std::mem::MaybeUninit<libc::pthread_mutex_t>>()));
-                }
-            }
-        }
+impl Drop for FairGuard<'_> {
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    fn drop(&mut self) {
+        self.mutex.unlock();
     }
+}
 
-    impl Drop for FairGuard<'_> {
-        #[cfg_attr(
-            target_os = "macos",
-            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-        )]
-        fn drop(&mut self) {
-            // SAFETY: [ffi] held by this thread, through this guard.
-            let rc = unsafe { libc::pthread_mutex_unlock(self.host) };
-            debug_assert_eq!(rc, 0, "pthread_mutex_unlock");
+/// Sleep while `word` holds `value`: `most` at most, or until woken (or a
+/// host signal; the caller looks again either way).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn wait(word: &AtomicU32, value: u32, most: Option<Duration>) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn __ulock_wait2(op: u32, a: *mut libc::c_void, v: u64, t: u64, v2: u64) -> i32;
+        }
+        // 0 waits with no limit.
+        let ns = most.map_or(0, |d| d.as_nanos().clamp(1, u64::MAX as u128) as u64);
+        // `UL_COMPARE_AND_WAIT | ULF_NO_ERRNO`: this process's own word.
+        // SAFETY: [ffi] waits on a word of the caller's, alive for the call,
+        // while it holds `value`.
+        unsafe { __ulock_wait2(1 | 0x0100_0000, word.as_ptr().cast(), value.into(), ns, 0) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let t = most.map(|d| libc::timespec {
+            tv_sec: d.as_secs() as libc::time_t,
+            tv_nsec: d.subsec_nanos() as libc::c_long,
+        });
+        let tp = t.as_ref().map_or(std::ptr::null(), |t| t as *const libc::timespec);
+        // SAFETY: [ffi] a private futex wait on a word of the caller's, while
+        // it holds `value`; `tp` null or a timespec alive for the call.
+        unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                word.as_ptr(),
+                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                value,
+                tp,
+            );
         }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod yielding {
-    use std::sync::atomic::{AtomicUsize, Ordering::*};
-    use std::sync::{Mutex, MutexGuard, TryLockError};
-
-    /// A host mutex that a thread takes only once the threads waiting for
-    /// it have had it, yielding to them until then.
-    pub struct FairMutex {
-        inner: Mutex<()>,
-        /// Threads waiting for the mutex.
-        waiting: AtomicUsize,
+/// Wake a thread sleeping on `word`, or every one.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn wake(word: &AtomicU32, all: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn __ulock_wake(op: u32, a: *mut libc::c_void, v: u64) -> i32;
+        }
+        // `UL_COMPARE_AND_WAIT | ULF_NO_ERRNO`, and `ULF_WAKE_ALL`.
+        let op = 1 | 0x0100_0000 | if all { 0x100 } else { 0 };
+        // SAFETY: [ffi] wakes threads waiting on a word of the caller's.
+        unsafe { __ulock_wake(op, word.as_ptr().cast(), 0) };
     }
-
-    /// A [`FairMutex`] held.
-    pub struct FairGuard<'a> {
-        _inner: MutexGuard<'a, ()>,
-    }
-
-    impl Default for FairMutex {
-        fn default() -> FairMutex {
-            FairMutex::new()
-        }
-    }
-
-    impl FairMutex {
-        pub const fn new() -> FairMutex {
-            FairMutex { inner: Mutex::new(()), waiting: AtomicUsize::new(0) }
-        }
-
-        /// The mutex, once the threads waiting before this one have had it.
-        pub fn lock(&self) -> FairGuard<'_> {
-            let mut turns = 0;
-            while self.waiting.load(Acquire) != 0 && turns < 10_000 {
-                std::thread::yield_now();
-                turns += 1;
-            }
-            let inner = match self.inner.try_lock() {
-                Ok(g) => g,
-                Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    self.waiting.fetch_add(1, SeqCst);
-                    let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    self.waiting.fetch_sub(1, Release);
-                    g
-                }
-            };
-            FairGuard { _inner: inner }
-        }
-
-        /// In the child of a host `fork` made by a thread holding the
-        /// mutex: the parent's other threads that waited are not its own.
-        ///
-        /// # Safety
-        /// Only in such a child, holding `_held`.
-        pub unsafe fn forked_child(&self, _held: &FairGuard<'_>) {
-            self.waiting.store(0, SeqCst);
-        }
+    #[cfg(not(target_os = "macos"))]
+    // SAFETY: [ffi] a private futex wake on a word of the caller's.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+            if all { i32::MAX } else { 1 },
+        );
     }
 }
 
@@ -279,6 +311,31 @@ mod tests {
             }
             done.store(true, Relaxed);
         });
+    }
+
+    /// Threads that each wait past the bound, behind a holder that keeps
+    /// it longer, all get it, each in turn; none waits for good.
+    #[test]
+    fn waiters_past_the_bound_get_it_in_turn() {
+        let m = FairMutex::new();
+        let before = PAST_BOUND.load(Relaxed);
+        let got = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            let held = m.lock();
+            for _ in 0..3 {
+                s.spawn(|| {
+                    let _g = m.lock();
+                    got.fetch_add(1, Relaxed);
+                });
+            }
+            let began = Instant::now();
+            while began.elapsed() < BOUND * 20 {
+                std::thread::park_timeout(BOUND * 20 - began.elapsed());
+            }
+            drop(held);
+        });
+        assert_eq!(got.load(Relaxed), 3);
+        assert!(PAST_BOUND.load(Relaxed) >= before + 3);
     }
 
     /// Made anew in a fork's child that holds it, the mutex is held, and

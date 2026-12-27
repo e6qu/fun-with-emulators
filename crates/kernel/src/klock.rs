@@ -15,10 +15,12 @@
 //! of its own and each thread keeping to one, and look at a flag only a
 //! writer sets. A writer takes the writers' mutex, sets the flag and waits
 //! for every counter given to a thread to drain; a reader that finds the
-//! flag set steps back and comes in holding the mutex. The mutex goes to
-//! the threads waiting for it in turn ([`crate::fairmutex`]), readers that
-//! stepped back and writers alike, so that no thread is kept out by others
-//! making one exclusive call after another; they sleep while they wait.
+//! flag set steps back and comes in holding the mutex. The mutex goes to a
+//! running thread that finds it free, and to the threads that have waited
+//! past its bound in turn ([`crate::fairmutex`]), readers that stepped back
+//! and writers alike: no thread is kept out by others making one exclusive
+//! call after another, and none waits, at each let-go, for a sleeping one
+//! to run. They sleep while they wait.
 //! Shared sections are short (no call on this side waits), so a writer
 //! spins for the readers. A host `fork` is made holding the lock for
 //! writing; the child clears the counters, which might hold readers of

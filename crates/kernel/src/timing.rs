@@ -485,6 +485,7 @@ pub fn forked() {
             c.store(0, Relaxed);
         }
     }
+    crate::fairmutex::PAST_BOUND.store(0, Relaxed);
 }
 
 /// The calls that took longest (number, count, milliseconds), the signals
@@ -543,6 +544,12 @@ pub fn calls_and_signals() -> String {
             )
         })
         .collect();
+    let lock = format!(
+        "{}, {} of them past {} ms, taken in turn",
+        lock.join(", "),
+        crate::fairmutex::PAST_BOUND.load(Relaxed),
+        crate::fairmutex::BOUND.as_millis()
+    );
     let mut held: Vec<(usize, u64, u64)> = (0..HELD.len())
         .map(|i| (i, HELD[i].load(Relaxed), HELD_NS[i].load(Relaxed)))
         .filter(|h| h.1 > 0)
@@ -597,7 +604,7 @@ pub fn calls_and_signals() -> String {
          IPC waiters woken {woken}, of them tried again under the lock {retried}{gpu}",
         calls.join(", "),
         longest.join(", "),
-        lock.join(", "),
+        lock,
         held.join(", "),
         signals.join(", "),
         traps.join(", "),

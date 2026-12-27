@@ -31,9 +31,11 @@
  *   bench forkexec N P   N fork + execve(P) + waitpid; microseconds each
  *   bench thread N       N pthread_create + join; microseconds each
  *   bench par OP T N     T threads at once, each N calls of OP (getppid,
- *                        uname, or fstat of its own pipe); nanoseconds per
- *                        call per thread (the same for any T when calls
- *                        run in parallel)
+ *                        uname, fstat of its own pipe, or dup of it and
+ *                        close of the copy, two calls each holding the
+ *                        kernel's lock for itself); nanoseconds per call
+ *                        per thread (the same for any T when calls run in
+ *                        parallel)
  *   bench file OP N      N calls of OP on a file of 64 KiB in /tmp: pread
  *                        (4 KiB at offset 0), stat (of its path), absent
  *                        (stat of a name beside it that is not there),
@@ -190,6 +192,8 @@ static void *par(void *arg) {
     for (long i = 0; i < par_calls; i++) {
         if (par_op[0] == 'f') {
             fstat(fds[0], &st);
+        } else if (par_op[0] == 'd') {
+            close(dup(fds[0]));
         } else if (par_op[0] == 'u') {
             uname(&u);
         } else {

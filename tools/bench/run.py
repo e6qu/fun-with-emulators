@@ -267,6 +267,7 @@ MICRO = [
     # by side.
     ("getppid, 3 threads", ["par", "getppid", "3", "100000"], "ns"),
     ("fstat, 3 threads", ["par", "fstat", "3", "100000"], "ns"),
+    ("dup+close, 3 threads", ["par", "dup", "3", "100000"], "ns"),
     ("thread create+join", ["thread", "2000"], "us"),
     ("fork+exit+wait", ["fork", "200"], "us"),
     # The calls programs at work make most (a database's reads, a

@@ -162,10 +162,14 @@ over the process's kernel state.
   one of 32 counters, each on its own cache line, and checks a flag only
   writers set. A writer sets the flag and waits for the counters to
   drain.
-- **Fair order:** readers that find the flag set enter when the writer is
-  done, ahead of the next writer, and a writer lets the writers already
-  waiting go first. A plain host mutex goes to whichever thread asks
-  first, often the one that just let it go, and could keep a thread out of
+- **Order** (`crates/kernel/src/fairmutex.rs`, `verify/tla/WritersMutex.tla`):
+  writers, and readers that find the flag set, take the writers' mutex.
+  A running thread takes it when it finds it free; a thread that has
+  waited 1 ms for it queues in turn, and the mutex is let go reserved for
+  the first of those, which no other thread takes. A mutex handed to each
+  waiter in turn would stay unheld, at every let-go, until the waiter woken
+  runs, which on a busy machine takes up to a scheduling slice; one that
+  always goes to whichever thread asks first could keep a thread out of
   every call while others made one exclusive call after another.
 
 **Blocking calls run without the lock**, so a waiting thread never stalls
@@ -241,7 +245,8 @@ records:
 - **`FWE_TIMING=1`** prints to standard error how long each phase of a
   start, an `execve`, a `fork` (parent and child) and a `wait` took, with
   the page faults each took; and as a process exits, its system calls by
-  number with their time and longest call, the waits for the kernel lock,
+  number with their time and longest call, the waits for the kernel lock
+  (and how many went past the bound, to be taken in turn),
   the host signals it took, the traps by purpose, and the fault signals by
   what fwe made of each (an `x18` group run again, a first run of code, a
   fetch of translated code, a page copied, a stack grown, the guest's
