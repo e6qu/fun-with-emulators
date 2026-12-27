@@ -166,13 +166,13 @@ Held in CI against the same work natively on the same runner
 | Benchmark | Budget |
 |---|---|
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
-| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency | 1.5× |
+| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency; Chromium's page load and video frame | 1.5× |
 | a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
 | `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
 | `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
-| thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
+| thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
-| start-up; Chromium's page load | 4× |
+| start-up | 4× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU time 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |

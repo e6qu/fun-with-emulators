@@ -483,15 +483,11 @@ BUDGETS = {
     # Alpine's Chromium against Chrome for Testing of the same release on
     # macOS, loading a page and decoding and drawing video frames, as a
     # computing workload is; Electron's start-up, as a program's start is.
-    # The page load is held at 4x until Chromium's code beyond its stubs'
-    # reach runs natively (ROADMAP.md M6 PR 8): that code runs by
-    # translation, each process taking the translations earlier runs kept
-    # as it first reaches them. CI measures 1.2-4.0x.
-    "Chromium page load (ms)": 4.0,
-    # A video frame is held at 3x until where fwe's time goes is found and
-    # cut (ROADMAP.md M6 PR 8): fwe takes 1.4-1.8 ms a frame on every
-    # runner, macOS 0.56-1.27 ms by runner (1.3-2.6x).
-    "Chromium video frame (ms)": 3.0,
+    # Chromium's code beyond its stubs' reach runs natively, its 1225 sites
+    # there traps fwe carries out (about 3600 in a page load); its kept
+    # image brings its stubs with it.
+    "Chromium page load (ms)": 1.5,
+    "Chromium video frame (ms)": 1.5,
     "Electron start-up (ms)": 3.0,
     # Kernel state every process shares, kept in memory as a kernel keeps
     # it (ROADMAP.md M6 PR 2).
