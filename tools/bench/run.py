@@ -293,6 +293,11 @@ MICRO = [
     ("JIT code: a loop", ["jit", "loop", "10000000"], "ns"),
     ("JIT code: 4096 functions in turn", ["jit", "functions", "2000000"], "ns"),
     ("JIT code: a function made and run", ["jit", "made", "2000"], "us"),
+    # The first call from code made at run time into each of 32 pages of
+    # the program's file: natively, a page's first run; under fwe, the
+    # page's translations brought in at once from those earlier rounds'
+    # processes kept.
+    ("JIT code: a file's page first called from it", ["jit", "pages", "32"], "us"),
     # A graphical program's traffic with its X server ([`x_server`]): a
     # request waited for, and a window's frame drawn through shared memory.
     ("X request round trip", ["x11", "rtt", "20000"], "us"),

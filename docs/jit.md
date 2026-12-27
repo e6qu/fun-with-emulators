@@ -687,7 +687,9 @@ workload, a Node.js script and a Lua script under LuaJIT against the same
 releases built for macOS, and the same run-time machine code under fwe
 and natively (`guests/c/bench.c`'s `jit`: calls and returns, a switch
 through `br`, calls through a register, a loop, 4096 functions in turn,
-and a function made and run once).
+a function made and run once, and the first call from run-time code into
+each of 32 pages of the program's file, which natively is a page's first
+run and under fwe the page's kept translations brought in).
 
 ## Tested runtimes
 

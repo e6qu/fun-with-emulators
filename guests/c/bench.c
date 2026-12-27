@@ -309,8 +309,45 @@ static unsigned long rnd(void) {
     return lcg >> 33;
 }
 
-/* `bench jit KIND N`: nanoseconds (microseconds for `made`) each, or -1
- * if the code computed something else. */
+/* `jit pages`'s functions of the program's file, each on a 16 KiB page of
+ * its own (the Mac's page size): each sums bits of its index and a value
+ * the compiler cannot know in a loop, into `page_sums`. The first call
+ * into each from code made at run time costs, natively, the page's first
+ * run; under fwe, the page's translations (taken, in a process after the
+ * first, from those an earlier one kept). */
+enum { PAGES = 32 };
+static volatile long page_salt = 1;
+static long page_sums[PAGES + 1];
+
+static long page_sum(long k) {
+    long s = 0, v = page_salt + k;
+    for (long b = 0; b < 12; b++) {
+        s += (v >> b) & 1 ? b * 3 + 1 : s >> 2;
+    }
+    return s;
+}
+
+#define PAGE_FN(k)                                                    \
+    __attribute__((noinline, aligned(16384))) static long page_fn##k(long x) { \
+        long s = page_sum(k);                                         \
+        page_sums[k] = s;                                             \
+        return s + x;                                                 \
+    }
+PAGE_FN(0) PAGE_FN(1) PAGE_FN(2) PAGE_FN(3) PAGE_FN(4) PAGE_FN(5) PAGE_FN(6) PAGE_FN(7)
+PAGE_FN(8) PAGE_FN(9) PAGE_FN(10) PAGE_FN(11) PAGE_FN(12) PAGE_FN(13) PAGE_FN(14)
+PAGE_FN(15) PAGE_FN(16) PAGE_FN(17) PAGE_FN(18) PAGE_FN(19) PAGE_FN(20) PAGE_FN(21)
+PAGE_FN(22) PAGE_FN(23) PAGE_FN(24) PAGE_FN(25) PAGE_FN(26) PAGE_FN(27) PAGE_FN(28)
+PAGE_FN(29) PAGE_FN(30) PAGE_FN(31) PAGE_FN(32)
+static long (*const page_fns[PAGES + 1])(long) = {
+    page_fn0,  page_fn1,  page_fn2,  page_fn3,  page_fn4,  page_fn5,  page_fn6,
+    page_fn7,  page_fn8,  page_fn9,  page_fn10, page_fn11, page_fn12, page_fn13,
+    page_fn14, page_fn15, page_fn16, page_fn17, page_fn18, page_fn19, page_fn20,
+    page_fn21, page_fn22, page_fn23, page_fn24, page_fn25, page_fn26, page_fn27,
+    page_fn28, page_fn29, page_fn30, page_fn31, page_fn32,
+};
+
+/* `bench jit KIND N`: nanoseconds (microseconds for `made` and `pages`)
+ * each, or -1 if the code computed something else. */
 static double jit(const char *kind, long n) {
     unsigned *c = code_room(1 << 22);
     if (c == NULL) {
@@ -392,6 +429,31 @@ static double jit(const char *kind, long n) {
         double ns = (now_ns() - start) / n;
         free(idx);
         return ns;
+    }
+    if (strcmp(kind, "pages") == 0) {
+        /* The driver calls the first page's function (its way into the
+         * file's code made, under fwe), then each other page's once,
+         * timed: the first call into each of `PAGES` pages. */
+        void (*driver)(unsigned *, long (**)(long), long) =
+            (void (*)(unsigned *, long (**)(long), long))(at + DRIVER);
+        static unsigned idx[PAGES];
+        static long (*table[PAGES + 1])(long);
+        for (int k = 0; k <= PAGES; k++) {
+            table[k] = page_fns[k];
+        }
+        driver(idx, table, 1);
+        for (int k = 0; k < PAGES; k++) {
+            idx[k] = (unsigned)k + 1;
+        }
+        start = now_ns();
+        driver(idx, table, PAGES);
+        double us = (now_ns() - start) / PAGES / 1e3;
+        for (int k = 0; k <= PAGES; k++) {
+            if (page_sums[k] != page_sum(k)) {
+                return -1;
+            }
+        }
+        return us;
     }
     if (strcmp(kind, "made") == 0) {
         /* Each function `add x0, x0, #(k + salt)`, `ret`, 16 bytes apart,
