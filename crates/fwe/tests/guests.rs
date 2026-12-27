@@ -1669,11 +1669,12 @@ fn jit_counts_say_what_ran_and_what_was_made_before() {
 /// Translations kept (guests/c/jitkept.c: generated code calling a
 /// function of the program's file, which then runs by translation too, a
 /// system call's stub with it): a second run makes no block of the file's
-/// code, but takes each from those the first kept; a block of the code it
-/// generated is kept once a run makes it again at the same address from
-/// the same words, so a third makes none of those either. Each block
-/// taken has its stub calling the gate where this process has it, and the
-/// output is as ever.
+/// code, but takes each from those the first kept, all brought in with
+/// their page at its first way out; a block of the code it generated is
+/// kept once a run makes it again at the same address from the same
+/// words, so a third makes none of those either. Each block taken has its
+/// stub calling the gate where this process has it, and the output is as
+/// ever.
 #[test]
 fn jit_translations_are_kept_for_the_next_run() {
     let prog = build_c("jitkept", Libc::Musl, true, true);
@@ -1700,9 +1701,21 @@ fn jit_translations_are_kept_for_the_next_run() {
         };
         let made = pairs("blocks made from files ", "), generated ");
         let taken = pairs("taken from those kept from files ", ", generated ");
-        assert_eq!((made.len(), taken.len()), (1, 1), "{err}");
-        let ((mf, mg), (tf, tg)) = (made[0], taken[0]);
+        // "B of them brought in with their page (P pages)".
+        let brought: Vec<(u64, u64)> = err
+            .lines()
+            .filter_map(|l| {
+                let (before, after) = l.split_once(" of them brought in with their page (")?;
+                let b = before.rsplit(' ').next()?.parse().ok()?;
+                Some((b, after.split(' ').next()?.parse().ok()?))
+            })
+            .collect();
+        assert_eq!((made.len(), taken.len(), brought.len()), (1, 1, 1), "{err}");
+        let ((mf, mg), (tf, tg), (bb, bp)) = (made[0], taken[0], brought[0]);
         assert!(mf + tf > 0 && mg + tg > 0, "no block of the file's code or of generated: {err}");
+        if !counts.is_empty() {
+            assert!(bp > 0 && bb >= tf, "the file's blocks not brought in with their page: {err}");
+        }
         counts.push((mf, tf, mg, tg));
     }
     // (The first run can take some, kept by an earlier one.)
