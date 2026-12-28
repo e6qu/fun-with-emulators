@@ -14,7 +14,7 @@ class FweBasic < Formula
   homepage "https://github.com/e6qu/fun-with-emulators"
   url "https://github.com/e6qu/fun-with-emulators/archive/refs/tags/v0.1.0.tar.gz"
   sha256 "RELEASE_SHA256"
-  license "MIT"
+  license "AGPL-3.0-or-later"
   head "https://github.com/e6qu/fun-with-emulators.git", branch: "main"
 
   depends_on "lld" => :build

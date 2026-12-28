@@ -303,5 +303,12 @@ tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The binaries under `guests/` carry their own
-licenses, noted in each directory's README.
+Copyright (C) 2026 Adrian Mârza.
+
+fwe is free software under the GNU Affero General Public License, version
+3 or (at your option) any later version (`AGPL-3.0-or-later`), see
+[LICENSE](LICENSE). The patches fwe carries for other programs are under
+those programs' licenses: `tools/gvisor/asahi-16k.patch` under gVisor's
+(Apache 2.0) and `tools/pipewire/fwe-pulse-tunnel.patch` under PipeWire's
+(MIT). The binaries under `guests/` carry their own licenses, noted in each
+directory's README.
