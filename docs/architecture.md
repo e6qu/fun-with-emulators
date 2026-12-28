@@ -178,8 +178,10 @@ the thread meant to wake it: `futex`, the sleeps, `epoll_pwait`, `ppoll`,
 blocking socket calls, `flock`, `F_SETLKW`/`F_OFD_SETLKW`, `read`/`write`
 and their vectored and positioned forms, `sendfile`, `splice`, `tee`,
 `vmsplice`, `copy_file_range`, FIFO opens (by any path: another user's
-FIFO, from a directory descriptor, in an overlay) and IPC waits. They take
-the shared side to finish, unless a signal is to be delivered.
+FIFO, from a directory descriptor, in an overlay), IPC waits, and the
+write-backs, `sync`, `syncfs`, `fsync` and `fdatasync`, each of which
+waits for the disk. They take the shared side to finish, unless a signal
+is to be delivered.
 
 **Signals during a call:** the thread's guest mask is in force on the
 host while a call runs, so a signal the guest takes interrupts a blocking

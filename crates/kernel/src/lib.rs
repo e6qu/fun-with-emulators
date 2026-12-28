@@ -2893,6 +2893,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         // SAFETY: [guest] caller guarantees the signal set pointer.
         n::RT_SIGSUSPEND => unsafe { signal::sigsuspend(a[0], a[1]) },
         n::FLOCK => syscalls::flock(a[0], a[1]),
+        // The host's write-back waits for the disk.
+        n::SYNC | n::SYNCFS | n::FSYNC | n::FDATASYNC => syscalls::write_back(nr, a[0] as i32),
         n::FCNTL if a[1] == fwe_abi::fcntl::F_SETLKW || a[1] == fwe_abi::fcntl::F_OFD_SETLKW => {
             syscalls::set_record_lock(a[0] as i32, a[1], a[2])
         }
