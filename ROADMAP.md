@@ -17,7 +17,7 @@ in [README.md](README.md#status); the current limitations, in
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 9 and 10 done; 7 and 8 left |
+| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 8, 9 and 10 done; 7 left |
 | M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
 | M8 Virtual networking | Done |
 
@@ -57,6 +57,13 @@ in [README.md](README.md#status); the current limitations, in
   fork child touching few pages.
 - **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
   runs natively, fwe keeping the parts of each 16 KiB host page.
+- **M6 PR 8 — Large images natively:** Chromium's page load and video
+  frame within 1.5× of Chrome for Testing on macOS. Code beyond its
+  stubs' reach runs natively, its sites traps fwe carries out; a kept
+  image holds its stubs; kept translations come in a page at once; the
+  kernel lock's writers' mutex goes to a running thread that finds it
+  free, and in turn past 1 ms; the write-backs (`fsync` and the like) run
+  without the kernel lock.
 - **M6 PR 9 — Steady benchmarks:** rounds in turn until each row's ratio
   is known within 5%, each row's spread over the last ten runs on main
   beside it; every row with a native counterpart budgeted.
@@ -178,22 +185,6 @@ Held in CI against the same work natively on the same runner
 | a function made at run time and run (no native counterpart) | 4 µs |
 
 ### M6 — Native speed and native coverage
-
-#### PR 8 — Large images natively
-
-- [ ] **Counted:** per process, the code run by translation because no
-  stub space reaches it, and the time taken bringing in kept
-  translations.
-- [ ] **No band beyond reach:** every site of an image wider than a
-  branch reaches (Chromium's 224 MiB) gets a stub, or the code beyond
-  reach costs as native code does.
-- [ ] **Kept translations brought in at the cost of a native page's first
-  run,** not one lookup per block.
-- [ ] **A video frame's cost found and cut:** fwe takes 1.4–1.8 ms per
-  decoded and drawn frame against macOS's 0.56–1.27 ms.
-
-**Done when:** Chromium's page load and video frame each hold 1.5× Chrome
-for Testing on macOS, their budgets back from 4× and 3×.
 
 #### PR 7 — Wine natively
 
