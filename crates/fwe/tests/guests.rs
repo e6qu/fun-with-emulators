@@ -16776,8 +16776,13 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
 fn shows_webgl_on_the_gpu(x: &XServer, w: &Window, name: &str, gui: &mut Gui) {
     let began = Instant::now();
     let title = loop {
+        // The page's title once it has drawn: "fwe-webgl none", or the
+        // version and what follows. Before that the window is titled with
+        // the page's first title and the browser's name ("fwe-webgl -
+        // Chromium").
         let title = x.title(&w.id);
-        if title.len() > "fwe-webgl".len() {
+        let second = title.split_whitespace().nth(1).unwrap_or("");
+        if second == "none" || second.parse::<u32>().is_ok() {
             break title;
         }
         assert!(began.elapsed() < Duration::from_secs(120), "{name}: no WebGL: {}", gui.report());
