@@ -937,7 +937,7 @@ jobs:
   # run's summary.
   bench:
     name: Benchmarks (macos-26)
-    needs: bench-linux
+    needs: [bench-linux, wine-build]
     runs-on: macos-26
     # Twice the longest run (63 minutes).
     timeout-minutes: 130
@@ -951,10 +951,16 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: target/bench-cache
-          key: bench-cache-${{ hashFiles('guests/alpine/fetch/clang.txt', 'guests/alpine/fetch/workloads.txt', 'guests/alpine/fetch/jdk.txt', 'guests/alpine/fetch/nodejs.txt', 'guests/alpine/fetch/luajit.txt', 'guests/alpine/fetch/display.txt', 'guests/alpine/fetch/browsers.txt', 'guests/debian/fetch/apps.txt', 'guests/debian/fetch/sound.txt', 'guests/apps/fetch/upstream.txt', 'tools/bench/run.py') }}
+          key: bench-cache-${{ hashFiles('guests/alpine/fetch/clang.txt', 'guests/alpine/fetch/workloads.txt', 'guests/alpine/fetch/jdk.txt', 'guests/alpine/fetch/nodejs.txt', 'guests/alpine/fetch/luajit.txt', 'guests/alpine/fetch/display.txt', 'guests/alpine/fetch/browsers.txt', 'guests/debian/fetch/apps.txt', 'guests/debian/fetch/sound.txt', 'guests/apps/fetch/upstream.txt', 'guests/alpine/fetch/wine-native.txt', 'tools/bench/run.py') }}
       - uses: actions/download-artifact@v4
         with:
           name: bench-linux
+      # fwe's Wine, for the Windows program's rows.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       # With its debug information gathered (`target/release/fwe.dSYM`), so
       # that the profiles name fwe's functions that link-time optimisation
       # keeps out of its symbol table.
@@ -965,7 +971,7 @@ jobs:
       # The native side's programs: the clang release Alpine's root has,
       # the workloads' programs (tools/bench/run.py, BREW), an X server and
       # PulseAudio.
-      - run: brew install llvm@22 python@3.14 sqlite git xz openjdk@25 node@24 luajit postgresql@18 xorg-server molten-vk vulkan-tools vulkan-headers pulseaudio
+      - run: brew install llvm@22 python@3.14 sqlite git xz openjdk@25 node@24 luajit postgresql@18 xorg-server molten-vk vulkan-tools vulkan-headers pulseaudio zig
       # The Vulkan benchmark for macOS, with Homebrew's headers.
       - run: clang -O2 -I"$(brew --prefix)/include" -o vkbench-mac tools/bench/vkbench.c
       # The latest runs on main: each row's ratio range across them, and
@@ -973,7 +979,7 @@ jobs:
       - run: python3 tools/bench/history.py --repo "$GITHUB_REPOSITORY" --runs 10 --out "$RUNNER_TEMP/bench-history"
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: chmod +x bench bench-4k vkbench && python3 tools/bench/run.py macos --history "$RUNNER_TEMP/bench-history" --fwe target/release/fwe --bench ./bench --bench-4k ./bench-4k --native ./bench-mac --brew "$(brew --prefix)" --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
+      - run: chmod +x bench bench-4k vkbench && python3 tools/bench/run.py macos --history "$RUNNER_TEMP/bench-history" --fwe target/release/fwe --bench ./bench --bench-4k ./bench-4k --native ./bench-mac --brew "$(brew --prefix)" --wine target/wine-native --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
       # fwe processes that died of a signal during the run, failed or not:
       # a guest killed by a signal nobody sent is a bug in fwe.
       - if: always()

@@ -107,11 +107,27 @@ The guest sees the 4 GiB as `vm.mmap_min_addr`, the lowest address a
 mapping can be at ([Security](#security)). macOS maps nothing between
 4 GiB and fwe's own image, which ASLR slides some way above 4 GiB; to the
 guest that space is the host's, as below 4 GiB: a fixed mapping there is
-`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`). A process
-refused memory below 4 GiB that then ends with a status other than 0, as
-Wine does, is told on standard error that such a program runs in fwe's
-VM (`fwe --vm`); one that maps elsewhere and goes on, as HotSpot does
-with its heap's first choice, is told nothing.
+`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`).
+
+Below 4 GiB, `MAP_FIXED` from a process that may map under
+`vm.mmap_min_addr` (`CAP_SYS_RAWIO`, which a guest's root has) replaces
+the host's memory there, as it replaces any mapping on Linux: fwe backs
+the range with a *shadow*, 4 GiB of its room held for it, at the
+guest's address plus the shadow's start. The guest's addresses translate
+to the shadow, so the kernel's copies of guest memory and the host's
+system calls given a buffer there reach it at full speed; a load, store
+or atomic of the program's own at its low address faults on the host,
+and fwe carries the instruction out on the shadow, at a fault's cost
+(microseconds). Code is not run there: `PROT_EXEC` fails (`ENOMEM` from
+`mmap`, `EACCES` from `mprotect`), and such memory is not moved or grown
+(`mremap` fails with `EINVAL`). `MAP_FIXED_NOREPLACE` and a hint still
+find the place the host's, so a program with somewhere else to go
+(HotSpot, its heap's first choice) goes there at full speed. To the
+guest the shadow is the host's too, listed in `/proc/self/maps`. A
+process refused memory below 4 GiB that then ends with a status other
+than 0 is told on standard error that such a program runs in fwe's VM
+(`fwe --vm`); one that maps elsewhere and goes on is told nothing, and
+so is a fork child, whose parent asked.
 
 A static `ET_EXEC` program linked below 4 GiB still runs natively, moved
 1 TiB higher (a multiple of 4 GiB), when its link kept its relocations

@@ -12,7 +12,7 @@ macOS and natively on Linux.
         runs it as root, in a privileged container (tools/in-container.sh).
 
     run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
-                 --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
+                 --brew PREFIX --wine WINE --cache DIR --roots DIR --xvfb XVFB
                  [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
@@ -24,7 +24,10 @@ macOS and natively on Linux.
         workloads (tools/bench/workloads: Lua, Python, SQLite, git and xz)
         run under FWE in an Alpine root (guests/alpine/fetch/workloads.txt)
         and natively with Homebrew's builds, each side's output checked
-        against the other's. `--linux-vm` adds the same benchmarks run in a
+        against the other's. A Windows program
+        (tools/bench/workloads/winbench.c) runs through WINE (fwe's Wine,
+        tools/wine/build.py's output) under FWE, and built for macOS
+        natively. `--linux-vm` adds the same benchmarks run in a
         Linux VM on the same Mac (tools/bench/vm.sh), with fwe's ratio to
         them; `--fwe-vm` those of a run under fwe's VM backend (`fwe --vm`).
         With the Linux results, a table of all three is printed (and
@@ -464,6 +467,12 @@ BUDGETS = {
     # translated blocks, each on an exit from translated code into fwe,
     # and Node.js's run is translated too.
     "JDK (s)": 1.5,
+    # A Windows program through Wine (fwe's build, natively), against the
+    # same source built for macOS, each part as the program times it.
+    "Windows program, compute (ms)": 1.5,
+    "Windows program, files (ms)": 1.5,
+    "Windows program, threads (ms)": 1.5,
+    "Windows program, events (ms)": 1.5,
     "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the
@@ -1401,6 +1410,7 @@ def build(a, fwe, results):
     if not a.no_gpu:
         vulkan(a, fwe, guest_env, results)
     jdk(a, fwe, guest_env, results)
+    windows(a, fwe, guest_env, results)
     host_costs()
     # (Node.js's threads compile and collect beside its script; LuaJIT's
     # one runs it.)
@@ -3429,6 +3439,82 @@ def profile(name, cmd, theirs, fresh, share=False):
 
 # The JDK workload's sources: a multi-threaded application, and the scale
 # of its run.
+WINBENCH = os.path.join(WORKLOADS, "winbench.c")
+WINBENCH_PARTS = ("compute", "files", "threads", "events")
+
+
+def windows(a, fwe, guest_env, results):
+    """A Windows program at work (tools/bench/workloads/winbench.c), built
+    for ARM64 Windows by zig and run by fwe's Wine (`--wine`,
+    tools/wine/build.py's) natively under fwe in its Alpine root, against
+    the same source built for macOS by clang and run natively: a row for
+    each part, its milliseconds as the program times them, so Wine's own
+    start (its loader, wineserver, the prefix) is outside them."""
+    work = tempfile.mkdtemp()
+    root = os.path.join(work, "root")
+    subprocess.run(["cp", "-cpR", alpine_root("wine-native", a.cache, a.roots), root], check=True)
+    subprocess.run(["cp", "-cpR", os.path.join(a.wine, "usr/."), os.path.join(root, "usr")],
+                   check=True)
+    for d in ("root", "tmp/w"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    subprocess.run(["zig", "cc", "-target", "aarch64-windows-gnu", "-O2", "-o",
+                    os.path.join(root, "tmp/winbench.exe"), WINBENCH], check=True)
+    mac = os.path.join(work, "winbench")
+    subprocess.run(["clang", "-O2", "-o", mac, WINBENCH], check=True)
+    theirs_dir = os.path.join(work, "w")
+    os.makedirs(theirs_dir)
+
+    def wine(command):
+        # busybox by name: `/bin/sh` is an absolute link the host would
+        # follow out of the root. No Mono or Gecko to offer to install.
+        return guest_env + fwe + ["--root", root, os.path.join(root, "bin/busybox"), "sh", "-c",
+                                  "WINEPREFIX=/root/.wine WINEDEBUG=-all "
+                                  f"WINEDLLOVERRIDES=mscoree,mshtml= {command}"]
+
+    checked(wine("wine wineboot --init && wineserver -w"))
+    ours = wine("cd /tmp/w && wine /tmp/winbench.exe")
+    parts = {"fwe": {p: [] for p in WINBENCH_PARTS}, "macOS": {p: [] for p in WINBENCH_PARTS}}
+    shown = {}
+
+    def one(side, cmd, cwd=None):
+        r = run_limited(cmd, f"Windows program {side}") if cwd is None else subprocess.run(
+            cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=LIMIT)
+        if r.returncode != 0:
+            sys.exit(f"Windows program {side} failed ({r.returncode}): {r.stderr[-3000:]}\n"
+                     f"its output: {r.stdout[-3000:]}")
+        shown[side] = r.stdout.replace("\r\n", "\n")
+        timed = dict(re.findall(r"^(\w+) ([0-9.]+)\r?$", r.stderr, re.M))
+        for p in WINBENCH_PARTS:
+            if p not in timed:
+                sys.exit(f"Windows program {side}: no time for {p} in {r.stderr[-3000:]!r}")
+            parts[side][p].append(float(timed[p]))
+
+    for _ in range(ROUNDS):
+        one("fwe", ours)
+        one("macOS", [mac], cwd=theirs_dir)
+    if shown["fwe"] != shown["macOS"]:
+        sys.exit(f"Windows program: fwe printed {shown['fwe']!r}, macOS {shown['macOS']!r}")
+    for p in WINBENCH_PARTS:
+        row = f"Windows program, {p} (ms)"
+        results["fwe"][row], results["macOS"][row] = in_turn(
+            row, parts["fwe"][p], parts["macOS"][p], "{:.1f}")
+    # Where fwe's time goes: Wine's calls, counted.
+    trace = os.path.abspath("bench-windows.trace")
+    at = len(guest_env) + 1  # after fwe itself
+    run_limited(ours[:at] + ["--strace", f"--strace-file={trace}"] + ours[at:],
+                "Windows program traced")
+    calls = collections.Counter()
+    with open(trace, errors="replace") as f:
+        for line in f:
+            m = re.match(r"\[fwe \d+\] \S+ t\d+ ([a-z_0-9]+)\(", line)
+            if m:
+                calls[m.group(1)] += 1
+    top = ", ".join(f"{n} {c}" for c, n in calls.most_common(14))
+    print(f"Windows program: {sum(calls.values())} system calls under fwe: {top}",
+          file=sys.stderr)
+    shutil.rmtree(work, ignore_errors=True)
+
+
 JDK_SRC = os.path.join(WORKLOADS, "jdk")
 JDK_SCALE = "4"
 
@@ -3991,6 +4077,7 @@ def main():
     mc.add_argument("--no-build", action="store_true")
     mc.add_argument("--history", help="earlier runs' results (tools/bench/history.py's)")
     mc.add_argument("--brew", required=True, help="Homebrew's prefix: the native programs")
+    mc.add_argument("--wine", required=True, help="tools/wine/build.py's output")
     mc.add_argument("--out", required=True)
     mc.add_argument("--xvfb", required=True, help="an Xvfb, for the X benchmarks")
     mc.add_argument("--vkbench", required=True,

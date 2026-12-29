@@ -180,6 +180,17 @@ diff -ruN a/dlls/win32u/message.c b/dlls/win32u/message.c
  
  static LONG atomic_load_long( const volatile LONG *ptr )
  {
+diff -ruN a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1151,6 +1151,7 @@
+ 	wine/svcctl.idl \
+ 	wine/test.h \
+ 	wine/unixlib.h \
++	wine/user_shared_data.h \
+ 	wine/vulkan.h \
+ 	wine/vulkan_driver.h \
+ 	wine/wgl.h \
 diff -ruN a/include/wine/unixlib.h b/include/wine/unixlib.h
 --- a/include/wine/unixlib.h
 +++ b/include/wine/unixlib.h
