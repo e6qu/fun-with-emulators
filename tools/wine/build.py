@@ -111,6 +111,14 @@ def main():
     flags = " ".join(f"--without-{w}" for w in WITHOUT)
     step(in_root(root, f"cd {tree} && CC=clang CXX=clang++ ./configure --prefix=/usr "
                        f"--enable-archs=aarch64 --disable-tests {flags}"), "configure")
+    # Wine's Unix modules need ntdll.so (and some each other) by name, with
+    # no search path of their own: glibc's loader finds a loaded library by
+    # its soname, musl's only by searching its paths, which do not hold
+    # Wine's directory. They are linked to look in their own directory,
+    # as Wine links them on macOS (`-rpath @loader_path/`).
+    step(in_root(root, f"cd {tree} && sed -i \"s/^UNIXLDFLAGS *=.*/& -Wl,-rpath,'\\$\\$ORIGIN'/\" Makefile"
+                       f" && grep -q \"^UNIXLDFLAGS *=.*-rpath,'\\$\\$ORIGIN'\" Makefile"),
+         "the Unix modules' search path")
     step(in_root(root, f"cd {tree} && make -j$(nproc)"), "make")
     step(in_root(root, f"cd {tree} && make install DESTDIR={dest}"), "make install")
     run.removed(out)
@@ -136,6 +144,15 @@ def main():
     others = [n for n in needed if n != "libc.musl-aarch64.so.1" and n not in own]
     if others:
         sys.exit("Wine needs libraries other than musl:\n" + "\n".join(others))
+    # Each module that needs one of Wine's own looks for it in its own
+    # directory, where musl's loader finds it.
+    unsearched = step(in_root(root, f"for f in $(find {dest}/usr -type f -name '*.so'); do "
+                                    "d=$(readelf -d \"$f\" 2>/dev/null); "
+                                    "printf '%s\\n' \"$d\" | grep NEEDED | grep -qv 'libc.musl-aarch64.so.1' || continue; "
+                                    "printf '%s\\n' \"$d\" | grep -q 'PATH.*\\[\\$ORIGIN\\]' || echo \"$f\"; done"),
+                      "the modules' search paths").stdout.split()
+    if unsearched:
+        sys.exit("Wine modules without $ORIGIN in their search path:\n" + "\n".join(unsearched))
     print(f"built: {sorted(os.listdir(os.path.join(out, 'usr')))}")
 
 
