@@ -8206,8 +8206,9 @@ fn alpine_wine_runs_windows_programs() {
 /// shared user data above 4 GiB, its copy at 0x7ffe0000 given by fwe and
 /// reached by fault) running the same Windows programs natively, from the
 /// build `FWE_WINE_NATIVE` names (CI's `wine` job, from its `wine-build`
-/// job) laid over an Alpine root (`guests/alpine/fetch/wine-native.txt`):
-/// the steps of [`wine_runs_windows_programs`].
+/// job) put in an Alpine root (`guests/alpine/fetch/wine-native.txt`) by
+/// `fwe-fetch wine`, as a user's is: the steps of
+/// [`wine_runs_windows_programs`].
 #[test]
 fn wine_runs_windows_programs_natively() {
     let Some(build) = std::env::var_os("FWE_WINE_NATIVE") else {
@@ -8218,18 +8219,36 @@ fn wine_runs_windows_programs_natively() {
     wine_runs_windows_programs(&cached, Some(Path::new(&build)), false, "wine-12.0-rc3");
 }
 
-/// Wine in a copy of root `cached` (with `build`'s `usr/` laid over it),
-/// in the VM if `vm`: `wine --version` gives `version`, `wineboot` makes a
+/// Wine in a copy of root `cached` (with `build` in its `/usr/local`, by
+/// `fwe-fetch wine`), in the VM if `vm`: `wine --version` gives `version`, `wineboot` makes a
 /// prefix, `cmd` runs a batch command, and a C program
 /// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
 /// exception and a child process.
 fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, version: &str) {
     use std::os::unix::process::CommandExt;
-    let root = std::env::temp_dir().join(format!("fwe-wine-{}", std::process::id()));
+    // A root of each test's own: the VM's and the native one run side by
+    // side in one test process.
+    let kind = if vm { "vm" } else { "native" };
+    let root = std::env::temp_dir().join(format!("fwe-wine-{kind}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     run_checked(Command::new("cp").arg("-cpR").arg(cached).arg(&root));
     if let Some(build) = build {
-        run_checked(Command::new("cp").arg("-cpR").arg(build.join("usr/.")).arg(root.join("usr")));
+        let fetched = Command::new("sh")
+            .arg(repo().join("tools/fwe-fetch"))
+            .arg("wine")
+            .arg(&root)
+            .env("FWE_WINE", build)
+            .output_alone()
+            .unwrap();
+        assert!(
+            fetched.status.success(),
+            "fwe-fetch wine: {}",
+            String::from_utf8_lossy(&fetched.stderr)
+        );
+        assert!(
+            root.join("usr/local/bin/wine").is_file(),
+            "fwe-fetch wine: no /usr/local/bin/wine"
+        );
     }
     for d in ["root", "tmp"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
@@ -8280,12 +8299,13 @@ fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, ver
             &format!("{command} 2>{err}; s=$?; wineserver -w 2>>{err}; exit $s"),
         ]);
         // No display: Wine runs its console programs without one. No Mono or
-        // Gecko to offer to install.
+        // Gecko to offer to install. Wine's errors, and its loader's
+        // warnings: which module failed to load, and why.
         cmd.env_clear()
             .env("HOME", "/root")
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("WINEPREFIX", "/root/.wine")
-            .env("WINEDEBUG", "err+all")
+            .env("WINEDEBUG", "err+all,warn+module")
             .env("WINEDLLOVERRIDES", "mscoree,mshtml=");
         cmd.stdin(Stdio::null());
         // SAFETY: [ffi] only setrlimit, async-signal-safe, between fork and

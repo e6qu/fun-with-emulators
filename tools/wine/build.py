@@ -126,8 +126,10 @@ def main():
                 "fwe-low-memory.patch (here), which changes ntdll, win32u, kernel32, "
                 "kernelbase and the preloader. Wine is under the GNU Lesser General "
                 "Public License 2.1 or later (COPYING.LIB, LICENSE, here).\n")
-    # Its Unix side needs nothing but musl and its own modules.
-    needed = step(in_root(root, f"find {dest}/usr -type f -name '*.so' | xargs readelf -d | "
+    # Its Unix side (its modules and programs) needs nothing but musl and
+    # its own modules; readelf passes over the files that are not ELF.
+    needed = step(in_root(root, f"for f in $(find {dest}/usr -type f \\( -name '*.so' -o -path '*/bin/*' \\)); "
+                                "do readelf -d \"$f\" 2>/dev/null; done | "
                                 "sed -n 's/.*NEEDED.*\\[\\(.*\\)\\]/\\1/p' | sort -u"),
                   "the libraries it needs").stdout.split()
     own = {f for _, _, fs in os.walk(os.path.join(out, "usr")) for f in fs}
