@@ -115,9 +115,12 @@ def main():
     # no search path of their own: glibc's loader finds a loaded library by
     # its soname, musl's only by searching its paths, which do not hold
     # Wine's directory. They are linked to look in their own directory,
-    # as Wine links them on macOS (`-rpath @loader_path/`).
+    # as Wine links them on macOS (`-rpath @loader_path/`). makedep writes
+    # the variable's value into each module's rule, so the rules are made
+    # again (`make depend`) once it is set.
     step(in_root(root, f"cd {tree} && sed -i \"s/^UNIXLDFLAGS *=.*/& -Wl,-rpath,'\\$\\$ORIGIN'/\" Makefile"
-                       f" && grep -q \"^UNIXLDFLAGS *=.*-rpath,'\\$\\$ORIGIN'\" Makefile"),
+                       " && make depend"
+                       " && grep -v '^UNIXLDFLAGS' Makefile | grep -q \"rpath,'\\$\\$ORIGIN'\""),
          "the Unix modules' search path")
     step(in_root(root, f"cd {tree} && make -j$(nproc)"), "make")
     step(in_root(root, f"cd {tree} && make install DESTDIR={dest}"), "make install")
