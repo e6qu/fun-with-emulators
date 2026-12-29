@@ -448,15 +448,44 @@ jobs:
             target/tmp/test-traces
             target/tmp/samples
 
-  # Alpine's Wine (fetched) running Windows programs built for ARM64, in the
-  # VM (on the stand-in here; zig builds the Windows test program). CI only
-  # (FWE_WINE_TESTS).
+  # fwe's Wine (tools/wine/build.py: Wine 12 with fwe's patch), built in an
+  # Alpine root by `chroot` in a privileged container (tools/in-container.sh),
+  # kept in the cache under what it is built from.
+  wine-build:
+    name: Wine build (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - id: built
+        uses: actions/cache@v4
+        with:
+          path: wine-native
+          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/run.py', 'guests/alpine/fetch/wine-build.txt') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: python3 tools/wine/build.py /tmp/wine-cache "$RUNNER_TEMP/roots" wine-native
+      # (An archive keeps its links and modes.)
+      - run: tar -czf wine-native.tar.gz wine-native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-native
+          path: wine-native.tar.gz
+
+  # Windows programs built for ARM64 (zig builds the test program): Alpine's
+  # Wine (fetched) in the VM, on the stand-in here, and fwe's Wine (the
+  # `wine-build` job's) natively. CI only (FWE_WINE_TESTS, FWE_WINE_NATIVE).
   wine:
     name: Wine (macos-26)
     runs-on: macos-26
+    needs: wine-build
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
@@ -466,9 +495,10 @@ jobs:
       - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: brew list zig >/dev/null 2>&1 || brew install zig
-      - run: cargo test -p fwe --test guests -- alpine_wine --nocapture
+      - run: cargo test -p fwe --test guests -- alpine_wine wine_runs_windows_programs_natively --nocapture
         env:
           FWE_WINE_TESTS: "1"
+          FWE_WINE_NATIVE: ${{ github.workspace }}/target/wine-native
       # The calls of each step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -476,6 +506,7 @@ jobs:
           name: wine-traces
           path: |
             target/tmp/wine-traces
+            target/tmp/wine-native-traces
             target/tmp/test-traces
             target/tmp/samples
 

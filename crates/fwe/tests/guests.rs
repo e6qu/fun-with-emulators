@@ -8189,21 +8189,48 @@ fn debian_podman_runs_in_the_vm() {
 }
 
 /// Alpine's Wine 11 (fetched: `guests/alpine/fetch/wine.txt`) running
-/// Windows programs built for ARM64, in the VM (`--vm`: Windows images want
-/// 4 KiB pages), only where `FWE_WINE_TESTS` is set (CI's `wine` job):
-/// `wineboot` makes a prefix, `cmd` runs a batch command, and a C program
-/// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
-/// exception and a child process.
+/// Windows programs built for ARM64, in the VM (`--vm`: Alpine's Wine
+/// wants memory below 4 GiB for Windows' shared user data and its first
+/// thread's block), only where `FWE_WINE_TESTS` is set (CI's `wine` job):
+/// the steps of [`wine_runs_windows_programs`].
 #[test]
 fn alpine_wine_runs_windows_programs() {
-    use std::os::unix::process::CommandExt;
     if !fetched_program_tests("FWE_WINE_TESTS") {
         return;
     }
     let cached = alpine_root("wine");
+    wine_runs_windows_programs(&cached, None, true, "wine-11.0");
+}
+
+/// fwe's Wine (`tools/wine/build.py`, Wine 12 with fwe's patch: Windows'
+/// shared user data above 4 GiB, its copy at 0x7ffe0000 given by fwe and
+/// reached by fault) running the same Windows programs natively, from the
+/// build `FWE_WINE_NATIVE` names (CI's `wine` job, from its `wine-build`
+/// job) laid over an Alpine root (`guests/alpine/fetch/wine-native.txt`):
+/// the steps of [`wine_runs_windows_programs`].
+#[test]
+fn wine_runs_windows_programs_natively() {
+    let Some(build) = std::env::var_os("FWE_WINE_NATIVE") else {
+        eprintln!("skipped: set FWE_WINE_NATIVE to a build of tools/wine/build.py");
+        return;
+    };
+    let cached = alpine_root("wine-native");
+    wine_runs_windows_programs(&cached, Some(Path::new(&build)), false, "wine-12.0-rc3");
+}
+
+/// Wine in a copy of root `cached` (with `build`'s `usr/` laid over it),
+/// in the VM if `vm`: `wine --version` gives `version`, `wineboot` makes a
+/// prefix, `cmd` runs a batch command, and a C program
+/// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
+/// exception and a child process.
+fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, version: &str) {
+    use std::os::unix::process::CommandExt;
     let root = std::env::temp_dir().join(format!("fwe-wine-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&root));
+    run_checked(Command::new("cp").arg("-cpR").arg(cached).arg(&root));
+    if let Some(build) = build {
+        run_checked(Command::new("cp").arg("-cpR").arg(build.join("usr/.")).arg(root.join("usr")));
+    }
     for d in ["root", "tmp"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
@@ -8214,7 +8241,11 @@ fn alpine_wine_runs_windows_programs() {
             .arg(repo().join("guests/windows/winprog.c")),
     );
     let _workload = workload();
-    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wine-traces");
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join(if vm {
+        "wine-traces"
+    } else {
+        "wine-native-traces"
+    });
     let _ = std::fs::remove_dir_all(&kept);
     std::fs::create_dir_all(&kept).unwrap();
     let mut step = 0;
@@ -8227,10 +8258,16 @@ fn alpine_wine_runs_windows_programs() {
     let cap = (stdout(&mine).lines().count() + 300) as libc::rlim_t;
     let mut wine = |command: &str| {
         step += 1;
-        let mut cmd = hv_command().unwrap();
+        let mut cmd = if vm {
+            let mut cmd = hv_command().unwrap();
+            cmd.arg("--vm");
+            cmd
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_fwe"))
+        };
         let trace = root.join(format!("tmp/step-{step}.trace"));
         let err = format!("/tmp/step-{step}.err");
-        cmd.arg("--vm").arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
         // Wine's messages to a file: wineserver holds the standard error it
         // was given.
         // busybox by name: `/bin/sh` is an absolute link the host would
@@ -8260,7 +8297,14 @@ fn alpine_wine_runs_windows_programs() {
                 Ok(())
             });
         }
-        let out = run_hv_for(cmd, "wine", Duration::from_secs(1800));
+        let limit = Duration::from_secs(1800);
+        let out = if vm {
+            run_hv_for(cmd, "wine", limit)
+        } else {
+            let out = run_bounded_for(cmd, &[], limit);
+            eprintln!("--- fwe stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+            out
+        };
         let messages =
             std::fs::read_to_string(root.join(err.trim_start_matches('/'))).unwrap_or_default();
         eprintln!("--- {command} ({}) stdout:\n{}", out.status, stdout(&out));
@@ -8271,13 +8315,13 @@ fn alpine_wine_runs_windows_programs() {
         }
         out
     };
-    let version = wine("wine --version");
+    let shown = wine("wine --version");
     let boot = wine("wine wineboot --init");
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
     let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(stdout(&version), "wine-11.0\n");
+    assert_eq!(stdout(&shown), format!("{version}\n"));
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
     assert_eq!(stdout(&batch).replace("\r\n", "\n"), "hello from cmd\n");
     assert_eq!(
