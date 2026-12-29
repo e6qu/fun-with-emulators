@@ -1,13 +1,16 @@
 # Alpine Linux 3.24 aarch64 files tools/wine/build.py builds Wine in,
 # fetched from https://dl-cdn.alpinelinux.org/alpine/: the minirootfs and
-# clang 22 with lld (which link Wine's Unix side and its Windows modules),
+# clang 22 with lld (which link Wine's Unix side and its Windows modules)
+# and LLVM's tools (llvm-dlltool makes the modules' import libraries),
 # binutils, musl's and Linux's headers, make, flex and bison, with every
 # package they depend on. GCC is there for the start files and libgcc
 # clang links with. Each line is a path under that URL and the file's
 # SHA-256.
-v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
 v3.24/main/aarch64/binutils-2.45.1-r1.apk bac4a00e73296dfebf5f587c2b304b7d110e7de658cd2b05491f87c2b228420c
 v3.24/main/aarch64/bison-3.8.2-r3.apk 8e2ecd264379a79d0c9aa6e1d633f9e6d756e5680b015195eb4886b0824954fb
+v3.24/main/aarch64/brotli-libs-1.2.1-r0.apk f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64
+v3.24/main/aarch64/c-ares-1.34.9-r0.apk 1bda7f36597a3f6d616b0c8bd25cd611299bf353ec5ee2ae102e97694885c2f1
+v3.24/main/aarch64/ca-certificates-bundle-20261020-r0.apk d0a573c27d337c369ad3abe3f39f09ffe67b95af23861577a8d134738375176a
 v3.24/main/aarch64/clang22-22.1.3-r2.apk 1f147208ddca79ef7ff8ce1ac241b43fcc5d8ce7bda25f660d8761ad3615e0c0
 v3.24/main/aarch64/clang22-headers-22.1.3-r2.apk 9740b2bbb74a62270f4014cbbb7fdf50d62914239ec1b5483c86156693dbfac0
 v3.24/main/aarch64/clang22-libs-22.1.3-r2.apk ad2c5f44f52daa3a8dd0fcd02ed83c1f6270059306b615040d9747847caaabcf
@@ -18,16 +21,23 @@ v3.24/main/aarch64/gmp-6.3.0-r4.apk 4dab6e86b850fe1b5bc0cf2fac17efa4d7f648bea44f
 v3.24/main/aarch64/isl25-0.25-r2.apk 5209569eb853a98e72f3d78ae575c66708e1d628b8cb2131eb870b3ba1ef0950
 v3.24/main/aarch64/jansson-2.15.0-r0.apk a13822f5ca1772cced4bb7d3d178ec5dee770d8accba5b4816b2ddc413e6f055
 v3.24/main/aarch64/libatomic-15.2.0-r5.apk 31a45fec053c43a006370f83238f16f959838a9a703fbf26bfd1a36da4f538b2
+v3.24/main/aarch64/libcrypto3-3.5.10-r0.apk 98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2
+v3.24/main/aarch64/libcurl-8.23.0-r0.apk 64ae89f6e5d318ed5209778232191806ce49644ce9e09540b7d7830a5330d127
 v3.24/main/aarch64/libffi-3.8.3-r0.apk 14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd
 v3.24/main/aarch64/libgcc-15.2.0-r5.apk 369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403
 v3.24/main/aarch64/libgcc-static-15.2.0-r5.apk 2ec3dc4be953d842cc51193248367d86829ed699a1ed094fb5149b1b3fc62919
 v3.24/main/aarch64/libgomp-15.2.0-r5.apk 90576a8899c560d3983b8ac8442b5b75957a917bc1c4e950e005945080f8682f
+v3.24/main/aarch64/libidn2-2.3.8-r0.apk d02ffda4510652f89c5fb89cd2e7ff721afb0c74e7d75476ad60bebe7ac0ae20
+v3.24/main/aarch64/libpsl-0.21.5-r3.apk b31e91371425d5f80c1db5cba2a849956b65c802add0b49de844b2ca961aa8da
+v3.24/main/aarch64/libssl3-3.5.10-r0.apk 48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4
 v3.24/main/aarch64/libstdc++-15.2.0-r5.apk 2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7
 v3.24/main/aarch64/libstdc++-dev-15.2.0-r5.apk 8385c811d93b64ee1877005a5473cde8ebabe82d346301f2b153ff8cb6a71510
+v3.24/main/aarch64/libunistring-1.4.2-r0.apk 58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c
 v3.24/main/aarch64/libxml2-2.13.9-r5.apk 1b955e97abfb07f24a1d6d4b7699be8f4f55fc180fd1f8191408335c36bf603c
 v3.24/main/aarch64/linux-headers-7.0.0-r1.apk d61656e81116040ebac0bc8d9046a3ba97f01a00ee085809103576e8a437468f
 v3.24/main/aarch64/lld22-22.1.3-r0.apk bbd5767abd254135936a0ebfbc952d7d01929725f11c53c20b51662bc819c838
 v3.24/main/aarch64/lld22-libs-22.1.3-r0.apk aced61ba21a58132c5233b27b13fc3e2c84cf9c92a1b75b8976013ab804902aa
+v3.24/main/aarch64/llvm22-22.1.3-r1.apk 1d8d4bbe13393bdfb5701841f199e7011e90aafa017f448dd02d41464e4f7baa
 v3.24/main/aarch64/llvm22-libs-22.1.3-r1.apk 6b1b25fdc82cd6d0e2fb57594d08d405569d4776e4b9c56012bd81f8dd90805a
 v3.24/main/aarch64/llvm22-linker-tools-22.1.3-r1.apk c2188d54124bc56289c0a64fa81f1a3309f9ca0d7b1007b3d0aab4d5a3d5303f
 v3.24/main/aarch64/m4-1.4.20-r1.apk 2550f7b1dae60fcd0e9c49b21e4c44a1ab65c83600383c73375d4ef52dd4ad9a
@@ -36,7 +46,9 @@ v3.24/main/aarch64/mpc1-1.3.1-r1.apk c4e03923cf1b958ba0d3665196f521a00fb091132e7
 v3.24/main/aarch64/mpfr4-4.2.2-r0.apk 81cb276c1e050138fed90c8f1ef584cf5bfce26739733753fce138fc0a092b35
 v3.24/main/aarch64/musl-1.2.6-r3.apk 2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5
 v3.24/main/aarch64/musl-dev-1.2.6-r3.apk 45afe0a9f78de3402b6b5d11f5153ed955bf59d59b45344d9c3fed9f4bbf2f66
+v3.24/main/aarch64/nghttp2-libs-1.70.0-r0.apk 7ef451f4dcdc065aa872c2f3c78b9d9bb4348caa5bcc70dee0c9e1fcf8e4c1fd
 v3.24/main/aarch64/scudo-malloc-22.1.3-r0.apk 186aa6cd23e901a21f76b12775cfe035c9ed15eecc5b5c322b9725ab62ff50f8
 v3.24/main/aarch64/xz-libs-5.8.5-r0.apk 1aeb4822fb375c07d32d35170993a31a1c533b270ee6f408eb0c117b65782476
 v3.24/main/aarch64/zlib-1.4-r0.apk d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de
 v3.24/main/aarch64/zstd-libs-1.6.0-r1.apk 923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae
+v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
