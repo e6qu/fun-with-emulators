@@ -178,8 +178,9 @@ twice: at 1 TiB to run natively, and at the toolchain's default address
 (`target/guests/rust-low`) to run in the VM.
 
 - `fwe --vm` runs every program of the run in the VM (each fwe it starts
-  gets `--vm` too), for programs that need memory below 4 GiB, such as
-  Wine; a PIE is then placed in the slab.
+  gets `--vm` too), for programs that need memory below 4 GiB more than
+  `MAP_FIXED` natively gives, such as Alpine's Wine; a PIE is then placed
+  in the slab.
 - With no VM (fwe without the hypervisor entitlement, or a Mac without
   hardware virtualization, `kern.hv_support`, and no stand-in), a
   low-linked program given to fwe fails with a message saying so and
@@ -842,11 +843,12 @@ interpreter and both of its compilers at work):
 
 ### Wine
 
-Tested: Alpine's arm64 Wine 11 runs under `fwe --vm` (in CI on the
-software stand-in for Hypervisor.framework). `wineboot` makes a prefix,
-`wine cmd /c` runs a batch command, and a C program built for ARM64
-Windows writes, reads and deletes a file, runs threads, has an exception
-taken by a vectored handler, and starts itself as a child process.
+Tested: fwe's Wine 12 (`tools/wine/build.py`) runs natively, and
+Alpine's arm64 Wine 11 under `fwe --vm` (in CI on the software stand-in
+for Hypervisor.framework). `wineboot` makes a prefix, `wine cmd /c` runs
+a batch command, and a C program built for ARM64 Windows writes, reads
+and deletes a file, runs threads, has an exception taken by a vectored
+handler, and starts itself as a child process. Through Alpine's Wine,
 Notepad draws on fwe's display and takes what is typed into it.
 
 - **Which Wine:** fwe runs only arm64 Linux code, so an arm64 Wine, which
@@ -854,17 +856,26 @@ Notepad draws on fwe's display and takes what is typed into it.
   an x86 emulator inside the arm64 process (Wine on arm64 can load one,
   such as FEX, through WoW64 and ARM64EC), or an x64 Wine under an
   emulator such as box64; fwe has no x86 emulation of its own.
-- **Backend:** Wine is position-independent throughout (the loader,
+- **Pages:** Wine is position-independent throughout (the loader,
   `wineserver`, and `wine-preloader`, a static PIE that reserves the low
   ranges Windows programs expect with `MAP_FIXED` before loading the
-  dynamic linker and Wine), so fwe runs it natively unless told
-  otherwise. Natively, fwe gives it 16 KiB in `AT_PAGESZ`, and Wine
-  keeps Windows' 4 KiB pages itself, as on Linux on Apple Silicon; but it
-  stops at memory below 4 GiB, which it needs and macOS keeps from every
-  arm64 program ([The low 4 GiB](#the-low-4-gib)): Windows' shared user
-  data at 0x7ffe0000 ("failed to map the shared user data") and its first
-  thread's block below 2 GiB. So Wine runs under `fwe --vm` (natively:
-  [ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
+  dynamic linker and Wine). Natively, fwe gives it 16 KiB in `AT_PAGESZ`,
+  and Wine keeps Windows' 4 KiB pages itself, as on Linux on Apple
+  Silicon.
+- **Memory below 4 GiB:** Wine maps Windows' shared user data, which
+  Windows programs and Wine's own DLLs read for the time, the tick count
+  and the processor's features, at Windows' address, 0x7ffe0000, below 4
+  GiB, which macOS keeps from every arm64 program
+  ([The low 4 GiB](#the-low-4-gib)). fwe's Wine is Wine's release with
+  fwe's patch (`tools/wine/fwe-low-memory.patch`): ntdll maps the data
+  above 4 GiB and exports where (`__wine_user_shared_data`), and
+  kernel32, kernelbase and win32u read it there; ntdll also maps it at
+  0x7ffe0000, which fwe gives as its shadow, so a program that reads it
+  at Windows' address runs, each such read taking microseconds. The
+  preloader reserves no low ranges on arm64, and Wine 12 places a
+  thread's block anywhere. Alpine's Wine 11 maps the data at 0x7ffe0000
+  only, read on every tick count, and its first thread's block below 2
+  GiB, so it runs under `fwe --vm`, where its fixed reservations are
   backed by slab memory
   ([Address-space layout](#address-space-layout)): each, even
   `PROT_NONE`, takes its size out of the slab (28 GiB on an M1 or M2),

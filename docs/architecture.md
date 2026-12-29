@@ -525,6 +525,35 @@ The mask in a handler:
   the guest's restored mask calls for another one: the handler's own
   signal, a fault's, is one the host mask leaves out.
 
+### Memory below 4 GiB
+
+macOS keeps the lowest 4 GiB from every arm64 program; a guest's
+`MAP_FIXED` there, from a process that may map below `vm.mmap_min_addr`,
+is given memory elsewhere (`crates/kernel/src/lowmem.rs`):
+
+- **The shadow:** 4 GiB of the room, held inaccessible as fwe's own and
+  listed with the host's ranges (`room::kept`), taken the first time;
+  guest address `a` below 4 GiB is backed at `a` plus its start
+  (`lowmem::bias`). A granted range is mapped there with the guest's
+  protections and gets a translation (`uaccess`), so the kernel's copies
+  and the host calls given guest buffers reach it as any guest memory.
+- **The guest's own accesses:** an instruction that reaches a low address
+  faults on the host (`__PAGEZERO`); the fault handler
+  (`crates/native/src/low.rs`) decodes it, checks the range against the
+  shadow's protections, carries it out there (`memop`: loads, stores,
+  pairs, atomics) and steps past it. One the protections refuse is the
+  guest's `SIGSEGV`.
+- **What stays refused:** `PROT_EXEC` there, `mremap` moving or growing a
+  low range, `MAP_FIXED_NOREPLACE` and hints (taken, so a program with
+  another place for its memory goes there and runs at full speed), and
+  any call that names the shadow's own host addresses.
+- **Unmapped**, a low range's shadow is held inaccessible again and its
+  translation goes. A fork child inherits the shadow; a process that
+  moves into a fresh fwe takes its start from its translations. The
+  ranges granted (`lowmem::GRANTED`) are held across a fork.
+- A process that asked for low memory and ends with a nonzero status
+  gets one note on its standard error saying so (not its fork children).
+
 ### 4 KiB pages
 
 A program linked for 4 KiB pages (any loadable segment aligned to less
@@ -3457,6 +3486,10 @@ mark what holds in one backend only.
   `recvmsg`) and fwe's checked copies make the page writable first.
 - Native: `mremap` does not grow or move an executable mapping
   (`ENOMEM`).
+- Native: memory below 4 GiB is given only to `MAP_FIXED`, not
+  executable, not moved or grown by `mremap`, and each of the program's
+  own loads and stores there costs a fault (microseconds); `/proc/self/maps`
+  shows its shadow as the host's.
 - Native: a grown shared anonymous mapping's new part is not shared with
   processes that share the rest.
 - Native: `MADV_DONTNEED` on a private file mapping keeps modified pages

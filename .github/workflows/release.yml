@@ -5,10 +5,11 @@ name: Release
 # fwe-sound with sound.entitlements), checked by running an Alpine image,
 # and published with its SHA-256 on the tag's release page. Beside it, the
 # two builds of gVisor's runsc that --gvisor runs (upstream and the 16 KiB
-# port, built by tools/gvisor/build.py with this fwe) and fwe's PipeWire
-# tunnel module (tools/pipewire/build.py), as archives named for fwe's
-# version, each with a file of their SHA-256s, which fwe checks as it
-# fetches them.
+# port, built by tools/gvisor/build.py with this fwe), fwe's PipeWire
+# tunnel module (tools/pipewire/build.py) and fwe's Wine
+# (tools/wine/build.py, on Linux), as archives named for fwe's version,
+# each with a file of their SHA-256s, which fwe and fwe-fetch check as
+# they fetch them.
 #
 # Signed with a Developer ID and notarized when the repository has these
 # secrets, ad hoc otherwise:
@@ -32,6 +33,9 @@ on:
     paths:
       - .github/workflows/release.yml
       - tools/pipewire/**
+      - tools/wine/**
+      - tools/fwe-fetch
+      - guests/alpine/fetch/wine-build.txt
       - hypervisor.entitlements
       - sound.entitlements
 
@@ -39,8 +43,31 @@ permissions:
   contents: write
 
 jobs:
+  # fwe's Wine, built in an Alpine root by `chroot` in a privileged
+  # container (tools/in-container.sh), which needs Linux; kept in the cache
+  # under what it is built from, as CI's `wine-build` job keeps it.
+  wine:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - id: built
+        uses: actions/cache@v4
+        with:
+          path: wine-native
+          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/run.py', 'guests/alpine/fetch/wine-build.txt') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: python3 tools/wine/build.py /tmp/wine-cache "$RUNNER_TEMP/roots" wine-native
+      # (An archive keeps its links and modes.)
+      - run: tar -czf wine-native.tar.gz -C wine-native .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-native
+          path: wine-native.tar.gz
+
   release:
     runs-on: macos-15
+    needs: wine
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -140,6 +167,27 @@ jobs:
             target/release/fwe -r "$RUNNER_TEMP/alpine" sha256sum "$module" | cut -d' ' -f1)
           built=$(shasum -a 256 "$RUNNER_TEMP/pipewire/libpipewire-module-fwe-pulse-tunnel.so" | cut -d' ' -f1)
           test "$seen" = "$built"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: wine-native
+      - name: Package fwe's Wine
+        run: |
+          version=$(target/release/fwe --version | cut -d' ' -f2)
+          mkdir -p "wine-dist/v$version"
+          # usr/, Wine's licenses, the NOTICE and the patch.
+          mv wine-native/wine-native.tar.gz "wine-dist/v$version/fwe-$version-wine.tar.gz"
+          (cd "wine-dist/v$version" && shasum -a 256 fwe-*-wine.tar.gz > "fwe-$version-wine.sha256")
+          cat "wine-dist/v$version/fwe-$version-wine.sha256"
+      - name: Check fwe-fetch fetches it and it runs a Windows program natively
+        run: |
+          # fwe-fetch finds fwe on the PATH, as Homebrew installs them.
+          PATH="$PWD/target/release:$PATH" FWE_WINE_RELEASES="file://$PWD/wine-dist" \
+            tools/fwe-fetch wine "$RUNNER_TEMP/alpine"
+          out=$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/home" \
+            target/release/fwe -r "$RUNNER_TEMP/alpine" -e WINEDEBUG=-all -e WINEDLLOVERRIDES=mscoree,mshtml= \
+            sh -c 'wine --version; wine cmd /c echo ok; wineserver -w' < /dev/null | tr -d '\r')
+          test "$out" = "$(printf 'wine-12.0-rc3\nok')"
       - name: Package
         id: package
         run: |
@@ -175,6 +223,7 @@ jobs:
             dist/*.zip*
             gvisor-dist/*/*
             pipewire-dist/*/*
+            wine-dist/*/*
       - name: Publish
         if: github.ref_type == 'tag'
         env:
@@ -182,4 +231,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --title "fwe ${GITHUB_REF_NAME#v}" \
             --notes "See README.md for installing and running." \
-            dist/*.zip dist/*.zip.sha256 gvisor-dist/*/* pipewire-dist/*/*
+            dist/*.zip dist/*.zip.sha256 gvisor-dist/*/* pipewire-dist/*/* wine-dist/*/*

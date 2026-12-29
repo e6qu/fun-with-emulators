@@ -3453,8 +3453,9 @@ def windows(a, fwe, guest_env, results):
     work = tempfile.mkdtemp()
     root = os.path.join(work, "root")
     subprocess.run(["cp", "-cpR", alpine_root("wine-native", a.cache, a.roots), root], check=True)
-    subprocess.run(["cp", "-cpR", os.path.join(a.wine, "usr/."), os.path.join(root, "usr")],
-                   check=True)
+    # In the root's /usr/local, as a user's is.
+    subprocess.run(["sh", os.path.join(REPO, "tools/fwe-fetch"), "wine", root], check=True,
+                   env={**os.environ, "FWE_WINE": a.wine}, stdout=subprocess.DEVNULL)
     for d in ("root", "tmp/w"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
     subprocess.run(["zig", "cc", "-target", "aarch64-windows-gnu", "-O2", "-o",
@@ -3468,7 +3469,7 @@ def windows(a, fwe, guest_env, results):
         # busybox by name: `/bin/sh` is an absolute link the host would
         # follow out of the root. No Mono or Gecko to offer to install.
         return guest_env + fwe + ["--root", root, os.path.join(root, "bin/busybox"), "sh", "-c",
-                                  "WINEPREFIX=/root/.wine WINEDEBUG=-all "
+                                  "PATH=/usr/local/bin:$PATH WINEPREFIX=/root/.wine WINEDEBUG=-all "
                                   f"WINEDLLOVERRIDES=mscoree,mshtml= {command}"]
 
     checked(wine("wine wineboot --init && wineserver -w"))

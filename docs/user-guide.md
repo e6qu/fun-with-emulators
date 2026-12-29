@@ -226,8 +226,8 @@ the program needs the hypervisor backend and exits with status 126. A
 program linked for 4 KiB pages below 4 GiB runs in the VM too. `fwe
 --vm` runs every program in the VM, whose pages are 4 KiB: for programs
 that share memory at any 4 KiB offset (upstream gVisor), which 4 KiB
-pages natively refuse, and for Wine, which needs memory below 4 GiB
-([Windows programs](#windows-programs)). CI's machines offer no
+pages natively refuse, and for Alpine's Wine, which needs memory below
+4 GiB ([Windows programs](#windows-programs)). CI's machines offer no
 hypervisor, so CI tests the VM backend only on a software stand-in for
 Hypervisor.framework.
 
@@ -298,8 +298,42 @@ Then `podman --runtime runsc` runs a container in gVisor, with
 
 ### Windows programs
 
-Windows programs built for ARM64 run through Alpine's Wine, in the VM.
-Wine's own Notepad, on the display ([below](#programs-with-windows)):
+Windows programs built for ARM64 run through Wine: console programs
+natively through fwe's Wine, and every program, those with windows too,
+through Alpine's Wine in the VM. fwe's Wine, fetched into a userland, runs
+Windows' `cmd`:
+
+<!-- ci: wine -->
+```sh
+fwe-fetch wine ~/alpine
+fwe -r ~/alpine wine cmd /c echo hello
+```
+
+```text
+hello
+```
+
+- **fwe's Wine:** Wine's release with fwe's patch
+  (`tools/wine/fwe-low-memory.patch`), which moves Windows' shared user
+  data above 4 GiB, where Wine's own code reads it; a program that reads
+  it at Windows' address (0x7ffe0000) still runs, each such read taking
+  microseconds ([The low 4 GiB](linux-on-macos.md#the-low-4-gib)). It is
+  built for musl without X, sound or graphics, so it needs an Alpine root
+  and runs console programs only.
+- **Where it comes from:** `fwe-fetch wine DIR` fetches it from the
+  release page of the `fwe` beside it, checked against the SHA-256 the
+  release lists, into the root's `/usr/local`, whose `bin/wine` comes
+  first on fwe's `PATH`, with Wine's license (LGPL 2.1 or later), a
+  `NOTICE` and the patch in `/usr/local/share/doc/fwe-wine`. A fetch
+  replaces the last one's files. A build of `fwe` whose version has no
+  release MUST be given a build made by `tools/wine/build.py` through
+  `FWE_WINE`.
+- **Alpine's Wine** maps Windows' shared user data at Windows' address and
+  its first thread's block below 2 GiB, memory macOS keeps from every
+  arm64 program, so it runs in the VM (`--vm`).
+
+Wine's own Notepad, through Alpine's Wine on the display
+([below](#programs-with-windows)):
 
 <!-- example: guide-notepad, window "Notepad", vm -->
 ```sh

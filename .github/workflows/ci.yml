@@ -499,6 +499,20 @@ jobs:
         env:
           FWE_WINE_TESTS: "1"
           FWE_WINE_NATIVE: ${{ github.workspace }}/target/wine-native
+      # The user guide's Wine command, as written, in a fresh userland,
+      # prints what the guide shows (Windows' line ends aside). A build of
+      # fwe that is not a release takes fwe's Wine through FWE_WINE, as the
+      # guide says.
+      - name: The user guide's Wine command
+        env:
+          FWE_WINE: ${{ github.workspace }}/target/wine-native
+        run: |
+          export HOME="$RUNNER_TEMP/guide-home" PATH="$PWD/target/debug:$PWD/tools:$PATH"
+          mkdir -p "$HOME"
+          fwe -r ~/alpine true
+          got=$(bash -euo pipefail -c "$(python3 tools/doc-blocks.py show docs/user-guide.md wine)" < /dev/null | tr -d '\r')
+          want=$(python3 tools/doc-blocks.py show docs/user-guide.md wine --output)
+          [ "$got" = "$want" ] || { printf '::error::it printed:\n%s\n' "$got"; exit 1; }
       # The calls of each step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -667,7 +681,7 @@ jobs:
       - name: The user guide's case-sensitive volume
         working-directory: ${{ runner.temp }}
         run: |
-          bash -euo pipefail -c "$(python3 $GITHUB_WORKSPACE/tools/doc-blocks.py show docs/user-guide.md case-sensitive)"
+          bash -euo pipefail -c "$(python3 "$GITHUB_WORKSPACE"/tools/doc-blocks.py show docs/user-guide.md case-sensitive)"
           diskutil info /Volumes/linux | grep "Case-sensitive APFS"
           hdiutil detach /Volumes/linux
       - name: The examples of the README and the user guide
@@ -1158,8 +1172,8 @@ jobs:
           out="$(target/release/fwe --hv-spike)"
           echo "fwe-hv $(date +%s).000000 spike ends" >> "$HV_LOG"
           echo "$out"
-          echo "$out" | grep -qx "hv: hello from the guest"
-          echo "$out" | grep -q "guest exited with status 42"
+          grep -qx "hv: hello from the guest" <<< "$out"
+          grep -q "guest exited with status 42" <<< "$out"
       - name: Compare the stand-in's hv_vm_map rule with the framework's
         run: |
           real="$(target/release/fwe --hv-record "$FWE_HV_RECORD" --probe hv-map-rules)"

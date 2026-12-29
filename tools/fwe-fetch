@@ -1,11 +1,16 @@
 #!/bin/sh
 # fwe-fetch: fetch a Windows program that runs through Wine under fwe, from
-# its publisher's own site, checked against the SHA-256 pinned here.
+# its publisher's own site, checked against the SHA-256 pinned here; or
+# fwe's own Wine, which runs Windows programs natively.
 #
 #   fwe-fetch NAME DIR     fetch program NAME into DIR/NAME: DIR a
 #                          directory on the Mac, or a userland (one with an
 #                          fwe.toml, e.g. ~/alpine), whose root user's home
 #                          (/root) it goes into, where `fwe -r DIR` starts
+#   fwe-fetch wine DIR     fetch fwe's Wine into the root's /usr/local, whose
+#                          bin/wine comes first on fwe's PATH: DIR a
+#                          userland or a root filesystem with musl's
+#                          dynamic linker (Alpine's)
 #   fwe-fetch --list       the programs it knows, and where each comes from
 #
 # Each file is fetched over HTTPS and checked before anything is unpacked
@@ -13,6 +18,14 @@
 # the fetch fails. Nothing of these programs is kept in fwe's repository:
 # only where they come from and their hashes. Each is a build for Windows
 # on Arm (ARM64), the only kind Wine runs here.
+#
+# fwe's Wine (tools/wine/build.py: Wine's release with fwe's patch, built
+# for musl, without X) comes from the release page of the fwe beside this
+# script (or on the PATH), its archive checked against the SHA-256 the
+# release lists; `FWE_WINE_RELEASES` names another place releases are
+# kept (`file://` too), and `FWE_WINE` a directory build.py made, for a
+# build of fwe with no release. Its files are listed in the root's
+# /usr/local/lib/fwe-wine.files, which the next fetch removes first.
 #
 # Programs (name, publisher, license):
 #   putty    PuTTY 0.83, Simon Tatham, MIT
@@ -27,6 +40,7 @@ set -eu
 
 list() {
 	cat <<'EOF'
+wine     fwe's Wine, natively               fwe's release page (tools/wine/build.py)
 putty    PuTTY 0.83                         https://www.chiark.greenend.org.uk/~sgtatham/putty/
 openttd  OpenTTD 15.3, OpenGFX, OpenSFX     https://www.openttd.org/
 winfile  Windows File Manager 10.4.0.0      https://github.com/microsoft/winfile
@@ -60,11 +74,70 @@ get() {
 	fi
 }
 
+# wine ROOT: fwe's Wine into ROOT's /usr/local, from FWE_WINE or fwe's
+# release of its version.
+wine() {
+	root=$1
+	[ -e "$root/lib/ld-musl-aarch64.so.1" ] ||
+		die "$root: no musl dynamic linker (/lib/ld-musl-aarch64.so.1): fwe's Wine needs an Alpine root"
+	work=$(mktemp -d "$root/.fwe-fetch.XXXXXX")
+	trap 'rm -rf "$work"' EXIT INT TERM
+	if [ -n "${FWE_WINE:-}" ]; then
+		[ -x "$FWE_WINE/usr/bin/wine" ] || die "FWE_WINE: $FWE_WINE holds no usr/bin/wine"
+		build=$FWE_WINE
+	else
+		fwe=$(dirname "$0")/fwe
+		[ -x "$fwe" ] || fwe=$(command -v fwe) || die "no fwe beside $0 or on the PATH"
+		version=$("$fwe" --version | cut -d' ' -f2)
+		releases=${FWE_WINE_RELEASES:-https://github.com/e6qu/fun-with-emulators/releases/download}
+		archive=fwe-$version-wine.tar.gz
+		for f in fwe-$version-wine.sha256 "$archive"; do
+			echo "fwe-fetch: $releases/v$version/$f" >&2
+			curl -fsSL --proto =https,file --retry 3 --connect-timeout 30 \
+				--speed-limit 1024 --speed-time 60 -o "$work/$f" "$releases/v$version/$f" </dev/null ||
+				die "could not fetch $releases/v$version/$f (a build of fwe with no release takes FWE_WINE)"
+		done
+		want=$(awk -v a="$archive" '$2 == a { print $1 }' "$work/fwe-$version-wine.sha256")
+		got=$(sha256 "$work/$archive")
+		if [ -z "$want" ] || [ "$got" != "$want" ]; then
+			rm -f "$work/$archive"
+			die "$archive: SHA-256 $got, but the release lists ${want:-none}: not kept"
+		fi
+		mkdir "$work/build"
+		tar -xzf "$work/$archive" -C "$work/build"
+		build=$work/build
+		[ -x "$build/usr/bin/wine" ] || die "$archive holds no usr/bin/wine"
+	fi
+	dest=$root/usr/local
+	mkdir -p "$dest/lib" "$dest/share/doc/fwe-wine"
+	# The last fetch's files go first, so none of an older Wine stays.
+	if [ -f "$dest/lib/fwe-wine.files" ]; then
+		(cd "$dest" && tr '\n' '\0' < lib/fwe-wine.files | xargs -0 rm -f)
+	fi
+	(cd "$build/usr" && find . ! -type d) | sed 's|^\./||' > "$work/files"
+	(cd "$build/usr" && tar -cf - .) | (cd "$dest" && tar -xf -)
+	cp "$build/COPYING.LIB" "$build/LICENSE" "$build/NOTICE" "$build/fwe-low-memory.patch" \
+		"$dest/share/doc/fwe-wine/"
+	mv "$work/files" "$dest/lib/fwe-wine.files"
+	echo "fwe-fetch: fwe's Wine in $dest" >&2
+}
+
 [ "${1:-}" = "--list" ] && { list; exit 0; }
 [ $# -eq 2 ] || die "usage: fwe-fetch NAME DIR, or fwe-fetch --list"
 name=$1
 dir=$2
 [ -d "$dir" ] || die "$dir: no such directory"
+if [ "$name" = wine ]; then
+	# A userland: its root (fwe.toml's `root`); else DIR is the root.
+	if [ -f "$dir/fwe.toml" ]; then
+		root=$(sed -n "s/^root *= *[\"']\([^\"']*\)[\"'].*/\1/p" "$dir/fwe.toml")
+		[ -n "$root" ] || die "$dir/fwe.toml names no root"
+		dir="$dir/$root"
+	fi
+	command -v curl >/dev/null 2>&1 || die "curl is needed"
+	wine "$dir"
+	exit 0
+fi
 # A userland: its root's /root (fwe.toml's `root`, a quoted name).
 if [ -f "$dir/fwe.toml" ]; then
 	root=$(sed -n "s/^root *= *[\"']\([^\"']*\)[\"'].*/\1/p" "$dir/fwe.toml")
