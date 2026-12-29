@@ -4881,6 +4881,11 @@ mod pieces_tests {
 #[cfg(target_os = "macos")]
 static LOW_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The host process that asked for it ([`LOW_ASKED`]): a fork child
+/// inherits the parent's ask, which is not its own.
+#[cfg(target_os = "macos")]
+static LOW_ASKER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 /// A fixed mapping asked for at host address `at`, below what macOS maps
 /// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]), that is not
 /// given memory there ([`crate::lowmem`] gives `MAP_FIXED` some): fails as
@@ -4892,23 +4897,24 @@ fn low_memory_noted(at: u64) {
     crate::trace::note_to_file(&format!(
         "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 program"
     ));
-    let _ = LOW_ASKED.compare_exchange(
-        0,
-        at,
-        std::sync::atomic::Ordering::Relaxed,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let me = crate::host::pid().get();
+    if LOW_ASKER.load(std::sync::atomic::Ordering::Relaxed) != me {
+        LOW_ASKED.store(at, std::sync::atomic::Ordering::Relaxed);
+        LOW_ASKER.store(me, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// This process ends with Linux wait status `status`: if it failed (a
-/// status other than 0) after asking for memory below 4 GiB, standard
-/// error says so, naming the VM, whose memory has no such floor. A program
-/// that is refused and goes elsewhere, and ends well, prints nothing of it.
+/// status other than 0) after asking for memory below 4 GiB itself (not
+/// its parent before a fork), standard error says so, naming the VM, whose
+/// memory has no such floor. A program that is refused and goes
+/// elsewhere, and ends well, prints nothing of it.
 pub fn low_memory_at_end(status: i32) {
     #[cfg(target_os = "macos")]
     {
         let at = LOW_ASKED.load(std::sync::atomic::Ordering::Relaxed);
-        if at != 0 && status != 0 {
+        let own = LOW_ASKER.load(std::sync::atomic::Ordering::Relaxed) == crate::host::pid().get();
+        if at != 0 && own && status != 0 {
             eprintln!(
                 "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every \
                  arm64 program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"

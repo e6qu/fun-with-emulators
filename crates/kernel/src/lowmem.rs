@@ -9,9 +9,10 @@
 //! faults on the host, and the native backend carries it out on the shadow
 //! (`fwe_native::low`), at a fault's cost.
 //!
-//! - **Only `MAP_FIXED`** is given such memory: to the guest the low 4 GiB
-//!   are a mapping of the host's, listed in its `/proc/self/maps`, which
-//!   `MAP_FIXED` replaces, as on Linux; `MAP_FIXED_NOREPLACE` finds the
+//! - **Only `MAP_FIXED`** is given such memory, and only where the process
+//!   may map below `vm.mmap_min_addr` (4 GiB): to the guest the low 4 GiB
+//!   are memory of the host's, which `MAP_FIXED` replaces, as it replaces
+//!   any mapping on Linux; `MAP_FIXED_NOREPLACE` finds the
 //!   place taken (`EEXIST`) and a hint is placed elsewhere, so a program
 //!   that has another place for its memory (HotSpot's heap) goes there and
 //!   runs at full speed.
@@ -19,7 +20,8 @@
 //!   fails (`ENOMEM`, `EACCES` for `mprotect`), the reason in the trace.
 //! - **The shadow is fwe's**: to the guest's own calls naming its host
 //!   addresses, it is fwe's memory, which no call maps over, protects or
-//!   unmaps.
+//!   unmaps, and `/proc/self/maps` lists it as the host's
+//!   ([`crate::room::kept`]).
 //! - **Unmapped**, a low range's shadow is held inaccessible again, and its
 //!   translation goes: its addresses are the host's reserved ones again.
 //!
@@ -39,7 +41,7 @@ pub const TOP: u64 = 1 << 32;
 static BIAS: AtomicU64 = AtomicU64::new(0);
 
 /// The low ranges granted, as `(start, end)`, in order, apart.
-static GRANTED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+pub(crate) static GRANTED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 /// Where the shadow starts, if there is one.
 pub fn bias() -> Option<u64> {

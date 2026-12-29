@@ -109,6 +109,10 @@ int main(int argc, char **argv) {
 
     /* A shared mapping of a file: the file's later writes show. */
     int fd = open("/tmp/lowmap-file", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        printf("file: not opened\n");
+        return 1;
+    }
     char page[LEN];
     memset(page, 0, sizeof page);
     memcpy(page, "first", 6);
@@ -123,9 +127,10 @@ int main(int argc, char **argv) {
     unlink("/tmp/lowmap-file");
 
     /* Its line in /proc/self/maps. */
-    char maps[16384];
+    /* (After a newline of its own, the first line starts as the others.) */
+    char maps[16384] = "\n";
     int mfd = open("/proc/self/maps", O_RDONLY);
-    ssize_t n = 0, r;
+    ssize_t n = 1, r;
     while (n < (ssize_t)sizeof maps - 1 && (r = read(mfd, maps + n, sizeof maps - 1 - n)) > 0)
         n += r;
     maps[n] = 0;

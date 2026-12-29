@@ -6065,6 +6065,8 @@ fn sound_clients_play_on_fwes_sound_server() {
 fn memory_below_4_gib_given_to_map_fixed() {
     let prog = build_c("lowmap", Libc::Musl, true, true);
     let root = libc_rootfs(Libc::Musl, "lowmap");
+    // (For the file it maps.)
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
     let refused = "noreplace at 0x7ffe0000: EEXIST\n";
     let note = "below 4 GiB, which macOS keeps from every arm64 program: a program that needs \
                 it (Wine) runs in fwe's VM (fwe --vm)";
