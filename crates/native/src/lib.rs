@@ -16,6 +16,8 @@ pub mod decode;
 mod forkcopies;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod gate;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod hostmem;
 pub mod hv;
 pub mod hwcap;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -23,6 +25,8 @@ pub mod jit;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod jitcount;
 pub mod loader;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod low;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mach;
 pub mod memop;

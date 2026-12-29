@@ -6052,32 +6052,60 @@ fn sound_clients_play_on_fwes_sound_server() {
 }
 
 /// Memory below 4 GiB at a fixed address (`guests/c/lowmap.c`), which
-/// macOS keeps from every arm64 program: natively both requests fail
-/// (`MAP_FIXED_NOREPLACE` with `EEXIST`, the range listed as taken). A
-/// program that then fails, as Wine does, is told once, on standard error,
-/// that such a program runs in fwe's VM; one that maps elsewhere and ends
-/// well, as HotSpot does, is told nothing.
+/// macOS keeps from every arm64 program: natively `MAP_FIXED_NOREPLACE`
+/// finds the place taken (`EEXIST`), and `MAP_FIXED` is given memory there,
+/// which fwe backs elsewhere and whose every access it carries out: each
+/// size, atomics, the kernel's copies both ways, a thread's and a fork
+/// child's reads, a shared file's later writes, `/proc/self/maps`,
+/// `mprotect` and `munmap`; code there is refused. A program that maps
+/// elsewhere when refused, as HotSpot does, ends well and is told nothing;
+/// one that fails after a refusal, as an unpatched Wine does, is told once,
+/// on standard error, that such a program runs in fwe's VM.
 #[test]
-fn memory_below_4_gib_names_the_vm_to_a_program_that_fails() {
+fn memory_below_4_gib_given_to_map_fixed() {
     let prog = build_c("lowmap", Libc::Musl, true, true);
     let root = libc_rootfs(Libc::Musl, "lowmap");
-    let refused = "noreplace at 0x7ffe0000: EEXIST\nfixed at 0x10000000: ENOMEM\n";
+    let refused = "noreplace at 0x7ffe0000: EEXIST\n";
     let note = "below 4 GiB, which macOS keeps from every arm64 program: a program that needs \
                 it (Wine) runs in fwe's VM (fwe --vm)";
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg(&prog);
-    let out = run_bounded(cmd);
+    let run = |arg: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog).args(arg);
+        run_bounded(cmd)
+    };
+    let out = run(None);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(stdout(&out), refused, "{err}");
-    assert_eq!(err.matches(note).count(), 1, "{err}");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg(&prog).arg("elsewhere");
-    let out = run_bounded(cmd);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{refused}code at 0x30000000: ENOMEM\n\
+             fixed at 0x10000000: mapped there\n\
+             stores: read back\n\
+             atomics: 42, then 7\n\
+             kernel: both ways\n\
+             thread and child: 1234 each\n\
+             shared file at 0x20000000: mapped there\n\
+             file: first, then later\n\
+             maps: listed\n\
+             mprotect exec: EACCES\n\
+             mprotect read: read\n\
+             munmap: done\n\
+             noreplace at 0x10000000: EEXIST\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("below 4 GiB"), "{err}");
+    let out = run(Some("elsewhere"));
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert_eq!(stdout(&out), format!("{refused}anywhere: mapped elsewhere\n"), "{err}");
     assert!(!err.contains("below 4 GiB"), "{err}");
+    let out = run(Some("fail"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(stdout(&out), refused, "{err}");
+    assert_eq!(err.matches(note).count(), 1, "{err}");
 }
 
 /// The examples of the README (`README.md`) and of the user guide

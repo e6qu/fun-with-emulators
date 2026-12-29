@@ -720,6 +720,15 @@ pub fn place(_hint: u64, _len: u64, _align: u64) -> Option<u64> {
     None
 }
 
+/// Hold `[host, host + len)`, a place fwe took from the room ([`place`])
+/// and filled, as an inaccessible place again, in place of what was there,
+/// at once, never the room's: fwe fills it again later
+/// ([`crate::lowmem`]'s shadow). Whether the host did.
+#[cfg(target_os = "macos")]
+pub fn hold_place(host: u64, len: u64) -> bool {
+    mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true)
+}
+
 /// Let `[host, host + len)` go, as `munmap` does: where the room is held
 /// (from [`floor`] up, but the host's window), it goes back to the room. 0,
 /// or -1 with `errno` set.

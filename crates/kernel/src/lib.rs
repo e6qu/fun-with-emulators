@@ -81,6 +81,7 @@ pub mod leases;
 pub mod lockrank;
 pub mod lookups;
 pub mod loopdev;
+pub mod lowmem;
 pub mod maps;
 pub mod memfd;
 pub mod memobj;
@@ -728,6 +729,7 @@ impl<P: Platform> Kernel<P> {
         let translations: Vec<(u64, u64, u64)> =
             (0..n).map(|_| (d.u64(), d.u64(), d.u64())).collect();
         uaccess::set_translations(&translations);
+        lowmem::restored();
         mm::set_guest_ranges(d.map());
         maps::restore(d);
         fdtable::restore(d);
