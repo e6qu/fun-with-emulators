@@ -162,10 +162,14 @@ over the process's kernel state.
   one of 32 counters, each on its own cache line, and checks a flag only
   writers set. A writer sets the flag and waits for the counters to
   drain.
-- **Fair order:** readers that find the flag set enter when the writer is
-  done, ahead of the next writer, and a writer lets the writers already
-  waiting go first. A plain host mutex goes to whichever thread asks
-  first, often the one that just let it go, and could keep a thread out of
+- **Order** (`crates/kernel/src/fairmutex.rs`, `verify/tla/WritersMutex.tla`):
+  writers, and readers that find the flag set, take the writers' mutex.
+  A running thread takes it when it finds it free; a thread that has
+  waited 1 ms for it queues in turn, and the mutex is let go reserved for
+  the first of those, which no other thread takes. A mutex handed to each
+  waiter in turn would stay unheld, at every let-go, until the waiter woken
+  runs, which on a busy machine takes up to a scheduling slice; one that
+  always goes to whichever thread asks first could keep a thread out of
   every call while others made one exclusive call after another.
 
 **Blocking calls run without the lock**, so a waiting thread never stalls
@@ -174,8 +178,10 @@ the thread meant to wake it: `futex`, the sleeps, `epoll_pwait`, `ppoll`,
 blocking socket calls, `flock`, `F_SETLKW`/`F_OFD_SETLKW`, `read`/`write`
 and their vectored and positioned forms, `sendfile`, `splice`, `tee`,
 `vmsplice`, `copy_file_range`, FIFO opens (by any path: another user's
-FIFO, from a directory descriptor, in an overlay) and IPC waits. They take
-the shared side to finish, unless a signal is to be delivered.
+FIFO, from a directory descriptor, in an overlay), IPC waits, and the
+write-backs, `sync`, `syncfs`, `fsync` and `fdatasync`, each of which
+waits for the disk. They take the shared side to finish, unless a signal
+is to be delivered.
 
 **Signals during a call:** the thread's guest mask is in force on the
 host while a call runs, so a signal the guest takes interrupts a blocking
@@ -241,7 +247,8 @@ records:
 - **`FWE_TIMING=1`** prints to standard error how long each phase of a
   start, an `execve`, a `fork` (parent and child) and a `wait` took, with
   the page faults each took; and as a process exits, its system calls by
-  number with their time and longest call, the waits for the kernel lock,
+  number with their time and longest call, the waits for the kernel lock
+  (and how many went past the bound, to be taken in turn),
   the host signals it took, the traps by purpose, and the fault signals by
   what fwe made of each (an `x18` group run again, a first run of code, a
   fetch of translated code, a page copied, a stack grown, the guest's
@@ -446,16 +453,24 @@ flowchart TD
 - **Images:** a mapping of a file's code, and the program and dynamic
   linker fwe's loader loads, are also kept as their pages as preparation
   left them, in a file beside the record (`prepcache::store_image`), with
-  where their stub regions were (as offsets) and the sites each serves.
+  where their stub regions were (as offsets), the sites each serves and
+  the stubs as written, for the slots the layout names.
   A later mapping of the same range of the same file maps the image in
   its place (`Platform::map_image` in `crates/native/src/prepare.rs`;
   the loader's `map_load_image`, its stubs back in the arena), writable,
   then given its protections (macOS maps no file executable at once). Its
   pages are the host's cached ones, shared by every process and never
-  copied; only the stubs, which name the process's gate and slots, are
-  written. Where a stub region's place is taken, the mapping is prepared
-  from the record instead. The process that makes an image writes every
-  word at once.
+  copied; only the stubs are written. They are copied from the image,
+  but for those that differ from one mapping to another, which are written
+  afresh: a stub naming fwe's gates (a system call's, a flush's, a plain
+  `br x18`'s), whose addresses differ in each fwe, or one materializing an
+  address from its site's place (an `adr` into `x18`, a `blr x18`'s
+  return). Which is which is found as the image is kept: each stub is
+  written again for its site moved by a multiple of every page size, and
+  is copied only if it comes out the same. A process whose slots differ
+  from the layout's writes every stub. Where a stub region's place is
+  taken, the mapping is prepared from the record instead. The process
+  that makes an image writes every word at once.
 - **Lazy writes** (`crates/kernel/src/lazycode.rs`), for code with no
   image being made: the stubs are written as it is mapped, but the words
   its pages owe (branches to stubs, system calls made traps) are kept

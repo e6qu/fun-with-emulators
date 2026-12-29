@@ -20,7 +20,9 @@
 //! The records of a file loaded at an address are files of their own in a
 //! directory ([`Part`]): each process adds the records it made as one
 //! more, written aside and moved into place, and maps them read-only to
-//! take records from; one that finds many merges them into one.
+//! take records from; one that finds many merges them into one. A page's
+//! records are found together ([`page`]), and its blocks taken at once at
+//! the first way out into it.
 //!
 //! Code a program generates seldom comes again at the same address with
 //! the same words (a runtime's compilers place what they make as they
@@ -110,16 +112,20 @@ impl Seg {
         At { g: u64_at(0), off: u32_at(8), len: u32_at(12), key: u64_at(16) }
     }
 
-    /// Its entries for program address `g` (the table is in address
-    /// order), found by halves: no index of them made.
-    fn entries(&self, g: u64) -> impl Iterator<Item = At> + '_ {
-        let mut lo = 0;
-        let mut hi = self.n;
+    /// The index of its first entry, among entries `[lo, hi)`, for
+    /// program address `g` or one past it (the table is in address order),
+    /// found by halves: no index of them made.
+    fn first_at(&self, g: u64, mut lo: usize, mut hi: usize) -> usize {
         while lo < hi {
             let mid = (lo + hi) / 2;
             if self.entry(mid).g < g { lo = mid + 1 } else { hi = mid }
         }
-        (lo..self.n).map(|i| self.entry(i)).take_while(move |e| e.g == g)
+        lo
+    }
+
+    /// Its entries, among entries `[lo, hi)`, for program address `g`.
+    fn entries(&self, g: u64, lo: usize, hi: usize) -> impl Iterator<Item = At> + '_ {
+        (self.first_at(g, lo, hi)..hi).map(|i| self.entry(i)).take_while(move |e| e.g == g)
     }
 
     /// The bytes of the record at `at`, if they lie within the file.
@@ -350,18 +356,84 @@ pub(super) fn take(
     unsaved: bool,
     missed: &mut Missed,
 ) -> Option<(Made, Vec<Packed>)> {
+    take_within(part, None, g, source, known, unsaved, missed)
+}
+
+/// A program page's records in a part's files ([`page`]): the program
+/// addresses they are for, in order, each once, and the span of each
+/// file's table they lie in.
+pub(super) struct Page {
+    part: Part,
+    pub(super) addresses: Vec<u64>,
+    spans: Vec<(usize, usize)>,
+}
+
+/// The records part `part` has for blocks at program addresses in
+/// `[page, page + len)`: found by one search of each of its files, so that
+/// the page's blocks are taken together ([`take_on`]), each looked for
+/// only where the page's records lie.
+pub(super) fn page(part: Part, page: u64, len: u64) -> Page {
+    let mut k = kept();
+    let k = begun(&mut k);
+    let loaded = k.parts.entry(part).or_insert_with(|| load(part));
+    let end = page.saturating_add(len);
+    let spans: Vec<(usize, usize)> = loaded
+        .segs
+        .iter()
+        .map(|seg| {
+            let lo = seg.first_at(page, 0, seg.n);
+            (lo, seg.first_at(end, lo, seg.n))
+        })
+        .collect();
+    let mut addresses: Vec<u64> = loaded
+        .segs
+        .iter()
+        .zip(&spans)
+        .flat_map(|(seg, &(lo, hi))| (lo..hi).map(|i| seg.entry(i).g))
+        .collect();
+    addresses.sort_unstable();
+    addresses.dedup();
+    Page { part, addresses, spans }
+}
+
+/// [`take`] of the block at `g`, one of page `p`'s addresses.
+pub(super) fn take_on(
+    p: &Page,
+    g: u64,
+    source: &[u32],
+    known: impl Fn(u64) -> Vec<u64>,
+    missed: &mut Missed,
+) -> Option<(Made, Vec<Packed>)> {
+    take_within(p.part, Some(p.spans.as_slice()), g, source, known, false, missed)
+}
+
+/// [`take`], looking in each of the part's files only within its span of
+/// `spans`, if given (a page's, [`page`]: its part's files are mapped once,
+/// and so still the same).
+fn take_within(
+    part: Part,
+    spans: Option<&[(usize, usize)]>,
+    g: u64,
+    source: &[u32],
+    known: impl Fn(u64) -> Vec<u64>,
+    unsaved: bool,
+    missed: &mut Missed,
+) -> Option<(Made, Vec<Packed>)> {
     let mut k = kept();
     let k = begun(&mut k);
     let loaded = k.parts.entry(part).or_insert_with(|| load(part));
     if loaded.addresses.as_ref().is_some_and(|a| !a.contains(&g)) {
         return None;
     }
+    let spans = spans.filter(|s| s.len() == loaded.segs.len());
     // The keys of the program's words there, as many as each record was
     // made from.
     let mut keys = HashMap::new();
     let mut without = None;
-    for (seg, at) in loaded.segs.iter().rev().flat_map(|seg| seg.entries(g).map(move |e| (seg, e)))
-    {
+    for (seg, at) in loaded.segs.iter().enumerate().rev().flat_map(|(n, seg)| {
+        let (lo, hi) = spans.map_or((0, seg.n), |s| s[n]);
+        seg.entries(g, lo, hi).map(move |e| (seg, e))
+    }) {
         let n = (at.key >> 48) as usize;
         let want = *keys.entry(n).or_insert_with(|| {
             (n <= source.len()).then(|| key_of(source[..n.min(source.len())].iter().copied()))

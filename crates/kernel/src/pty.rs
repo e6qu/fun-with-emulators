@@ -405,8 +405,13 @@ pub fn try_close(fd: i32) -> Option<i64> {
 mod tests {
     use super::*;
 
+    /// In a process of its own: its second close is of a number the host
+    /// hands out again, which another test's master can take meanwhile.
     #[test]
     fn master_slave_loopback() {
+        if !crate::alone::in_own_process(module_path!(), "master_slave_loopback") {
+            return;
+        }
         let m = open_master(0);
         if m < 0 {
             eprintln!("skipping: pty unavailable ({m})");

@@ -1669,11 +1669,12 @@ fn jit_counts_say_what_ran_and_what_was_made_before() {
 /// Translations kept (guests/c/jitkept.c: generated code calling a
 /// function of the program's file, which then runs by translation too, a
 /// system call's stub with it): a second run makes no block of the file's
-/// code, but takes each from those the first kept; a block of the code it
-/// generated is kept once a run makes it again at the same address from
-/// the same words, so a third makes none of those either. Each block
-/// taken has its stub calling the gate where this process has it, and the
-/// output is as ever.
+/// code, but takes each from those the first kept, all brought in with
+/// their page at its first way out; a block of the code it generated is
+/// kept once a run makes it again at the same address from the same
+/// words, so a third makes none of those either. Each block taken has its
+/// stub calling the gate where this process has it, and the output is as
+/// ever.
 #[test]
 fn jit_translations_are_kept_for_the_next_run() {
     let prog = build_c("jitkept", Libc::Musl, true, true);
@@ -1700,9 +1701,21 @@ fn jit_translations_are_kept_for_the_next_run() {
         };
         let made = pairs("blocks made from files ", "), generated ");
         let taken = pairs("taken from those kept from files ", ", generated ");
-        assert_eq!((made.len(), taken.len()), (1, 1), "{err}");
-        let ((mf, mg), (tf, tg)) = (made[0], taken[0]);
+        // "B of them brought in with their page (P pages)".
+        let brought: Vec<(u64, u64)> = err
+            .lines()
+            .filter_map(|l| {
+                let (before, after) = l.split_once(" of them brought in with their page (")?;
+                let b = before.rsplit(' ').next()?.parse().ok()?;
+                Some((b, after.split(' ').next()?.parse().ok()?))
+            })
+            .collect();
+        assert_eq!((made.len(), taken.len(), brought.len()), (1, 1, 1), "{err}");
+        let ((mf, mg), (tf, tg), (bb, bp)) = (made[0], taken[0], brought[0]);
         assert!(mf + tf > 0 && mg + tg > 0, "no block of the file's code or of generated: {err}");
+        if !counts.is_empty() {
+            assert!(bp > 0 && bb >= tf, "the file's blocks not brought in with their page: {err}");
+        }
         counts.push((mf, tf, mg, tg));
     }
     // (The first run can take some, kept by an earlier one.)
@@ -14623,18 +14636,24 @@ fn proc_hidepid_and_subset_hide_as_linux() {
 }
 
 /// A program whose image is larger than a branch reaches across
-/// (guests/asm/bigimage.S): the code in its middle, which uses `x18` and
-/// the thread pointer, has no place for stubs in reach outside the image,
-/// and runs by translation; the rest runs prepared in place, calling into
-/// it a thousand times.
+/// (guests/asm/bigimage.S): the code in its middle has no place for stubs
+/// in reach outside the image. Where it uses `x18` and the thread pointer,
+/// it runs natively, those sites traps carried out by fwe (out of line,
+/// for `x18`); the page that also flushes its cache line runs by
+/// translation. The rest runs prepared in place, calling into both a
+/// thousand times.
 #[test]
-fn code_beyond_its_stubs_reach_runs_by_translation() {
+fn code_beyond_its_stubs_reach_runs_from_traps_or_by_translation() {
     let prog = build_asm("bigimage", &["-pie", "--no-dynamic-linker"]);
     let out = fwe(&prog, &[]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stdout(&out), "big image: ok\n", "{err}");
     assert_eq!(out.status.code(), Some(0));
-    assert!(err.contains("KiB of code beyond its stubs' reach, run by translation"), "{err}");
+    assert!(
+        err.contains("3 sites beyond its stubs' reach made traps, their code run natively"),
+        "{err}"
+    );
+    assert!(err.contains("16 KiB of code beyond its stubs' reach, run by translation"), "{err}");
 }
 
 /// What guests/c/faultesr.c prints where a fault's frame holds its
@@ -16757,8 +16776,13 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
 fn shows_webgl_on_the_gpu(x: &XServer, w: &Window, name: &str, gui: &mut Gui) {
     let began = Instant::now();
     let title = loop {
+        // The page's title once it has drawn: "fwe-webgl none", or the
+        // version and what follows. Before that the window is titled with
+        // the page's first title and the browser's name ("fwe-webgl -
+        // Chromium").
         let title = x.title(&w.id);
-        if title.len() > "fwe-webgl".len() {
+        let second = title.split_whitespace().nth(1).unwrap_or("");
+        if second == "none" || second.parse::<u32>().is_ok() {
             break title;
         }
         assert!(began.elapsed() < Duration::from_secs(120), "{name}: no WebGL: {}", gui.report());

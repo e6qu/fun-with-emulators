@@ -6,7 +6,7 @@ exclude = ["guests"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/e6qu/fun-with-emulators"
 rust-version = "1.95"
 

@@ -10,7 +10,10 @@
 //! A mapping of a file's code also keeps its pages as preparation left
 //! them, an image, which a later mapping of the same range maps in their
 //! place ([`store_image`]): its pages then come from the host's file
-//! cache, shared by every process, and none is written or copied.
+//! cache, shared by every process, and none is written or copied. The
+//! image also holds the stubs preparation wrote for it, which the mapping
+//! copies, writing afresh only those that differ from one mapping to
+//! another (the backend says which).
 //!
 //! An entry is a file in fwe's private directory named by a hash of its
 //! key, and holds the key itself, so a hash shared by two keys finds
@@ -134,28 +137,33 @@ pub fn image_key(id: FileId, offset: u64, len: u64) -> Vec<u8> {
 }
 
 /// Keep `image`, a mapping's pages as preparation left them, and `layout`
-/// (where its stubs go, see the backend) under `key`: the image in a file
-/// of its own beside the entry, which a later mapping maps in place of the
-/// program's file, its pages shared through the host's cache. The image
-/// is written first, so an entry found has its image whole.
-pub fn store_image(key: &[u8], layout: &[u8], image: &[u8]) {
+/// (where its stubs go, see the backend) under `key`: the image, its parts
+/// one after another (its pages, then what else the layout names in it), in
+/// a file of its own beside the entry, which a later mapping maps in place
+/// of the program's file, its pages shared through the host's cache. The
+/// image is written first, so an entry found has its image whole.
+pub fn store_image(key: &[u8], layout: &[u8], image: &[&[u8]]) {
+    use std::io::Write;
     let Some(path) = image_path(key) else { return };
     let tmp = [&path[..], format!(".{}", crate::host::pid()).as_bytes()].concat();
     let (tmp, path) = (std::ffi::OsStr::from_bytes(&tmp), std::ffi::OsStr::from_bytes(&path));
-    if std::fs::write(tmp, image).is_err() || std::fs::rename(tmp, path).is_err() {
+    let written = std::fs::File::create(tmp)
+        .and_then(|mut f| image.iter().try_for_each(|part| f.write_all(part)));
+    if written.is_err() || std::fs::rename(tmp, path).is_err() {
         let _ = std::fs::remove_file(tmp);
         return;
     }
     store(key, layout);
 }
 
-/// The layout and image kept under `key`, the image open for mapping, if
-/// both are there and the image is `len` bytes.
-pub fn open_image(key: &[u8], len: u64) -> Option<(Vec<u8>, std::fs::File)> {
+/// The layout and image kept under `key`, the image open for mapping, and
+/// the image's length, if both are there.
+pub fn open_image(key: &[u8]) -> Option<(Vec<u8>, std::fs::File, u64)> {
     let layout = load(key)?;
     let path = image_path(key)?;
     let f = std::fs::File::open(std::ffi::OsStr::from_bytes(&path)).ok()?;
-    (f.metadata().ok()?.len() == len).then_some((layout, f))
+    let len = f.metadata().ok()?.len();
+    Some((layout, f, len))
 }
 
 fn image_path(key: &[u8]) -> Option<Vec<u8>> {
@@ -375,15 +383,15 @@ mod tests {
         let f = std::fs::File::open(&src).unwrap();
         let id = FileId::of_fd(std::os::fd::AsRawFd::as_raw_fd(&f)).unwrap();
         let key = image_key(id, 0, 4096);
-        store_image(&key, b"layout", &[1u8; 4096]);
-        assert_eq!(open_image(&key, 4096).map(|(l, _)| l), Some(b"layout".to_vec()));
+        store_image(&key, b"layout", &[&[1u8; 4096], &[2u8; 8]]);
+        assert_eq!(open_image(&key).map(|(l, _, n)| (l, n)), Some((b"layout".to_vec(), 4104)));
         let day = std::time::Duration::from_secs(86400);
         collect(day);
-        assert!(open_image(&key, 4096).is_some());
+        assert!(open_image(&key).is_some());
         drop(f);
         std::fs::remove_file(&src).unwrap();
         collect(day);
-        assert!(open_image(&key, 4096).is_none());
+        assert!(open_image(&key).is_none());
         assert!(
             !std::path::Path::new(std::ffi::OsStr::from_bytes(&image_path(&key).unwrap())).exists()
         );

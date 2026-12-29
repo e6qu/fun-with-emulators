@@ -17,7 +17,7 @@ in [README.md](README.md#status); the current limitations, in
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 9 and 10 done; 7 and 8 left |
+| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 8, 9 and 10 done; 7 left |
 | M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
 | M8 Virtual networking | Done |
 
@@ -57,6 +57,13 @@ in [README.md](README.md#status); the current limitations, in
   fork child touching few pages.
 - **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
   runs natively, fwe keeping the parts of each 16 KiB host page.
+- **M6 PR 8 — Large images natively:** Chromium's page load and video
+  frame within 1.5× of Chrome for Testing on macOS. Code beyond its
+  stubs' reach runs natively, its sites traps fwe carries out; a kept
+  image holds its stubs; kept translations come in a page at once; the
+  kernel lock's writers' mutex goes to a running thread that finds it
+  free, and in turn past 1 ms; the write-backs (`fsync` and the like) run
+  without the kernel lock.
 - **M6 PR 9 — Steady benchmarks:** rounds in turn until each row's ratio
   is known within 5%, each row's spread over the last ten runs on main
   beside it; every row with a native counterpart budgeted.
@@ -166,34 +173,18 @@ Held in CI against the same work natively on the same runner
 | Benchmark | Budget |
 |---|---|
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
-| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency | 1.5× |
+| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency; Chromium's page load and video frame | 1.5× |
 | a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
 | `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
 | `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
-| thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Chromium's video frame; Electron's start-up | 3× |
+| thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
-| start-up; Chromium's page load | 4× |
+| start-up | 4× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU time 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
 
 ### M6 — Native speed and native coverage
-
-#### PR 8 — Large images natively
-
-- [ ] **Counted:** per process, the code run by translation because no
-  stub space reaches it, and the time taken bringing in kept
-  translations.
-- [ ] **No band beyond reach:** every site of an image wider than a
-  branch reaches (Chromium's 224 MiB) gets a stub, or the code beyond
-  reach costs as native code does.
-- [ ] **Kept translations brought in at the cost of a native page's first
-  run,** not one lookup per block.
-- [ ] **A video frame's cost found and cut:** fwe takes 1.4–1.8 ms per
-  decoded and drawn frame against macOS's 0.56–1.27 ms.
-
-**Done when:** Chromium's page load and video frame each hold 1.5× Chrome
-for Testing on macOS, their budgets back from 4× and 3×.
 
 #### PR 7 — Wine natively
 

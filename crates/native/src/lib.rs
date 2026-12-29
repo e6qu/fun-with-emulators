@@ -340,7 +340,7 @@ impl Platform for NativePlatform {
 
     fn keep_image(&mut self, key: &[u8], addr: u64, len: u64) {
         // SAFETY: [guest] the kernel's mapping, readable and just prepared.
-        unsafe { prepare::keep_image(key, addr, len) };
+        unsafe { prepare::keep_image(key, addr, len, self.slots) };
     }
 
     #[cfg_attr(
@@ -1566,6 +1566,20 @@ pub fn load_image(
                         stats.syscalls, stats.stubs, stats.x18_deferred
                     ));
                 }
+                if let Some(band) = &stats.band {
+                    fwe_kernel::timing::mark(&format!("{what}: {band}"));
+                }
+                if stats.trapped != 0 && (strace || fwe_kernel::timing::on()) {
+                    let said = format!(
+                        "{what}: {} sites beyond its stubs' reach made traps, their code run \
+                         natively",
+                        stats.trapped
+                    );
+                    if strace {
+                        tracer.note(&said);
+                    }
+                    fwe_kernel::timing::mark(&said);
+                }
                 Ok(stats.beyond)
             })
             .map_err(Error::Load)?;
@@ -1588,12 +1602,13 @@ pub fn load_image(
                     (loaded.translated[0], loaded.translated[loaded.translated.len() - 1]);
                 let said = format!(
                     "{what}: {kib} KiB of code beyond its stubs' reach, run by translation \
-                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x})",
+                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x}{})",
                     loaded.translated.len(),
                     first.0,
                     last.0 + last.1,
                     loaded.load_base,
-                    loaded.end
+                    loaded.end,
+                    if loaded.from_image { ", mapped from its prepared image" } else { "" }
                 );
                 if strace {
                     tracer.note(&said);

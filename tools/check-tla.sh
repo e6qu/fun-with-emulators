@@ -12,7 +12,7 @@
 # digest.
 set -eu
 version=v1.8.0
-digest=9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1
+digest=660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8
 root=$(cd "$(dirname "$0")/.." && pwd)
 jar=$root/target/tools/tla/tla2tools-$version.jar
 if [ ! -f "$jar" ]; then

@@ -404,7 +404,7 @@ pub fn load(
     }
     if let Some(key) = &image {
         // SAFETY: [guest] the runs, mapped readable and writable above.
-        unsafe { crate::prepare::keep_load_image(key, base, &runs, &arena, &translated) };
+        unsafe { crate::prepare::keep_load_image(key, base, &runs, &arena, &translated, slots) };
     }
     finish(elf, &plan, bias, arena, false, translated)
 }

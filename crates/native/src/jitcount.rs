@@ -86,6 +86,10 @@ pub(crate) static AHEAD: AtomicU64 = AtomicU64::new(0);
 /// another block's calls would make otherwise; records added.
 pub(crate) static TAKEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 pub(crate) static TAKE_NS: AtomicU64 = AtomicU64::new(0);
+/// Program pages some of whose kept blocks were brought in at their first
+/// way out, and the blocks brought in with them ([`crate::jit`]'s `bring_in`).
+pub(crate) static BROUGHT_PAGES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BROUGHT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static KEPT_OTHER: AtomicU64 = AtomicU64::new(0);
 /// Records read as a block was looked for: their keys matched its words'.
 pub(crate) static KEPT_READ: AtomicU64 = AtomicU64::new(0);
@@ -504,15 +508,17 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
         out.push_str(if k + 1 < STEPS.len() { "," } else { "" });
     }
     out.push_str(&format!(
-        "; taken from those kept {} {}, {} {} ({} ms), {} records read for them, {} found made \
-         otherwise, {} files of them mapped ({} ms) and {} not, {} generated made again where a \
-         past process made them (kept); {} records added as it ended, {} not (errno {}), {} not \
-         its own",
+        "; taken from those kept {} {}, {} {} ({} ms), {} of them brought in with their page \
+         ({} pages), {} records read for them, {} found made otherwise, {} files of them mapped \
+         ({} ms) and {} not, {} generated made again where a past process made them (kept); {} \
+         records added as it ended, {} not (errno {}), {} not its own",
         ORIGINS[FILE],
         n(&TAKEN[FILE]),
         ORIGINS[GENERATED],
         n(&TAKEN[GENERATED]),
         ms(&TAKE_NS),
+        n(&BROUGHT),
+        n(&BROUGHT_PAGES),
         n(&KEPT_READ),
         n(&KEPT_OTHER),
         n(&LOADED),

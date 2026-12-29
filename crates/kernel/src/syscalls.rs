@@ -136,6 +136,44 @@ fn maps_of_fd(fd: i32) -> Option<HostPid> {
     crate::pidns::to_host(pid)
 }
 
+/// `sync`, `syncfs`, `fsync` or `fdatasync` (`n`) of descriptor `fd`, as
+/// Linux's. It takes no kernel lock (each part it looks in keeps its own:
+/// the descriptors' marks, the store's descriptors, the loop devices), so
+/// the backends run it without the lock while the host writes back.
+pub(crate) fn write_back(n: u64, fd: i32) -> i64 {
+    match n {
+        // Every file system's writes, the host's `sync`: a file system of
+        // a descriptor is the host's too.
+        nr::SYNC | nr::SYNCFS => {
+            if n == nr::SYNCFS {
+                if crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
+                    return err(errno::EBADF);
+                }
+                let _ = crate::loopdev::fsync(fd);
+            }
+            // SAFETY: [ffi] plain host call.
+            unsafe { libc::sync() };
+            0
+        }
+        // A file of fwe's store is in memory: nothing to write back.
+        _ if crate::filestore::desc::of(fd).is_some() => 0,
+        _ => match crate::loopdev::fsync(fd) {
+            Some(r) => r,
+            None => {
+                // A pipe, socket or character device has nothing to sync:
+                // `EINVAL`, as Linux has it.
+                let mut st: libc::stat = crate::host::sys::zeroed();
+                let ok = crate::host::sys::fstat(fd, &mut st) == 0;
+                let kind = st.st_mode & libc::S_IFMT;
+                if ok && matches!(kind, libc::S_IFIFO | libc::S_IFSOCK | libc::S_IFCHR) {
+                    return err(errno::EINVAL);
+                }
+                ret(crate::host::sys::fsync(fd))
+            }
+        },
+    }
+}
+
 /// Whether call `n` with `a` runs on the kernel lock's shared side
 /// ([`Kernel::dispatch_shared`]).
 #[cfg_attr(
@@ -614,38 +652,10 @@ impl<P: Platform> Kernel<P> {
             nr::UMASK => self.view_call(|k| k.sys_umask(a[0])),
             nr::PIPE2 => self.sys_pipe2(a[0], a[1]),
             nr::UTIMENSAT => self.sys_utimensat(a[0], a[1], a[2], a[3]),
-            // Every file system's writes, the host's `sync`: a file
-            // system of a descriptor is the host's too.
-            nr::SYNC => {
-                // SAFETY: [ffi] plain host call.
-                unsafe { libc::sync() };
-                0
-            }
-            nr::SYNCFS => {
-                if crate::host::sys::fcntl(a[0] as i32, libc::F_GETFD, 0) < 0 {
-                    return err(errno::EBADF);
-                }
-                let _ = crate::loopdev::fsync(a[0] as i32);
-                // SAFETY: [ffi] plain host call.
-                unsafe { libc::sync() };
-                0
-            }
-            // A file of fwe's store is in memory: nothing to write back.
-            nr::FSYNC | nr::FDATASYNC if crate::filestore::desc::of(a[0] as i32).is_some() => 0,
-            nr::FSYNC | nr::FDATASYNC => match crate::loopdev::fsync(a[0] as i32) {
-                Some(r) => r,
-                None => {
-                    // A pipe, socket or character device has nothing to
-                    // sync: `EINVAL`, as Linux has it.
-                    let mut st: libc::stat = crate::host::sys::zeroed();
-                    let ok = crate::host::sys::fstat(a[0] as i32, &mut st) == 0;
-                    let kind = st.st_mode & libc::S_IFMT;
-                    if ok && matches!(kind, libc::S_IFIFO | libc::S_IFSOCK | libc::S_IFCHR) {
-                        return err(errno::EINVAL);
-                    }
-                    ret(crate::host::sys::fsync(a[0] as i32))
-                }
-            },
+            // Writes back to the disk. The backends run these without the
+            // lock ([`crate::blocking_syscall`]): the host's write-back
+            // waits for the disk. The same, reached here.
+            nr::SYNC | nr::SYNCFS | nr::FSYNC | nr::FDATASYNC => write_back(n, a[0] as i32),
 
             // Memory.
             nr::BRK => self.sys_brk(a[0]),

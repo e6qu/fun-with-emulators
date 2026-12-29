@@ -460,6 +460,17 @@ flowchart TD
   made, the literal of each system call's and flush's stub set to where
   the gate is in this process (fwe's image lands elsewhere in each,
   `kept::relocate`).
+- **A page at once** (`jit::bring_in`, `kept::page`): the first way out
+  into a program page with kept blocks takes all of them, with one
+  search of each of its part's files for the page. Each block is placed
+  and linked to the others as it would be at a way out of its own, so the
+  program then runs through the page with no way out: a page costs one
+  way out, as a native page's first run costs one fault, not one for
+  each block. A block already made is left as it is. So is one a flush
+  dropped, which is taken back if its words are the same. A block whose
+  record fits no more is made at its own way out. The pages brought in
+  are forgotten with their translations (memory unmapped, the cache
+  emptied).
 
 ### The code cache
 
@@ -638,9 +649,10 @@ What fwe counts, for the benchmarks to report
   - the program's words a block holds and what ended it; blocks made
     with a second pass for the program's own `x16` and `x17`, those
     entered there and those made again for it; blocks made ahead;
-  - blocks taken from those kept (the records read and the files mapped
-    to find them), and the generated blocks made again where a past
-    process made them (and so kept);
+  - blocks taken from those kept and the time taking them took, those of
+    them brought in with their page and the pages (the records read and
+    the files mapped to find them), and the generated blocks made again
+    where a past process made them (and so kept);
   - the blocks in use that only a direct branch leads to, by where the
     branch is (and, with `FWE_JIT_COUNT`, how often they ran: each run a
     branch from one block into the next that a trace would not take).
@@ -675,7 +687,9 @@ workload, a Node.js script and a Lua script under LuaJIT against the same
 releases built for macOS, and the same run-time machine code under fwe
 and natively (`guests/c/bench.c`'s `jit`: calls and returns, a switch
 through `br`, calls through a register, a loop, 4096 functions in turn,
-and a function made and run once).
+a function made and run once, and the first call from run-time code into
+each of 32 pages of the program's file, which natively is a page's first
+run and under fwe the page's kept translations brought in).
 
 ## Tested runtimes
 
