@@ -1993,6 +1993,11 @@ keeping fwe's own descriptors apart and Linux's limits exact
     as through `O_NOATIME`.
   - `O_NOATIME` (a descriptor's own; the host has none) leaves the access
     time as a `noatime` mount does.
+  - Case folding (`FS_CASEFOLD_FL`, `chattr +F`) is reported for each
+    directory of a case-insensitive host volume, whose names are looked
+    up regardless of case and kept as made, as in ext4's case-folded
+    directories; it is the volume's, so a change of it is `EOPNOTSUPP`.
+    Wine skips its case-insensitive search of a directory that has it.
 - **Permission checks** are fwe's (`creds::Access::permits`), by the
   owner's, group's or others' bits against the caller's file-system ids,
   `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH` passing them.
@@ -3567,7 +3572,8 @@ mark what holds in one backend only.
   for names that differ only in case: a lookup of `FOO` finds `foo`; an
   `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a
   `rename` of `foo` to `Foo` renames the one file; a listing shows the
-  case each name was made with. fwe checks no name's case. A
+  case each name was made with. fwe checks no name's case, and reports
+  each such directory as case-folded (`FS_CASEFOLD_FL`). A
   case-sensitive APFS volume for the root avoids this.
 - A process's record locks on a file are dropped, as macOS drops them on
   any close of the file, where fwe reads it through a descriptor of its
