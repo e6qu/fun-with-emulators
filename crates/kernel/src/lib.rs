@@ -64,6 +64,7 @@ pub mod hostmap;
 pub mod ids;
 pub mod inject;
 pub mod inotify;
+pub mod inthash;
 pub mod ipcops;
 pub mod jittable;
 mod kept;

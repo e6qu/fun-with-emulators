@@ -200,12 +200,12 @@ pub(crate) use imp::REG;
 #[cfg(target_os = "macos")]
 mod imp {
     use super::{err, errno, nt};
-    use std::collections::HashMap;
+    use crate::inthash::IntMap;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
     use std::time::{Duration, Instant};
 
     /// An instance's memory, and an object's, begin so.
-    const INST_MAGIC: u64 = 0x3173_746e_2d65_7766;
+    const INST_MAGIC: u64 = 0x3273_746e_2d65_7766;
     const OBJ_MAGIC: u64 = 0x316f_746e_2d65_7766;
 
     /// Waits that sleep at once, in each instance.
@@ -226,6 +226,10 @@ mod imp {
         tickets: AtomicU32,
         /// Each object made gets the next id.
         next: AtomicU64,
+        /// One past the highest slot ever taken: the slots a post looks
+        /// at ([`taken_slots`]). A slot is taken lowest first.
+        used: AtomicU32,
+        _pad: AtomicU32,
     }
 
     /// One wait that sleeps.
@@ -334,9 +338,9 @@ mod imp {
 
     #[derive(Default)]
     pub(crate) struct Reg {
-        descs: HashMap<i32, Desc>,
-        insts: HashMap<u64, Mapped>,
-        objs: HashMap<(u64, u64), Mapped>,
+        descs: IntMap<i32, Desc>,
+        insts: IntMap<u64, Mapped>,
+        objs: IntMap<(u64, u64), Mapped>,
     }
 
     impl crate::kept::Table for Reg {
@@ -385,6 +389,13 @@ mod imp {
         unsafe {
             std::slice::from_raw_parts((at + std::mem::size_of::<Head>()) as *const Slot, SLOTS)
         }
+    }
+
+    /// The slots of instance memory `at` that were ever taken: the rest
+    /// are free.
+    fn taken_slots(at: usize) -> &'static [Slot] {
+        let used = (head(at).used.load(SeqCst) as usize).min(SLOTS);
+        &slots(at)[..used]
     }
 
     fn obj(at: usize) -> &'static Obj {
@@ -612,9 +623,8 @@ mod imp {
             _ => return None,
         }
         let req = a[1] as u32;
-        if !is(fd) {
-            return None;
-        }
+        // (None: not a descriptor of the device's.)
+        let p = pin(fd)?;
         // Another type's request: what Linux takes before the driver
         // (`FIOCLEX`, `FIONCLEX`, `FIONBIO`, `FIOASYNC`), the host's to
         // make; any other, what neither file has (`ENOTTY`).
@@ -624,7 +634,6 @@ mod imp {
                 _ => Some(err(errno::ENOTTY)),
             };
         }
-        let p = pin(fd)?;
         let arg = a[2];
         Some(match p.obj {
             None => match req {
@@ -768,7 +777,7 @@ mod imp {
         id: u64,
         pulse: bool,
     ) -> Vec<usize> {
-        let t = slots(inst);
+        let t = taken_slots(inst);
         let mut waiting: Vec<(u32, usize)> = t
             .iter()
             .enumerate()
@@ -1146,6 +1155,7 @@ mod imp {
                 }
                 let waiting = next(word, WAITING);
                 s.state.store(waiting, SeqCst);
+                head(inst).used.fetch_max(i as u32 + 1, SeqCst);
                 return Some((i, waiting));
             }
         }
@@ -1156,7 +1166,7 @@ mod imp {
     fn free_own(inst: usize) {
         let me = me();
         let _held = lock(inst);
-        for s in slots(inst) {
+        for s in taken_slots(inst) {
             let word = s.state.load(SeqCst);
             if st(word) != FREE && (s.owner.load(SeqCst), s.owner_start.load(SeqCst)) == me {
                 s.state.store(next(word, FREE), SeqCst);
@@ -1188,7 +1198,7 @@ mod imp {
     /// bytes in `map` under `key`: mapped once, a mapping already there
     /// held once more (and `mfd` closed).
     fn take_memory<K: std::hash::Hash + Eq>(
-        map: &mut HashMap<K, Mapped>,
+        map: &mut IntMap<K, Mapped>,
         key: K,
         mfd: i32,
         len: usize,
@@ -1298,7 +1308,7 @@ mod imp {
     /// made in, under `key` of `map`: once mapped here (where it was, in a
     /// host fork's child), held once more after.
     fn place<K: std::hash::Hash + Eq>(
-        table: &mut HashMap<K, Mapped>,
+        table: &mut IntMap<K, Mapped>,
         key: K,
         (mfd, at, len): (i32, usize, usize),
         restoring: crate::snapshot::Restoring,

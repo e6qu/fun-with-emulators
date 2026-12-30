@@ -208,6 +208,14 @@ MICRO_4K = [
     ("SIGSEGV handled", ["fault", "50000"], "us"),
 ]
 
+# Micro-benchmarks of what neither macOS nor the runners' Linux (6.8,
+# before `/dev/ntsync`) has: under fwe alone.
+MICRO_FWE = [
+    # Two threads handing a turn back and forth through NT events, as
+    # Wine's threads do (`/dev/ntsync`): one handoff.
+    ("NT event handoff between threads", ["ipc", "ntsync", "200000"], "ns"),
+]
+
 # Micro-benchmarks of what macOS has no counterpart of: under fwe and on
 # Linux only.
 MICRO_LINUX = [
@@ -856,6 +864,11 @@ def micro_pair(fwe, guest, native):
             print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
                   file=sys.stderr)
             ours[row] = statistics.median(took)
+    for name, args, unit in MICRO_FWE:
+        took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
+        print(f"{name} ({unit}): rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
+              file=sys.stderr)
+        ours[f"{name} ({unit})"] = statistics.median(took)
     for name, args, unit in MICRO_NATIVE:
         took = [run_bench([], native, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds natively " + ", ".join(f"{t:.4g}" for t in took),
