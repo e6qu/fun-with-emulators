@@ -9,7 +9,9 @@
  *   events   20,000 wakes passed back and forth between two threads.
  *
  * It prints each part's result (the same on both sides), then on standard
- * error each part's milliseconds as `PART MS`. Windows: built by
+ * error each part's milliseconds as `PART MS`. With an argument, it runs
+ * compute and the part that names alone (`files`, `threads` or `events`),
+ * for a look at where that part's time goes. Windows: built by
  * `zig cc -target aarch64-windows-gnu`; macOS: by clang.
  */
 #include <stdint.h>
@@ -122,7 +124,8 @@ static void *ponger(void *arg) {
     return arg;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const char *only = argc > 1 ? argv[1] : NULL;
     double t0 = now_ms();
     big = malloc(BIG);
     for (size_t i = 0; i < BIG; i++)
@@ -133,7 +136,8 @@ int main(void) {
     uint8_t page[4096];
     memset(page, 'w', sizeof page);
     uint64_t files = 0xcbf29ce484222325ull;
-    for (int i = 0; i < FILES; i++) {
+    int run_files = !only || !strcmp(only, "files");
+    for (int i = 0; run_files && i < FILES; i++) {
         char name[32];
         snprintf(name, sizeof name, "winbench-%d.tmp", i);
         page[0] = (uint8_t)i;
@@ -141,7 +145,7 @@ int main(void) {
         fwrite(page, 1, sizeof page, f);
         fclose(f);
     }
-    for (int i = 0; i < FILES; i++) {
+    for (int i = 0; run_files && i < FILES; i++) {
         char name[32];
         uint8_t back[4096];
         snprintf(name, sizeof name, "winbench-%d.tmp", i);
@@ -154,12 +158,13 @@ int main(void) {
     printf("files: %016llx\n", (unsigned long long)files);
     double t2 = now_ms();
 
-    for (int i = 0; i < 200; i++)
+    int run_threads = !only || !strcmp(only, "threads");
+    for (int i = 0; run_threads && i < 200; i++)
         join(spawn(nothing, NULL));
     thread_t t[4];
-    for (uintptr_t i = 0; i < 4; i++)
+    for (uintptr_t i = 0; run_threads && i < 4; i++)
         t[i] = spawn(quarter, (void *)i);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; run_threads && i < 4; i++)
         join(t[i]);
     uint64_t together = 0;
     for (int i = 0; i < 4; i++)
@@ -167,14 +172,16 @@ int main(void) {
     printf("threads: %016llx\n", (unsigned long long)together);
     double t3 = now_ms();
 
-    ping = wake_new();
-    pong = wake_new();
-    thread_t other = spawn(ponger, NULL);
-    for (int i = 0; i < WAKES; i++) {
-        wake_give(&ping);
-        wake_take(&pong);
+    if (!only || !strcmp(only, "events")) {
+        ping = wake_new();
+        pong = wake_new();
+        thread_t other = spawn(ponger, NULL);
+        for (int i = 0; i < WAKES; i++) {
+            wake_give(&ping);
+            wake_take(&pong);
+        }
+        join(other);
     }
-    join(other);
     printf("events: %d\n", WAKES);
     double t4 = now_ms();
 

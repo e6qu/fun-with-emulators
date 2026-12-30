@@ -598,10 +598,11 @@ pub fn calls_and_signals() -> String {
     .map(|c| format!("; {c}"))
     .collect();
     format!(
-        "{total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
+        "{}: {total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
          waited for: {}; held for itself, by the calls that held it longest in all: {}; host \
          signals by number: {}; traps: {}; faults: {}; \
          IPC waiters woken {woken}, of them tried again under the lock {retried}{gpu}",
+        String::from_utf8_lossy(&crate::procreg::own_comm_now()),
         calls.join(", "),
         longest.join(", "),
         lock,

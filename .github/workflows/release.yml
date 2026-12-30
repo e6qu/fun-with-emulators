@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: wine-native
-          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/run.py', 'guests/alpine/fetch/wine-build.txt') }}
+          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/roots.py', 'guests/alpine/fetch/wine-build.txt') }}
       - if: steps.built.outputs.cache-hit != 'true'
         run: python3 tools/wine/build.py /tmp/wine-cache "$RUNNER_TEMP/roots" wine-native
       # (An archive keeps its links and modes.)

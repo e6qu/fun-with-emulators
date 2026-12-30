@@ -21,7 +21,7 @@ clang 22 with lld, which build Wine's Windows modules too, and flex and
 bison) by `chroot`, as root in a privileged container
 (tools/in-container.sh), so on arm64 Linux only (CI's runners). `CACHE`
 and `ROOTS` are where fetched files and unpacked Alpine roots go, as for
-tools/bench/run.py. `OUT` receives `usr/` as Wine installs itself there
+tools/bench/roots.py. `OUT` receives `usr/` as Wine installs itself there
 (to be laid over an Alpine root), Wine's license (`COPYING.LIB`,
 `LICENSE`), a `NOTICE` of what was built from what, and the patch, as the
 LGPL's section 2 asks of a changed library.
@@ -59,9 +59,9 @@ WITHOUT = (
 STEP_LIMIT = 3 * 3600
 ENV = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root"]
 
-spec = importlib.util.spec_from_file_location("run", os.path.join(HERE, "..", "bench", "run.py"))
-run = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(run)
+spec = importlib.util.spec_from_file_location("roots", os.path.join(HERE, "..", "bench", "roots.py"))
+rootfs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rootfs)
 
 
 def step(cmd, what, **kw):
@@ -96,8 +96,8 @@ def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     cache, roots, out = (os.path.abspath(a) for a in sys.argv[1:])
-    root = run.alpine_root("wine-build", cache, roots)
-    tarball = run.fetch(*SOURCE, cache)
+    root = rootfs.alpine_root("wine-build", cache, roots)
+    tarball = rootfs.fetch(*SOURCE, cache)
     # The source and the install in the root, at paths of its own; made
     # afresh, as root (the container's) leaves them.
     src, dest = "/tmp/wine-src", "/tmp/wine-out"
@@ -124,7 +124,7 @@ def main():
          "the Unix modules' search path")
     step(in_root(root, f"cd {tree} && make -j$(nproc)"), "make")
     step(in_root(root, f"cd {tree} && make install DESTDIR={dest}"), "make install")
-    run.removed(out)
+    rootfs.removed(out)
     os.makedirs(out)
     shutil.copytree(os.path.join(root, dest.lstrip("/"), "usr"), os.path.join(out, "usr"),
                     symlinks=True)

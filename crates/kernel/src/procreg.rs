@@ -1175,6 +1175,11 @@ pub fn own_comm(comm: &[u8]) {
     let _ = change(me(), |r| r.comm = comm.to_vec());
 }
 
+/// This process's name (`comm`), as its `/proc` files give it.
+pub fn own_comm_now() -> Vec<u8> {
+    with_own(|r| r.comm.clone()).unwrap_or_default()
+}
+
 /// This process is in the namespaces `ns`.
 pub fn own_namespaces(ns: Vec<Vec<u8>>) {
     change_own(move |r| r.ns = ns.clone());

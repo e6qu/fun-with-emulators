@@ -461,7 +461,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: wine-native
-          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/run.py', 'guests/alpine/fetch/wine-build.txt') }}
+          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/roots.py', 'guests/alpine/fetch/wine-build.txt') }}
       - if: steps.built.outputs.cache-hit != 'true'
         run: python3 tools/wine/build.py /tmp/wine-cache "$RUNNER_TEMP/roots" wine-native
       # (An archive keeps its links and modes.)
@@ -789,12 +789,12 @@ jobs:
         id: runsc
         with:
           path: ${{ runner.temp }}/gvisor/asahi-16k
-          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - uses: actions/cache@v4
         id: runsc-upstream
         with:
           path: ${{ runner.temp }}/gvisor/upstream
-          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - if: steps.runsc.outputs.cache-hit != 'true'
         run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/gvisor/asahi-16k" --asahi-16k
       - if: steps.runsc-upstream.outputs.cache-hit != 'true'
@@ -863,7 +863,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/gvisor/asahi-16k
-          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@v4
         with:
@@ -1149,7 +1149,7 @@ jobs:
         id: runsc-upstream
         with:
           path: ${{ runner.temp }}/gvisor/upstream
-          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - if: steps.runsc-upstream.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:

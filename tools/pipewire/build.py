@@ -59,9 +59,9 @@ FILES = (
 COMPILED = FILES[:2]
 LIB = "usr/lib/aarch64-linux-gnu"
 
-spec = importlib.util.spec_from_file_location("run", os.path.join(HERE, "..", "bench", "run.py"))
-run = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(run)
+spec = importlib.util.spec_from_file_location("roots", os.path.join(HERE, "..", "bench", "roots.py"))
+rootfs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rootfs)
 
 
 def step(cmd, what, **kw):
@@ -100,10 +100,10 @@ def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     cache, roots, out = (os.path.abspath(a) for a in sys.argv[1:])
-    sysroot = run.debian_system("pipewire-dev", cache, roots)
-    tarball = run.fetch(*SOURCE, cache)
+    sysroot = rootfs.debian_system("pipewire-dev", cache, roots)
+    tarball = rootfs.fetch(*SOURCE, cache)
     work = os.path.join(roots, "pipewire-build")
-    run.removed(work)
+    rootfs.removed(work)
     os.makedirs(work)
     prefix = f"pipewire-{VERSION}/"
     with tarfile.open(tarball) as t:
