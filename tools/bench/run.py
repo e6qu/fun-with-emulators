@@ -3437,8 +3437,7 @@ def profile(name, cmd, theirs, fresh, share=False):
     return mine
 
 
-# The JDK workload's sources: a multi-threaded application, and the scale
-# of its run.
+# The Windows program's source, and the parts it times.
 WINBENCH = os.path.join(WORKLOADS, "winbench.c")
 WINBENCH_PARTS = ("compute", "files", "threads", "events")
 
@@ -3468,9 +3467,10 @@ def windows(a, fwe, guest_env, results):
     def wine(command):
         # busybox by name: `/bin/sh` is an absolute link the host would
         # follow out of the root. No Mono or Gecko to offer to install.
+        # Exported, for each command of `command`.
         return guest_env + fwe + ["--root", root, os.path.join(root, "bin/busybox"), "sh", "-c",
-                                  "PATH=/usr/local/bin:$PATH WINEPREFIX=/root/.wine WINEDEBUG=-all "
-                                  f"WINEDLLOVERRIDES=mscoree,mshtml= {command}"]
+                                  "export PATH=/usr/local/bin:$PATH WINEPREFIX=/root/.wine WINEDEBUG=-all "
+                                  f"WINEDLLOVERRIDES=mscoree,mshtml=; {command}"]
 
     checked(wine("wine wineboot --init && wineserver -w"))
     ours = wine("cd /tmp/w && wine /tmp/winbench.exe")
