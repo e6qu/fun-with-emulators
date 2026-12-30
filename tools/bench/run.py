@@ -3513,6 +3513,9 @@ def windows(a, fwe, guest_env, results):
     top = ", ".join(f"{n} {c}" for c, n in calls.most_common(14))
     print(f"Windows program: {sum(calls.values())} system calls under fwe: {top}",
           file=sys.stderr)
+    # Where the time goes: fwe's sampler in each of Wine's processes (the
+    # program, wineserver), the host's kernel by host call.
+    pcs("Windows program", ours)
     # wineserver stays a while after its last client: its end before the root goes.
     checked(wine("wineserver -w"))
     shutil.rmtree(work, ignore_errors=True)

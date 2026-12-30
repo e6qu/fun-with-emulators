@@ -1840,6 +1840,7 @@ guest's reach, and translates what comes back. The per-call mapping:
       q -->|yes| one["one host call from the root:<br/>stat or open to read"]
       q -->|no| walk["walk: each run of plain<br/>names crossing no mount<br/>in one host openat"]
       one -->|"host refuses:<br/>a link on the way"| walk
+      walk -.->|"the link learnt:<br/>next time through it"| one
   ```
 
   - A run of plain names that crosses no mount is looked up in one host
@@ -1856,6 +1857,18 @@ guest's reach, and translates what comes back. The per-call mapping:
   - With no root filesystem, the links at the top of macOS's sealed system
     volume (`/tmp`, `/var` and `/etc`, into `/private`) are followed
     without reading them.
+  - Another link on the way, which the host refuses (`ELOOP`), is learnt
+    (`fs::links`): the first link the walk would follow, its target read
+    from its directory opened with no link followed on the way. A later
+    lookup through it looks at the link with one call that follows none,
+    and if it is the same file, unchanged (device, inode, change time),
+    looks up its target's path with the rest after it in one call; a link
+    changed is forgotten and walked. Wine's way to every file
+    (`dosdevices/z:`, a link to `/`) so takes two calls, not a walk.
+  - A `readlinkat` of a name the one-call lookup reaches is one `fstatat`
+    that follows no link: `EINVAL` for a name that is no link, as musl's
+    `realpath` asks of each name of a way; a link is read from its
+    directory, opened with no link followed on the way.
   - An `openat` resolves its path once: the look for a FIFO to wait for,
     made without the kernel lock, hands its resolution to the open while
     the view it was made in (root, working directory, mount table) is

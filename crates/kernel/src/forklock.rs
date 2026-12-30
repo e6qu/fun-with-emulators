@@ -137,6 +137,9 @@ fn locks() -> Vec<&'static dyn ForkLock> {
     // and requests take it without the kernel lock).
     #[cfg(target_os = "macos")]
     v.push(&ntsync::REG);
+    // The links one-call lookups go through ([`crate::fs::links`]).
+    #[cfg(target_os = "macos")]
+    v.push(&fs::links::LINKS);
     // The low ranges given memory (a guest's `mmap` below 4 GiB takes it).
     v.push(&lowmem::GRANTED);
     v.extend([
