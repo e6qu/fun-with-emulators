@@ -310,9 +310,9 @@ pub struct Direct {
 
 /// Links on the way of lookups that take one host call ([`Fs::direct`]):
 /// one a lookup meets (the host's `*_NOFOLLOW_ANY` refuses it) is learnt,
-/// its target read once ([`learn`]); a later lookup through it is the
+/// its target read once ([`learn`](links::learn)); a later lookup through it is the
 /// lookup of its target's path with the rest after it, made in one call
-/// again ([`through`]), once the host has looked at the link itself
+/// again ([`through`](links::through)), once the host has looked at the link itself
 /// (one call that follows no link on its way) and found it the same file,
 /// unchanged since (device, inode and change time: a link's target never
 /// changes in place). So what it finds is what the walk would find now,
