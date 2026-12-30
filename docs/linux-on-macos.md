@@ -2793,7 +2793,9 @@ that ended the wait is delivered, as with `rt_sigsuspend`.
 
 - A socket watched only for `EPOLLRDHUP`, or for nothing it reads or
   writes (its hang-up and error, which Linux reports whatever was asked),
-  gets a read filter with a low-water mark no read reaches.
+  gets a read filter with a low-water mark no read reaches; so does a
+  pipe's or FIFO's read end watched for nothing. A write end watched for
+  nothing gets a read filter, which fires only as its readers go.
 - A TCP socket watched for `EPOLLPRI` gets the exception filter for
   out-of-band data (`NOTE_OOB`), which also reports the end of the peer's
   stream, with no `NOTE_OOB`, for as long as it lasts: no urgent data can
@@ -3622,6 +3624,7 @@ descriptor:
 | `EV_EOF` on both of a socket's filters | hung up | `EPOLLHUP` added |
 | `EV_EOF` on a pipe's or terminal's read filter | hung up, readable while data is left | `EPOLLHUP`, `EPOLLIN` while data is left |
 | `EV_EOF` on a pipe's write filter (readers gone) | an error to write | `EPOLLOUT \| EPOLLERR` |
+| `EV_EOF` on a pipe's write end's read filter (readers gone) | an error to write | `EPOLLERR` |
 | `EV_ERROR` | — | `EPOLLERR` |
 | a FIFO's last writer gone (macOS reports nothing) | `select` asked between short slices (`crates/kernel/src/fifo.rs`) | `POLLHUP`/`EPOLLHUP` |
 | a pty slave's last guest holder gone (fwe holds it, so macOS reports nothing) | the guest processes' descriptors looked at between short slices | `POLLHUP`/`EPOLLHUP` |

@@ -779,8 +779,15 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // What it is, recorded as its filters are registered (a deletion
     // registers none).
     let kind = if op == EPOLL_CTL_DEL { Kind::Other } else { note_kind(fd as i32) };
-    let hangup_only =
-        (events & EPOLLRDHUP != 0 || !want_write) && !want_read && kind == Kind::Socket;
+    // A pipe or FIFO watched for neither direction: its hang-up (read
+    // end) or error (write end), which Linux reports as well. Its write
+    // end's read filter fires only as its readers go, its own direction
+    // holding nothing to read.
+    let pipe_only = !want_read && !want_write && matches!(kind, Kind::Pipe | Kind::Fifo);
+    let writer = pipe_only && write_end(fd as i32);
+    let hangup_only = (events & EPOLLRDHUP != 0 || !want_write)
+        && !want_read
+        && (kind == Kind::Socket || pipe_only && !writer);
     let extra = (if events & EPOLLONESHOT != 0 { libc::EV_ONESHOT } else { 0 })
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
@@ -833,7 +840,11 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
             udata: data as *mut libc::c_void,
         });
     };
-    push(libc::EVFILT_READ, want_read || hangup_only, hangup_only.then_some(i32::MAX as isize));
+    push(
+        libc::EVFILT_READ,
+        want_read || hangup_only || writer,
+        hangup_only.then_some(i32::MAX as isize),
+    );
     push(libc::EVFILT_WRITE, want_write, None);
     // A TCP socket's urgent data (`EPOLLPRI`): the host's exception filter
     // for out-of-band data.
@@ -1343,6 +1354,13 @@ fn is_pipe(fd: i32) -> bool {
     matches!(watched_kind(fd), Kind::Pipe | Kind::Fifo)
 }
 
+/// Whether `fd` is open for writing only: a pipe's write end, or a FIFO
+/// opened so.
+#[cfg(not(target_os = "linux"))]
+fn write_end(fd: i32) -> bool {
+    crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE == libc::O_WRONLY
+}
+
 /// Whether `fd`'s entry in set `epfd` still reports (a one-shot entry stops
 /// after its first report, until `EPOLL_CTL_MOD` re-arms it).
 #[cfg(not(target_os = "linux"))]
@@ -1612,6 +1630,8 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             libc::EVFILT_READ if eof && is_socket(fd) => {
                 bits |= READ | EPOLLRDHUP | if crate::net::hung_up(fd) { EPOLLHUP } else { 0 }
             }
+            // A pipe's write end whose readers have gone is in error.
+            libc::EVFILT_READ if eof && is_pipe(fd) && write_end(fd) => bits |= EPOLLERR,
             libc::EVFILT_READ if eof => bits |= EPOLLHUP | if ev.data > 0 { READ } else { 0 },
             // Edge-triggered, a pipe is readable anew only once written to.
             libc::EVFILT_READ
@@ -1978,6 +1998,47 @@ mod tests {
         closed(ep as i32);
         crate::host::sys::close(rd);
         crate::host::sys::close(wr);
+        crate::host::sys::close(ep as i32);
+    }
+
+    /// A pipe's ends watched for nothing report what Linux reports always:
+    /// the read end's hang-up once its writers go, the write end's error
+    /// once its readers go, and nothing before, a partly filled pipe
+    /// included.
+    #[test]
+    fn a_pipe_watched_for_nothing_reports_its_end() {
+        let _turn = turn();
+        let (mut p, mut q) = ([0i32; 2], [0i32; 2]);
+        assert_eq!(crate::host::sys::pipe(&mut p), 0);
+        assert_eq!(crate::host::sys::pipe(&mut q), 0);
+        // SAFETY: [guest] create1 takes no pointers.
+        let ep = unsafe { create1(0) };
+        assert!(ep >= 0);
+        for (fd, data) in [(p[0], 1), (q[1], 2)] {
+            let reg = event(0, data);
+            // SAFETY: [guest] a valid event pointer.
+            let r = unsafe { ctl(ep as u64, EPOLL_CTL_ADD, fd as u64, &reg as *const _ as u64) };
+            assert_eq!(r, 0);
+        }
+        let mut got = [event(0, 0); 4];
+        let gp = got.as_mut_ptr() as u64;
+        assert_eq!(crate::host::sys::write(p[1], b"x"), 1);
+        assert_eq!(crate::host::sys::write(q[1], b"x"), 1);
+        // SAFETY: [guest] room for 4 events.
+        assert_eq!(unsafe { pwait(ep as u64, gp, 4, 0, 0, 0) }, 0);
+
+        crate::host::sys::close(p[1]);
+        crate::host::sys::close(q[0]);
+        // SAFETY: [guest] room for 4 events.
+        let n = unsafe { pwait(ep as u64, gp, 4, 1000, 0, 0) };
+        let mut seen: Vec<(u64, u32)> =
+            got[..n.max(0) as usize].iter().map(|e| (data(e), { e.events })).collect();
+        seen.sort();
+        assert_eq!(seen, [(1, EPOLLHUP), (2, EPOLLERR)]);
+
+        closed(ep as i32);
+        crate::host::sys::close(p[0]);
+        crate::host::sys::close(q[1]);
         crate::host::sys::close(ep as i32);
     }
 
