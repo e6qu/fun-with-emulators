@@ -17,7 +17,7 @@ in [README.md](README.md#status); the current limitations, in
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | PRs 1, 2, 3, 4, 5, 6, 8, 9 and 10 done; 7 left |
+| M6 Native speed and coverage | Done |
 | M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
 | M8 Virtual networking | Done |
 
@@ -57,6 +57,12 @@ in [README.md](README.md#status); the current limitations, in
   fork child touching few pages.
 - **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
   runs natively, fwe keeping the parts of each 16 KiB host page.
+- **M6 PR 7 — Wine natively:** fwe's Wine (Wine's release with fwe's
+  patch, which maps Windows' shared user data above 4 GiB; built by the
+  release, put in a root by `fwe-fetch wine`) runs ARM64 Windows console
+  programs natively, within 1.5× of the same source built for macOS.
+  Memory below 4 GiB is given to `MAP_FIXED` and reached by fault: a
+  Windows program's own reads of 0x7ffe0000 work.
 - **M6 PR 8 — Large images natively:** Chromium's page load and video
   frame within 1.5× of Chrome for Testing on macOS. Code beyond its
   stubs' reach runs natively, its sites traps fwe carries out; a kept
@@ -173,7 +179,7 @@ Held in CI against the same work natively on the same runner
 | Benchmark | Budget |
 |---|---|
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
-| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency; Chromium's page load and video frame | 1.5× |
+| git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency; Chromium's page load and video frame; a Windows program through fwe's Wine (computing, files, threads, events) | 1.5× |
 | a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
 | `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
 | `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
@@ -184,29 +190,11 @@ Held in CI against the same work natively on the same runner
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
 
-### M6 — Native speed and native coverage
-
-#### PR 7 — Wine natively
-
-- [ ] **Memory below 4 GiB:** Wine 11 maps Windows' shared user data at
-  0x7ffe0000 and its first thread's block below 2 GiB, and macOS keeps
-  every arm64 program's lowest 4 GiB unmapped (an ad hoc signed program
-  with a smaller `__PAGEZERO` is killed at launch; Xcode 26.4's
-  `-x86_64_layout_emulation` gives none either). Until fwe has a way to
-  that memory, Wine runs in the VM (`--vm`).
-- [ ] Code Wine maps executable prepared as a program's own (its `x18`
-  uses rewritten: Windows keeps the TEB there), Wine keeping Windows'
-  4 KiB pages itself on 16 KiB ones; ARM64 Windows programs run without
-  `--vm`, benchmarked against the same sources built for macOS.
-
-**Done when:** Wine's test program runs natively in CI and its benchmarks
-hold 1.5×.
-
 ### M7 — Graphical programs and sandboxes
 
 #### PR 4 — Graphical Wine
 
-Natively, so after M6 PR 7 (the VM has no GPU).
+Natively, with fwe's Wine (the VM has no GPU).
 
 - [ ] **Direct3D's way to the GPU chosen by a probe:** what DXVK and
   VKD3D-Proton need of Vulkan against what MoltenVK has; fwe's driver

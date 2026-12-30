@@ -8222,8 +8222,8 @@ fn wine_runs_windows_programs_natively() {
 /// Wine in a copy of root `cached` (with `build` in its `/usr/local`, by
 /// `fwe-fetch wine`), in the VM if `vm`: `wine --version` gives `version`, `wineboot` makes a
 /// prefix, `cmd` runs a batch command, and a C program
-/// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
-/// exception and a child process.
+/// (`guests/windows/winprog.c`, built with zig) reads the shared user data
+/// at 0x7ffe0000 and uses files, threads, an exception and a child process.
 fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, version: &str) {
     use std::os::unix::process::CommandExt;
     // A root of each test's own: the VM's and the native one run side by
@@ -8346,7 +8346,8 @@ fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, ver
     assert_eq!(stdout(&batch).replace("\r\n", "\n"), "hello from cmd\n");
     assert_eq!(
         stdout(&program).replace("\r\n", "\n"),
-        "arm64: 1\nfile: written by Windows, deleted 1\nthreads: 4000, exit codes 10\n\
+        "arm64: 1\nshared user data: version 1, time moves 1\n\
+         file: written by Windows, deleted 1\nthreads: 4000, exit codes 10\n\
          exception: handled\nchild: hello\nchild exited 7\n"
     );
 }
