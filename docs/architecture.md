@@ -2311,6 +2311,28 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   - A fork child rebuilds the epoll and timerfd kqueues (one for a timerfd
     and its duplicates). A timer keeps its schedule, and one with an
     expiry due and unread is readable in the child at once.
+- **NT synchronization objects** (`crates/kernel/src/ntsync.rs`,
+  `/dev/ntsync`; `verify/tla/NtSync.tla`):
+  - An open of the device is an instance, whose memory (a host shared
+    memory object with no name) holds its lock and a slot for each wait
+    that sleeps; each object it makes is an anonymous descriptor and a
+    host shared memory object holding its state as one word. A process
+    given a descriptor (`fork`, `SCM_RIGHTS`, `execve`) is given that
+    memory with it, and the host frees it with the last descriptor.
+  - Every change of an object is one store under the instance's lock,
+    which a process takes over from a holder that has died. A wait takes
+    what it waits for under the lock, or fills in a slot marked waiting
+    and sleeps on the slot's word. A post serves the waiting slots that
+    list the object, oldest first, under the lock: a wait whose owner
+    runs and that can have what it waits for is given it, as Linux's
+    driver hands objects to its waiters. A wait for all of objects the
+    posting process does not all map is woken to try again itself (a
+    pulse counting its event as set for that try).
+  - A sleeper looks at its objects again at each slice's end, so a poster
+    killed from outside fwe between its store and its serving leaves it a
+    slice late, not asleep for good; a slot whose owner has gone is freed
+    by the next process looking for one, and a process frees its own as
+    it runs another program.
 - **`EPOLLEXCLUSIVE`** (`crates/kernel/src/exclusive.rs`): a page every
   fwe process maps counts, for each pipe a set watches exclusively, its
   writes and the writes a waiter took. A set a write woke reports it only
@@ -3801,6 +3823,11 @@ mark what holds in one backend only.
 
 ### Event descriptors
 
+- An NT synchronization instance has 256 slots for waits that sleep at
+  once; a wait past them fails with `ENOMEM`. A pulsed event lets go a
+  wait for all of objects the pulsing process does not all map only if
+  the others are there when the woken wait tries again, not when the
+  event was pulsed.
 - `EPOLLEXCLUSIVE` wakes one waiter only for a pipe, and counts only the
   writes fwe's processes make with `write` and `writev`. A socket (a
   shared listening socket among them) or a pipe another program writes to

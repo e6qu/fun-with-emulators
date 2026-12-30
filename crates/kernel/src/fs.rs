@@ -42,7 +42,8 @@ fn device_name(absolute: &[u8]) -> Option<&[u8]> {
     (parent.ends_with(b"/dev/")
         && (DEVICES.contains(&name)
             || crate::loopdev::node_named(name).is_some()
-            || (name == b"fwe-gpu" && crate::vulkan::device::present())))
+            || (name == b"fwe-gpu" && crate::vulkan::device::present())
+            || (name == b"ntsync" && crate::ntsync::present())))
     .then_some(name)
 }
 
@@ -1834,6 +1835,9 @@ impl Fs {
         if crate::syncfile::is(fd) {
             return b"anon_inode:sync_file".to_vec();
         }
+        if crate::ntsync::is_object(fd) {
+            return b"anon_inode:ntsync".to_vec();
+        }
         if let Some(name) = crate::specialfd::anon_name(fd) {
             return format!("anon_inode:{name}").into_bytes();
         }
@@ -3333,6 +3337,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
         let own = match (&name[..], own) {
             (b"full", _) => Some(full_node()),
             (b"fwe-gpu", _) => Some(crate::vulkan::device::node()),
+            (b"ntsync", _) => Some(crate::ntsync::node()),
             (_, own) => own,
         };
         let dir = match own {
@@ -4103,7 +4108,8 @@ fn fwe_device(name: &[u8], node: crate::devnodes::Node) -> Result<Vec<u8>, i32> 
     // group a disk.
     // Anyone can use the GPU, as a Linux desktop's user can its render node.
     let anyone = node.kind == crate::devnodes::S_IFCHR && node.major == 1
-        || crate::vulkan::device::is_node(node);
+        || crate::vulkan::device::is_node(node)
+        || crate::ntsync::is_node(node);
     let perm = if anyone { 0o666 } else { 0o660 };
     match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(name)?, node, perm) {
         Ok(()) | Err(errno::EEXIST) => Ok(dir),

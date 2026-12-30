@@ -133,6 +133,10 @@ fn locks() -> Vec<&'static dyn ForkLock> {
     // The room's claims and free ranges (a guest's `munmap` takes them).
     #[cfg(target_os = "macos")]
     v.push(&room::CLAIMS);
+    // NT synchronization objects' descriptors and memory (their waits
+    // and requests take it without the kernel lock).
+    #[cfg(target_os = "macos")]
+    v.push(&ntsync::REG);
     // The low ranges given memory (a guest's `mmap` below 4 GiB takes it).
     v.push(&lowmem::GRANTED);
     v.extend([

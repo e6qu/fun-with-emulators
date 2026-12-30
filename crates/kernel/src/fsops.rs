@@ -4826,6 +4826,14 @@ pub(crate) fn open_device(
             Err(e) => err(e),
         };
     }
+    // An NT synchronization instance is its node's descriptor
+    // ([`crate::ntsync`]).
+    if crate::ntsync::is_node(node) {
+        return match crate::ntsync::opened(fd) {
+            Ok(()) => fd as i64,
+            Err(e) => err(e),
+        };
+    }
     // The GPU's DRM nodes are their nodes' descriptors too, marked by the
     // caller ([`crate::vulkan::drm`]).
     if crate::vulkan::drm::kind_of(node).is_some() {

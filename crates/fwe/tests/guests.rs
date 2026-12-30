@@ -6051,6 +6051,24 @@ fn sound_clients_play_on_fwes_sound_server() {
     }
 }
 
+/// NT synchronization objects (`/dev/ntsync`, `guests/c/ntsync.c`) as
+/// wineserver and Wine's processes use them: an object's descriptor is
+/// Linux's anonymous inode; a fork child's wait is served by its parent's
+/// post; an object made after the fork and passed over a Unix socket
+/// (`SCM_RIGHTS`) is waited on in the child; a thread's wait for all of two
+/// objects is served once both are posted; a mutex whose owner, another
+/// process, left it is killed and then taken as abandoned (`EOWNERDEAD`).
+#[test]
+fn ntsync_objects_between_processes() {
+    c_guest_prints_traced(
+        "ntsync",
+        &[],
+        "device: open\nevent: anon_inode:ntsync\n\
+         fork child, then a passed semaphore: status 0\n\
+         a thread's wait for both: 0\nowner's child: status 0\nkilled: 0\ntaken: EOWNERDEAD\n",
+    );
+}
+
 /// Memory below 4 GiB at a fixed address (`guests/c/lowmap.c`), which
 /// macOS keeps from every arm64 program: natively `MAP_FIXED_NOREPLACE`
 /// finds the place taken (`EEXIST`), and `MAP_FIXED` is given memory there,

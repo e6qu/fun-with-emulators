@@ -889,6 +889,11 @@ Notepad draws on fwe's display and takes what is typed into it.
   descriptors with `SCM_RIGHTS` (received descriptors are not held to
   `RLIMIT_NOFILE`), and suspends threads with ordinary signals. It stays
   a while after its last client leaves; `wineserver -w` waits for it.
+- **Synchronization:** Wine keeps Windows' events, mutexes and
+  semaphores (and the objects that stand for a thread or process ending)
+  as NT synchronization objects of `/dev/ntsync`, which wineserver makes
+  and passes to the processes that use them; a process sets and waits on
+  them itself, without a request to wineserver ([Devices](#devices)).
 - **Shared memory:** wineserver shares session and object memory through
   files it creates and unlinks, which Wine processes map private and
   writable. fwe gives such a mapping Linux's behaviour: each page shows
@@ -2351,6 +2356,13 @@ numbers mean nothing there. fwe keeps its own:
 - **Loop devices** are fwe's own block devices 7:N with
   `/dev/loop-control` (10:237), in a shared record (`loopdev.rs`); fwe
   carries out their reads, writes and requests on the attached file.
+- **NT synchronization objects** are fwe's character device 10:242,
+  `/dev/ntsync`, as Linux's driver offers them to Wine: semaphores,
+  mutexes and events, and waits for any or all of them, which Wine's
+  processes make and wait on themselves rather than through wineserver.
+  macOS has no such objects; fwe keeps each object's state in host shared
+  memory its holders map, and a wait sleeps on a shared host address wait
+  ([architecture.md](architecture.md#event-descriptors-and-inotify)).
 - **The GPU** is fwe's character device 10:241, `/dev/fwe-gpu`, which
   fwe's Linux Vulkan driver (`/etc/vulkan/icd.d/libvulkan_fwe.so`) opens,
   there where a Mac Vulkan driver is installed:

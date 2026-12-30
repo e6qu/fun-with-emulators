@@ -90,6 +90,9 @@ pub(crate) mod kind {
     pub const STORE: u8 = 7;
     /// A host file whose record fwe keeps ([`crate::fdmarks::export`]).
     pub const FILE: u8 = 8;
+    /// The NT synchronization device or one of its objects
+    /// ([`crate::ntsync`]).
+    pub const NTSYNC: u8 = 9;
 }
 
 /// What a descriptor fwe stands in for takes to another process: its kind,
@@ -680,6 +683,7 @@ fn export(fd: i32) -> Option<Export> {
         .or_else(|| crate::pidfd::export(fd))
         .or_else(|| crate::netns::export(fd))
         .or_else(|| crate::filestore::desc::export(fd))
+        .or_else(|| crate::ntsync::export(fd))
 }
 
 /// Take what a bundle describes for received descriptor `fd`: whether it
@@ -694,6 +698,7 @@ fn import(kind: u8, fd: i32, state: &[u8], companions: Vec<i32>) -> bool {
         kind::NETNS => crate::netns::import(fd, &mut d),
         kind::STORE => crate::filestore::desc::import(fd, &mut d),
         kind::FILE => crate::fdmarks::import(fd, &mut d),
+        kind::NTSYNC => crate::ntsync::import(fd, &mut d, companions),
         _ => false,
     }
 }
