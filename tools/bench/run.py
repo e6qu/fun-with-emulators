@@ -3409,8 +3409,10 @@ def windows(a, fwe, guest_env, results):
         for line in r.stderr.splitlines():
             m = re.search(r"\[fwe (\d+)\] timing: exit: (.*?\d+ system calls, by number.*)", line)
             if m:
-                print(f"Windows program, {part} timed: process {m.group(1)}: {m.group(2)[:1600]}",
-                      file=sys.stderr)
+                # The epoll events its waits were not told of, at the end.
+                untold = re.search(r"; (epoll events not told: [^;]*)", m.group(2))
+                print(f"Windows program, {part} timed: process {m.group(1)}: {m.group(2)[:1600]}"
+                      + (f"; {untold.group(1)}" if untold else ""), file=sys.stderr)
     # Where the time goes: fwe's sampler in each of Wine's processes (the
     # program, wineserver), the host's kernel by host call.
     pcs("Windows program", ours)

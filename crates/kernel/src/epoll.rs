@@ -1410,6 +1410,59 @@ fn is_unix(fd: i32) -> bool {
     named == 0 && i32::from(sa.ss_family) == libc::AF_UNIX
 }
 
+/// What a wait found that the guest is not told of, and the naps of
+/// [`kevent_wait`] it led to, counted with `FWE_TIMING` ([`counts`]).
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum Untold {
+    /// A pipe fwe holds full ([`crate::fdstate::pipe_full`]) has room on
+    /// the host.
+    PipeFull,
+    /// An edge-triggered pipe read from that holds no more than before.
+    NotGrown,
+    /// Readiness the guest did not ask for.
+    NotAsked,
+    /// A socket whose filter lets in nothing of what arrived.
+    Filtered,
+    /// A wait that found only such events, napped.
+    Napped,
+}
+
+#[cfg(not(target_os = "linux"))]
+const UNTOLD: [&str; 5] =
+    ["full pipes' room", "pipes not grown", "readiness not asked for", "filtered out", "naps"];
+
+#[cfg(not(target_os = "linux"))]
+static UNTOLD_COUNTS: [std::sync::atomic::AtomicU64; UNTOLD.len()] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; UNTOLD.len()];
+
+/// One more of `what`, if `FWE_TIMING` is on.
+#[cfg(not(target_os = "linux"))]
+#[inline]
+fn untold(what: Untold) {
+    if crate::timing::on() {
+        UNTOLD_COUNTS[what as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The events waits found that the guest is not told of, by kind, and
+/// the naps they led to; `None` if there were none.
+pub fn counts() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return None;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let found: Vec<String> = UNTOLD
+            .iter()
+            .zip(&UNTOLD_COUNTS)
+            .map(|(name, n)| (name, n.load(std::sync::atomic::Ordering::Relaxed)))
+            .filter(|&(_, n)| n > 0)
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect();
+        (!found.is_empty()).then(|| format!("epoll events not told: {}", found.join(", ")))
+    }
+}
+
 /// Wait up to `ms` milliseconds (forever if negative) on kqueue `epfd` for
 /// at most `room` events: `(fd, epoll bits, data)`, one per descriptor
 /// (kqueue reports reading and writing separately; epoll as one event).
@@ -1428,6 +1481,7 @@ fn kevent_wait(epfd: i32, room: usize, ns: i64) -> Result<Vec<(i32, u32, u64)>, 
         // pipe's room, by level) is reported again at once: looked at
         // again each millisecond.
         if reported > 0 {
+            untold(Untold::Napped);
             crate::thread::nap_ns(1_000_000);
         }
         // Nothing the guest asked for (or the events went to another
@@ -1481,6 +1535,7 @@ fn kevent_once(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
     if crate::sockfilter::any() {
         for r in ready.iter_mut().filter(|r| r.1 & READ != 0) {
             if matches!(crate::net::filtered_readable(r.0), Some((false, _))) {
+                untold(Untold::Filtered);
                 r.1 &= !READ;
             }
         }
@@ -1562,7 +1617,10 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             libc::EVFILT_READ
                 if ev.flags & libc::EV_CLEAR != 0
                     && is_pipe(fd)
-                    && !pipe_grew(epfd, fd, ev.data as i64, &before) => {}
+                    && !pipe_grew(epfd, fd, ev.data as i64, &before) =>
+            {
+                untold(Untold::NotGrown)
+            }
             libc::EVFILT_READ => bits |= READ,
             // A pipe whose readers have gone is an error to write to; a
             // socket whose writing side is shut stays writable (a write
@@ -1570,7 +1628,7 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             libc::EVFILT_WRITE if eof && !is_socket(fd) => bits |= WRITE | EPOLLERR,
             // A pipe given less than the host's capacity is not writable
             // while full, which the host does not know.
-            libc::EVFILT_WRITE if crate::fdstate::pipe_full(fd) => {}
+            libc::EVFILT_WRITE if crate::fdstate::pipe_full(fd) => untold(Untold::PipeFull),
             // A socket's priority band is writable as its normal data is.
             libc::EVFILT_WRITE => bits |= WRITE | if is_socket(fd) { EPOLLWRBAND } else { 0 },
             // Urgent data waits.
@@ -1609,7 +1667,11 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             r.1 |= EPOLLHUP;
         }
         let asked = interest_read(|m| m.get(&epfd).and_then(|l| l.get(&r.0)).map(|&(ev, _)| ev));
+        let found = r.1;
         r.1 &= asked.unwrap_or(!0) | EPOLLERR | EPOLLHUP;
+        if found != 0 && r.1 == 0 {
+            untold(Untold::NotAsked);
+        }
     }
     ready.retain(|r| r.1 != 0);
     for &(fd, ..) in &ready {

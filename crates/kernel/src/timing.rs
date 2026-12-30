@@ -590,6 +590,7 @@ pub fn calls_and_signals() -> String {
         crate::vulkan::device::counts(),
         crate::fdtable::plugs(),
         crate::lookups::counts(),
+        crate::epoll::counts(),
         crate::procvm::counts(),
         crate::signote::answer_counts(),
     ]
