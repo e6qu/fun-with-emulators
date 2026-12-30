@@ -3836,8 +3836,10 @@ mark what holds in one backend only.
 
 ### Event descriptors
 
-- An NT synchronization instance has 256 slots for waits that sleep at
-  once; a wait past them fails with `ENOMEM`. A pulsed event lets go a
+- `/dev/ntsync` is native only: a process in fwe's VM has none (Wine there
+  keeps its objects in wineserver). An NT synchronization instance has 256
+  slots for waits that sleep at once; a wait past them fails with
+  `ENOMEM`. A pulsed event lets go a
   wait for all of objects the pulsing process does not all map only if
   the others are there when the woken wait tries again, not when the
   event was pulsed.

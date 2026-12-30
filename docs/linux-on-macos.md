@@ -2363,6 +2363,8 @@ numbers mean nothing there. fwe keeps its own:
   macOS has no such objects; fwe keeps each object's state in host shared
   memory its holders map, and a wait sleeps on a shared host address wait
   ([architecture.md](architecture.md#event-descriptors-and-inotify)).
+  Natively only: in fwe's VM there is no `/dev/ntsync`, and Wine keeps
+  them in wineserver.
 - **The GPU** is fwe's character device 10:241, `/dev/fwe-gpu`, which
   fwe's Linux Vulkan driver (`/etc/vulkan/icd.d/libvulkan_fwe.so`) opens,
   there where a Mac Vulkan driver is installed:

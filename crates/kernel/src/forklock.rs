@@ -127,6 +127,7 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &epoll::HELD,
         &epoll::WRITES,
         &epoll::KINDS,
+        &epoll::SPECIAL,
         &scm::PENDING,
         &forward::LISTENERS,
     ]);

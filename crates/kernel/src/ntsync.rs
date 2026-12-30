@@ -54,12 +54,23 @@ pub fn node() -> crate::devnodes::Node {
 /// Whether `n` is the device's node (fwe's on macOS; on Linux the host's
 /// own device is the guest's).
 pub fn is_node(n: crate::devnodes::Node) -> bool {
-    cfg!(target_os = "macos") && n == node()
+    present() && n == node()
 }
 
-/// Whether `/dev/ntsync` is fwe's to show.
+/// The backend runs guest code in fwe's VM, whose processes have no
+/// device: their synchronization stays wineserver's, as before the
+/// device was fwe's (a change of what VM processes do is verified on the
+/// real hypervisor first, which has not run it).
+static ABSENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `/dev/ntsync` is fwe's to show: natively, on macOS.
 pub fn present() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_os = "macos") && !ABSENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The backend runs guest code in fwe's VM: there is no device.
+pub fn absent() {
+    ABSENT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Device node descriptor `fd` was just opened: it is a new instance.

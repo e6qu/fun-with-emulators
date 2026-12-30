@@ -911,6 +911,8 @@ pub(super) fn become_vm_process() -> Result<(), String> {
     // The guest's memory is the VM's, not the process's the Mac's Vulkan
     // driver works in.
     fwe_kernel::vulkan::device::absent();
+    // Nor NT synchronization objects ([`fwe_kernel::ntsync`]).
+    fwe_kernel::ntsync::absent();
     install(host::WAKE_SIGNAL, 0);
     // Held since fwe's start or its exec ([`host::hold_wake`]).
     host::hold_wake(false);

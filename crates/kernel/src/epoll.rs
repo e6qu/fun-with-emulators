@@ -40,10 +40,86 @@ type Interest = std::collections::BTreeMap<i32, (u32, u64)>;
 pub(crate) static INTEREST: crate::kept::Kept<Option<std::collections::HashMap<i32, Interest>>> =
     crate::kept::Kept::new(None);
 
+/// The interest lists, to change: each such look counts as a change
+/// ([`INTEREST_CHANGES`]).
 #[cfg(not(target_os = "linux"))]
 fn interest<R>(f: impl FnOnce(&mut std::collections::HashMap<i32, Interest>) -> R) -> R {
     let mut g = INTEREST.lock();
+    let r = f(g.get_or_insert_with(Default::default));
+    INTEREST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    r
+}
+
+/// The interest lists, only to read.
+#[cfg(not(target_os = "linux"))]
+fn interest_read<R>(f: impl FnOnce(&std::collections::HashMap<i32, Interest>) -> R) -> R {
+    let mut g = INTEREST.lock();
     f(g.get_or_insert_with(Default::default))
+}
+
+/// How many times the interest lists were taken to change: what a wait
+/// found of a set's entries ([`SPECIAL`]) holds while this is unchanged.
+#[cfg(not(target_os = "linux"))]
+static INTEREST_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A set's entries a wait looks at itself, besides the host's events:
+/// FIFO read ends and pty masters watched for reading (their hang-up),
+/// mounts files and bpf objects, and those added with `EPOLLEXCLUSIVE`;
+/// each as `(fd, data, events)`.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Default)]
+pub(crate) struct Special {
+    fifos: Vec<(i32, u64, u32)>,
+    mounts: Vec<(i32, u64, u32)>,
+    exclusive: Vec<i32>,
+}
+
+/// Each set's [`Special`] entries, found by the last wait on it, with
+/// [`INTEREST_CHANGES`] as it was then: what a file is (a FIFO, a mounts
+/// file, a bpf object) is its descriptor's for as long as an entry names
+/// it, so the entries hold until the lists change, and a wait on a set of
+/// sockets and pipes alone (wineserver's) costs no look at each of its
+/// entries. Taken outside the kernel lock (a wait), so held across a fork
+/// ([`crate::forklock`]).
+#[cfg(not(target_os = "linux"))]
+pub(crate) static SPECIAL: crate::kept::Kept<Vec<(i32, u64, Special)>> =
+    crate::kept::Kept::new(Vec::new());
+
+/// Set `ep`'s [`Special`] entries, as the lists are now.
+#[cfg(not(target_os = "linux"))]
+fn special(ep: i32) -> Special {
+    use fwe_abi::epoll::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    let changes = INTEREST_CHANGES.load(SeqCst);
+    if let Some(s) = SPECIAL.if_used()
+        && let Some((_, _, found)) = s.iter().find(|k| k.0 == ep && k.1 == changes)
+    {
+        return found.clone();
+    }
+    let list: Vec<(i32, (u32, u64))> = interest_read(|m| {
+        m.get(&ep).map_or_else(Vec::new, |l| l.iter().map(|(&fd, &v)| (fd, v)).collect())
+    });
+    let mut found = Special::default();
+    for (fd, (ev, data)) in list {
+        // (A socket or an anonymous pipe never is a FIFO to look at: the
+        // host reports their ends.)
+        if ev & READ != 0
+            && !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe)
+            && crate::fifo::watched(fd)
+        {
+            found.fifos.push((fd, data, ev));
+        }
+        if crate::mountwatch::is(fd) || bpf_watched(ep, fd) {
+            found.mounts.push((fd, data, ev));
+        }
+        if ev & EPOLLEXCLUSIVE != 0 && ev & EPOLLIN != 0 {
+            found.exclusive.push(fd);
+        }
+    }
+    let mut s = SPECIAL.lock();
+    s.retain(|k| k.0 != ep);
+    s.push((ep, changes, found.clone()));
+    found
 }
 
 /// Each duplicate of an epoll descriptor, as (its number, the number the
@@ -85,7 +161,7 @@ pub fn watches(efd: i32, tfd: i32) -> Option<bool> {
     #[cfg(not(target_os = "linux"))]
     {
         let efd = set_of(efd);
-        interest(|m| m.get(&efd).map(|list| list.contains_key(&tfd)))
+        interest_read(|m| m.get(&efd).map(|list| list.contains_key(&tfd)))
     }
 }
 
@@ -117,6 +193,7 @@ pub fn closed(fd: i32) {
             for list in m.values_mut() {
                 list.remove(&fd);
             }
+            INTEREST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         if let Some(mut e) = EDGES.if_used() {
             e.retain(|k| k.0 != fd && k.1 != fd);
@@ -181,7 +258,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     e.u64(0);
     #[cfg(not(target_os = "linux"))]
     {
-        let lists = interest(|m| m.clone());
+        let lists = interest_read(|m| m.clone());
         let aliases = ALIASES.lock().clone();
         write(e, &lists, &aliases);
     }
@@ -198,7 +275,7 @@ pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
     #[cfg(not(target_os = "linux"))]
     {
         let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
-        let all = interest(|m| m.clone());
+        let all = interest_read(|m| m.clone());
         let aliases = ALIASES.lock().clone();
         let (mut lists, mut kept) = (std::collections::HashMap::new(), Vec::new());
         for (&set, list) in &all {
@@ -449,7 +526,7 @@ pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
         if op == EPOLL_CTL_ADD && is_epoll(target) && nesting_refused(ep, set_of(target)) {
             return err(errno::ELOOP);
         }
-        let listed = interest(|m| m.get(&ep).and_then(|l| l.get(&target)).map(|&(ev, _)| ev));
+        let listed = interest_read(|m| m.get(&ep).and_then(|l| l.get(&target)).map(|&(ev, _)| ev));
         match op {
             EPOLL_CTL_ADD if listed.is_some() => return err(errno::EEXIST),
             EPOLL_CTL_DEL | EPOLL_CTL_MOD if listed.is_none() => return err(errno::ENOENT),
@@ -542,7 +619,7 @@ fn bpf_watched(ep: i32, fd: i32) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn is_epoll(fd: i32) -> bool {
     let set = set_of(fd);
-    interest(|m| m.contains_key(&set))
+    interest_read(|m| m.contains_key(&set))
 }
 
 /// The most epoll descriptors one path of nested sets can pass through
@@ -558,7 +635,7 @@ fn nesting_refused(ep: i32, target: i32) -> bool {
     // A list names a set by whichever number of it was added.
     let aliases: Vec<(i32, i32)> = ALIASES.if_used().map(|a| a.clone()).unwrap_or_default();
     let set_of = |fd: i32| aliases.iter().find(|k| k.0 == fd).map_or(fd, |k| k.1);
-    interest(|m| {
+    interest_read(|m| {
         let m: std::collections::HashMap<i32, Interest> = m
             .iter()
             .map(|(&ep, list)| (ep, list.iter().map(|(&fd, &v)| (set_of(fd), v)).collect()))
@@ -865,37 +942,7 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
     use fwe_abi::epoll::*;
     let ep = epfd as i32;
     let max = maxevents as usize;
-    let fifos: Vec<(i32, u64, u32)> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|(_, (ev, _))| ev & READ != 0)
-                .map(|(&fd, &(ev, d))| (fd, d, ev))
-                .collect()
-        })
-    })
-    .into_iter()
-    // (A socket or an anonymous pipe never is: the host reports their
-    // ends.)
-    .filter(|&(fd, ..)| {
-        !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe) && crate::fifo::watched(fd)
-    })
-    .collect();
-    let mounts: Vec<(i32, u64, u32)> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|&(&fd, _)| crate::mountwatch::is(fd) || bpf_watched(ep, fd))
-                .map(|(&fd, &(ev, d))| (fd, d, ev))
-                .collect()
-        })
-    });
-    let exclusive: Vec<i32> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|(_, (ev, _))| ev & EPOLLEXCLUSIVE != 0 && ev & EPOLLIN != 0)
-                .map(|(&fd, _)| fd)
-                .collect()
-        })
-    });
+    let Special { fifos, mounts, exclusive } = special(ep);
     if fifos.is_empty() && mounts.is_empty() && !exclusive.is_empty() {
         return wait_exclusive(ep, events, max, ns, &exclusive);
     }
@@ -1301,7 +1348,7 @@ fn is_pipe(fd: i32) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn armed(epfd: i32, fd: i32) -> bool {
     use fwe_abi::epoll::*;
-    interest(|m| {
+    interest_read(|m| {
         m.get(&epfd)
             .and_then(|l| l.get(&fd))
             .is_some_and(|&(ev, _)| ev & (READ | WRITE | EPOLLWRBAND | EPOLLRDHUP | EPOLLPRI) != 0)
@@ -1561,12 +1608,12 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
         if ends.iter().any(|&(fd, read, write)| fd == r.0 && read && write) && is_socket(r.0) {
             r.1 |= EPOLLHUP;
         }
-        let asked = interest(|m| m.get(&epfd).and_then(|l| l.get(&r.0)).map(|&(ev, _)| ev));
+        let asked = interest_read(|m| m.get(&epfd).and_then(|l| l.get(&r.0)).map(|&(ev, _)| ev));
         r.1 &= asked.unwrap_or(!0) | EPOLLERR | EPOLLHUP;
     }
     ready.retain(|r| r.1 != 0);
     for &(fd, ..) in &ready {
-        let oneshot = interest(|m| {
+        let oneshot = interest_read(|m| {
             m.get(&epfd).and_then(|l| l.get(&fd)).is_some_and(|&(ev, _)| ev & EPOLLONESHOT != 0)
         });
         if oneshot {
