@@ -20,9 +20,9 @@
 # on Arm (ARM64), the only kind Wine runs here.
 #
 # fwe's Wine (tools/wine/build.py: Wine's release with fwe's patch, built
-# for musl, without X) comes from the release page of the fwe beside this
-# script (or on the PATH), its archive checked against the SHA-256 the
-# release lists; `FWE_WINE_RELEASES` names another place releases are
+# for musl, with its X11 driver) comes from the release page of the fwe
+# beside this script (or on the PATH), its archive checked against the
+# SHA-256 the release lists; `FWE_WINE_RELEASES` names another place releases are
 # kept (`file://` too), and `FWE_WINE` a directory build.py made, for a
 # build of fwe with no release. Its files are listed in the root's
 # /usr/local/lib/fwe-wine.files, which the next fetch removes first.

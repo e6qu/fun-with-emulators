@@ -526,8 +526,10 @@ jobs:
 
   # Graphical programs on fwe's display (`fwe-display`, with Xwayland as
   # its X server): the tests' own X and Wayland clients, fetched roots'
-  # programs (FWE_DISPLAY_TESTS, CI only) and Wine's in the VM, driven and
-  # checked through the display's test interface. A root's own X server
+  # programs (FWE_DISPLAY_TESTS, CI only), Alpine's Wine's in the VM and
+  # fwe's Wine's natively (the `wine-build` job's, FWE_WINE_NATIVE; zig
+  # builds the Direct3D demo), driven and checked through the display's
+  # test interface. A root's own X server
   # (Alpine's Xvfb, with GLX) is driven with xdotool and captured with
   # libX11 (`LIBX11`). Vulkan and OpenGL run on the runner's GPU through
   # fwe's Vulkan driver on MoltenVK (FWE_VULKAN_DRIVER). Sound
@@ -537,9 +539,15 @@ jobs:
   display:
     name: Display (macos-26)
     runs-on: macos-26
+    needs: wine-build
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
@@ -554,7 +562,7 @@ jobs:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
       # Unicorn: the hypervisor stand-in, Wine's VM.
-      - run: brew install xdotool unicorn molten-vk vulkan-tools
+      - run: brew install xdotool unicorn molten-vk vulkan-tools zig
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
       # runner, which fails nothing.
@@ -578,6 +586,7 @@ jobs:
         env:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
+          FWE_WINE_NATIVE: ${{ github.workspace }}/target/wine-native
           # The display's Xwayland's calls, for a test's failure report.
           FWE_DISPLAY_TRACE: "1"
       # The tests whose sound is checked, one at a time and after the rest

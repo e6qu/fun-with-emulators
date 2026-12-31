@@ -16486,6 +16486,278 @@ fn alpine_display_wine_notepad_in_the_vm() {
     assert_ne!(after.digest, before.digest, "typing showed nothing: {}", notepad.report());
 }
 
+/// fwe's Wine (`FWE_WINE_NATIVE`: a build of `tools/wine/build.py`, CI's
+/// `wine-build` job's) in a display root of `test`'s own, put in its
+/// `/usr/local` by `fwe-fetch wine` as a user's is, and a prefix made in
+/// it (`wineboot`); `None`, the test skipped, where no build is named.
+fn wine_display_root(x: &XServer, test: &str) -> Option<ScratchRoot> {
+    let Some(build) = std::env::var_os("FWE_WINE_NATIVE") else {
+        eprintln!("skipped: set FWE_WINE_NATIVE to a build of tools/wine/build.py");
+        return None;
+    };
+    let root = x11_root(test);
+    let fetched = Command::new("sh")
+        .arg(repo().join("tools/fwe-fetch"))
+        .arg("wine")
+        .arg(&root.0)
+        .env("FWE_WINE", build)
+        .output_alone()
+        .unwrap();
+    assert!(
+        fetched.status.success(),
+        "fwe-fetch wine: {}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let mut boot = wine_on_display(x, &root, &format!("{test}-wineboot"), &["wineboot", "--init"]);
+    let status = boot.exits(600);
+    assert!(status.success(), "wineboot: {status}: {}", boot.report());
+    Some(root)
+}
+
+/// `wine ARGS` natively in display root `root` (`wine_display_root`), as
+/// program `name`, waiting for wineserver to end with it; its calls that
+/// fail are traced, with each `openat` (the GPU's device among them).
+fn wine_on_display(x: &XServer, root: &ScratchRoot, name: &str, args: &[&str]) -> Gui {
+    let words: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+    let script = format!("wine {}; s=$?; wineserver -w; exit $s", words.join(" "));
+    let env = [
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("WINEPREFIX", "/root/.wine"),
+        // No Mono or Gecko to offer to install; Wine's errors, and its
+        // loader's warnings: which module failed to load, and why.
+        ("WINEDLLOVERRIDES", "mscoree,mshtml="),
+        ("WINEDEBUG", "err+all,warn+module,+timestamp,+pid"),
+    ];
+    // busybox by name: `/bin/sh` is an absolute link the host would follow
+    // out of the root.
+    Gui::start_traced(
+        x,
+        name,
+        root,
+        "/bin/busybox",
+        &["sh", "-c", &script],
+        &env,
+        "--strace=failures,openat",
+    )
+}
+
+/// Wine's own Notepad, Minesweeper and Registry Editor, natively through
+/// fwe's Wine and its X11 driver on fwe's display: each window drawn, and
+/// what is typed into Notepad shown.
+#[test]
+fn alpine_display_wine_natively_draws_its_programs() {
+    let Some(x) = display_tests() else { return };
+    let Some(root) = wine_display_root(&x, "wine-native-programs") else { return };
+    let mut notepad = wine_on_display(&x, &root, "wine-notepad", &["notepad"]);
+    let w = x.window(&mut notepad, &["--name", "Notepad"], 300);
+    let before = x.drawn(&w, "wine-notepad-before", 5000, 120);
+    assert!(before.drawn > 5000, "Notepad drew {before:?}: {}", notepad.report());
+    x.settled(&w, "wine-notepad-settled", 60);
+    x.type_into(&w, "typed into Notepad");
+    let after = x.changes(&w, &before, "wine-notepad-typed", 120);
+    assert_ne!(after.digest, before.digest, "typing showed nothing: {}", notepad.report());
+    for (program, title) in [("winemine", "Minesweeper"), ("regedit", "Registry Editor")] {
+        let name = format!("wine-{program}");
+        let mut gui = wine_on_display(&x, &root, &name, &[program]);
+        let w = x.window(&mut gui, &["--name", title], 300);
+        let shot = x.drawn(&w, &name, 2000, 120);
+        assert!(shot.drawn > 2000, "{title} drew {shot:?}: {}", gui.report());
+    }
+}
+
+/// What a Direct3D translator to Vulkan requires of a device: the
+/// extensions, and the features and properties (by their names in
+/// `vulkaninfo`'s report), each read from its source at the release named.
+struct D3dTranslator {
+    name: &'static str,
+    extensions: &'static [&'static str],
+    features: &'static [&'static str],
+}
+
+/// DXVK 3.2.1 (Direct3D 8 to 11; `src/dxvk/dxvk_device_info.cpp`,
+/// `checkDeviceCompatibility`) and VKD3D-Proton 3.2 (Direct3D 12;
+/// `libs/vkd3d/device.c`, `vkd3d_init_device_caps`). DXVK also requires
+/// Vulkan 1.3.
+const D3D_TRANSLATORS: [D3dTranslator; 2] = [
+    D3dTranslator {
+        name: "DXVK 3.2.1",
+        extensions: &[
+            "VK_KHR_swapchain",
+            "VK_KHR_load_store_op_none",
+            "VK_KHR_maintenance5",
+            "VK_KHR_maintenance6",
+            "VK_EXT_depth_clip_enable",
+            "VK_EXT_robustness2",
+        ],
+        features: &[
+            "depthBiasClamp",
+            "depthClamp",
+            "dualSrcBlend",
+            "fillModeNonSolid",
+            "fragmentStoresAndAtomics",
+            "fullDrawIndexUint32",
+            "geometryShader",
+            "imageCubeArray",
+            "independentBlend",
+            "multiDrawIndirect",
+            "multiViewport",
+            "occlusionQueryPrecise",
+            "robustBufferAccess",
+            "sampleRateShading",
+            "samplerAnisotropy",
+            "shaderClipDistance",
+            "shaderCullDistance",
+            "shaderImageGatherExtended",
+            "shaderInt16",
+            "shaderInt64",
+            "shaderSampledImageArrayDynamicIndexing",
+            "textureCompressionBC",
+            "shaderDrawParameters",
+            "storageBuffer16BitAccess",
+            "bufferDeviceAddress",
+            "descriptorIndexing",
+            "storageBuffer8BitAccess",
+            "shaderInt8",
+            "timelineSemaphore",
+            "uniformBufferStandardLayout",
+            "vulkanMemoryModel",
+            "descriptorBindingSampledImageUpdateAfterBind",
+            "descriptorBindingUpdateUnusedWhilePending",
+            "descriptorBindingPartiallyBound",
+            "hostQueryReset",
+            "runtimeDescriptorArray",
+            "samplerMirrorClampToEdge",
+            "scalarBlockLayout",
+            "inlineUniformBlock",
+            "computeFullSubgroups",
+            "dynamicRendering",
+            "maintenance4",
+            "shaderDemoteToHelperInvocation",
+            "shaderZeroInitializeWorkgroupMemory",
+            "subgroupSizeControl",
+            "synchronization2",
+            "depthClipEnable",
+            "robustBufferAccess2",
+            "nullDescriptor",
+            "maintenance5",
+            "maintenance6",
+        ],
+    },
+    D3dTranslator {
+        name: "VKD3D-Proton 3.2",
+        extensions: &[
+            "VK_KHR_push_descriptor",
+            "VK_EXT_transform_feedback",
+            "VK_EXT_robustness2",
+            "VK_KHR_maintenance5",
+            "VK_KHR_maintenance6",
+        ],
+        features: &[
+            "vertexAttributeInstanceRateDivisor",
+            "vertexAttributeInstanceRateZeroDivisor",
+            "transformFeedbackQueries",
+            "storageTexelBufferOffsetSingleTexelAlignment",
+            "uniformTexelBufferOffsetSingleTexelAlignment",
+            "samplerMirrorClampToEdge",
+            "robustBufferAccess2",
+            "robustImageAccess2",
+            "nullDescriptor",
+            "shaderDrawParameters",
+            "maintenance5",
+            "maintenance6",
+        ],
+    },
+];
+
+/// What each of [`D3D_TRANSLATORS`] lacks of the device `vulkaninfo`'s
+/// full report `info` describes: a line each, `NAME lacks: WHAT...`, and
+/// the device's Vulkan version.
+fn d3d_translators_lack(info: &str) -> String {
+    let mut on = std::collections::HashSet::new();
+    let mut extensions = std::collections::HashSet::new();
+    let mut version = "";
+    for line in info.lines() {
+        let line = line.trim();
+        if let Some((name, value)) = line.split_once(" = ") {
+            let (name, value) = (name.trim(), value.trim());
+            if value == "true" {
+                on.insert(name.to_string());
+            }
+            if name == "apiVersion" && version.is_empty() {
+                version = value;
+            }
+        } else if let Some((name, _)) = line.split_once(" : extension revision") {
+            extensions.insert(name.trim().to_string());
+        }
+    }
+    let mut out = format!("device: Vulkan {version}\n");
+    for t in &D3D_TRANSLATORS {
+        let lacks: Vec<&str> = t
+            .extensions
+            .iter()
+            .filter(|e| !extensions.contains(**e))
+            .chain(t.features.iter().filter(|f| !on.contains(**f)))
+            .copied()
+            .collect();
+        out += &format!("{} lacks: {}\n", t.name, lacks.join(" "));
+    }
+    out
+}
+
+/// Direct3D natively through fwe's Wine, on the Mac's GPU: Wine's
+/// Direct3D (wined3d) draws `guests/windows/d3ddemo.c`'s turning triangle
+/// through Wine's OpenGL, Mesa's Zink and fwe's Vulkan driver; the frame
+/// read back holds it, its window shows it turning, and the demo's
+/// processes opened the GPU's device. The probe of what each Direct3D
+/// gives, and of what DXVK and VKD3D-Proton would lack of fwe's driver,
+/// goes to the test's output (`wine-d3d-probe.out`, `wine-d3d-lacks.out`).
+#[test]
+fn alpine_display_wine_direct3d_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let Some(root) = wine_display_root(&x, "wine-d3d") else { return };
+    run_checked(
+        Command::new("zig")
+            .args(["cc", "-target", "aarch64-windows-gnu", "-O1", "-o"])
+            .arg(root.0.join("tmp/d3ddemo.exe"))
+            .arg(repo().join("guests/windows/d3ddemo.c"))
+            .args(["-ld3d9", "-ld3d11", "-ld3d12"]),
+    );
+    let info = display_output(
+        &x,
+        "wine-d3d-vulkaninfo",
+        &root,
+        &["/usr/bin/vulkaninfo"],
+        &FWE_VULKAN,
+        120,
+    );
+    let lacks = d3d_translators_lack(&info);
+    std::fs::write(display_dir().join("wine-d3d-lacks.out"), &lacks).unwrap();
+    eprintln!("--- what the translators lack of fwe's driver:\n{lacks}");
+    let mut probe = wine_on_display(&x, &root, "wine-d3d-probe", &["/tmp/d3ddemo.exe", "probe"]);
+    let status = probe.exits(300);
+    let said =
+        std::fs::read_to_string(display_dir().join("wine-d3d-probe.out")).unwrap_or_default();
+    eprintln!("--- the Direct3D probe ({status}):\n{said}");
+    assert!(status.success() && said.contains("d3d9: adapter"), "{}", probe.report());
+    let mut demo = wine_on_display(&x, &root, "wine-d3d", &["/tmp/d3ddemo.exe"]);
+    let w = x.window(&mut demo, &["--name", "fwe Direct3D demo"], 300);
+    let first = x.drawn(&w, "wine-d3d-first", 5000, 120);
+    assert!(first.drawn > 5000, "the demo drew {first:?}: {}", demo.report());
+    let next = x.changes(&w, &first, "wine-d3d-next", 30);
+    assert_ne!(next.digest, first.digest, "the triangle did not turn: {}", demo.report());
+    let said = std::fs::read_to_string(display_dir().join("wine-d3d.out")).unwrap_or_default();
+    let back = said.lines().find(|l| l.starts_with("read back:")).unwrap_or_default();
+    let middle = back.rsplit(' ').next().unwrap_or_default();
+    assert!(
+        back.contains("background") && middle != "204060",
+        "the frame read back: {back:?}: {}",
+        demo.report()
+    );
+    let trace = std::fs::read_to_string(display_dir().join("wine-d3d.trace")).unwrap_or_default();
+    let opened = trace.lines().any(|l| l.contains("\"/dev/fwe-gpu\"") && !l.contains(") = -"));
+    assert!(opened, "the GPU's device was not opened: {}", demo.report());
+}
+
 /// Wayland: Weston, drawing on the X display (its X11 back end, Pixman's
 /// renderer), with a Wayland client and an X11 one in it. foot (a Wayland
 /// terminal) is drawn in Weston's window and runs what is typed into it

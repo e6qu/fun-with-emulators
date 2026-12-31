@@ -2,38 +2,94 @@
 # fetched from https://dl-cdn.alpinelinux.org/alpine/: the minirootfs and
 # clang 22 with lld (which link Wine's Unix side and its Windows modules)
 # and LLVM's tools (llvm-dlltool makes the modules' import libraries),
-# binutils, musl's and Linux's headers, make, flex and bison, with every
-# package they depend on. GCC is there for the start files and libgcc
-# clang links with. Each line is a path under that URL and the file's
-# SHA-256.
+# binutils, musl's and Linux's headers, make, flex and bison, and the
+# headers and libraries of what Wine's X11 driver, fonts and drawing are
+# built with (libX11 and X's extensions, FreeType, fontconfig, Mesa's EGL
+# and OpenGL, Vulkan's loader), with every package they depend on. GCC is
+# there for the start files and libgcc clang links with. Each line is a
+# path under that URL and the file's SHA-256.
 v3.24/main/aarch64/binutils-2.45.1-r1.apk bac4a00e73296dfebf5f587c2b304b7d110e7de658cd2b05491f87c2b228420c
 v3.24/main/aarch64/bison-3.8.2-r3.apk 8e2ecd264379a79d0c9aa6e1d633f9e6d756e5680b015195eb4886b0824954fb
+v3.24/main/aarch64/brotli-1.2.1-r0.apk 9ed511ac8d0820524dfb69ebbb3280535202cbd548d5ff2bbce6e581ac24c6f9
+v3.24/main/aarch64/brotli-dev-1.2.1-r0.apk 14ac69348ec7b6d546d3aa3afa5fd30482f44e9ccc2c41992b6b648c2dd45b36
 v3.24/main/aarch64/brotli-libs-1.2.1-r0.apk f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64
+v3.24/main/aarch64/bzip2-dev-1.0.8-r6.apk 318080789a8d76a25d91c0a017b276219237150d4ec6f5413fceeef7b0289cec
 v3.24/main/aarch64/c-ares-1.34.9-r0.apk 1bda7f36597a3f6d616b0c8bd25cd611299bf353ec5ee2ae102e97694885c2f1
 v3.24/main/aarch64/ca-certificates-bundle-20261020-r0.apk d0a573c27d337c369ad3abe3f39f09ffe67b95af23861577a8d134738375176a
 v3.24/main/aarch64/clang22-22.1.3-r2.apk 1f147208ddca79ef7ff8ce1ac241b43fcc5d8ce7bda25f660d8761ad3615e0c0
 v3.24/main/aarch64/clang22-headers-22.1.3-r2.apk 9740b2bbb74a62270f4014cbbb7fdf50d62914239ec1b5483c86156693dbfac0
 v3.24/main/aarch64/clang22-libs-22.1.3-r2.apk ad2c5f44f52daa3a8dd0fcd02ed83c1f6270059306b615040d9747847caaabcf
+v3.24/main/aarch64/expat-2.11.0-r0.apk 19cef390333296f89e9b2b0e05acf9be83f071c67991fa7e9c6cfef07ea76d0b
+v3.24/main/aarch64/expat-dev-2.11.0-r0.apk 23bde00d84f9e7b17a7d290d14c76b65d2a77d707aa65ea258689462bacc27ea
 v3.24/main/aarch64/flex-2.6.4-r8.apk ec916fbf6c5e2b576668f835eb087ee8c84b0d267e5ad543933e7c87aa1b72d7
+v3.24/main/aarch64/fontconfig-2.17.1-r1.apk e4fc46de2fa0dc64ef948aab0798500f784eef15d75c9a2e8952a0e3017dacfc
+v3.24/main/aarch64/fontconfig-dev-2.17.1-r1.apk b224356b7383a9b34c098995b673b99f3b1fe83d8142f1e85c0be112df0bd680
 v3.24/main/aarch64/fortify-headers-3.0.1-r2.apk 72bf2a77475f2550a7345683c77b39487ee94ecbc2ca11ed5314161f3b927d76
+v3.24/main/aarch64/freetype-2.14.3-r0.apk 8f36a4b4b6c75574f2f51d62c3df27d23ec7054ae1cae97d54adad72e725e027
+v3.24/main/aarch64/freetype-dev-2.14.3-r0.apk 4183a9c009120835d761091f889e4ce86ad1e31427e62ea47edccb3c5503fbfa
 v3.24/main/aarch64/gcc-15.2.0-r5.apk ff3fecfc32c9a1bed4a47a32ccfee6f6f575708258f912c218dce8ed0d892221
 v3.24/main/aarch64/gmp-6.3.0-r4.apk 4dab6e86b850fe1b5bc0cf2fac17efa4d7f648bea44f3d9019694cc1e1cb12b7
+v3.24/main/aarch64/hwdata-pci-0.408-r0.apk d3831002498096bdf52b69b6c495323bd7d249f2d9b316a4677d3ebee60df2ac
 v3.24/main/aarch64/isl25-0.25-r2.apk 5209569eb853a98e72f3d78ae575c66708e1d628b8cb2131eb870b3ba1ef0950
 v3.24/main/aarch64/jansson-2.15.0-r0.apk a13822f5ca1772cced4bb7d3d178ec5dee770d8accba5b4816b2ddc413e6f055
 v3.24/main/aarch64/libatomic-15.2.0-r5.apk 31a45fec053c43a006370f83238f16f959838a9a703fbf26bfd1a36da4f538b2
+v3.24/main/aarch64/libbsd-0.12.2-r0.apk 1c4129bef0862afa2a7414217e8c3a50609abfe2e264b6f7ba6a5452ed6c3b35
+v3.24/main/aarch64/libbz2-1.0.8-r6.apk 28cb76bb6d11d2a55c3061b5fcb2ab84996412a248b2c9fe52bb710d0a2a84e7
+v3.24/main/aarch64/libclc-22.1.3-r0.apk c6ccb9cfa2dfa521d1b79fea4cdead9aaddcd32544dc19048f7372cb67252a09
 v3.24/main/aarch64/libcrypto3-3.5.10-r0.apk 98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2
 v3.24/main/aarch64/libcurl-8.23.0-r0.apk 64ae89f6e5d318ed5209778232191806ce49644ce9e09540b7d7830a5330d127
+v3.24/main/aarch64/libdrm-2.4.134-r0.apk ad796caa2b8685d8a3d586bc06bb3b710efb497e8503372ac65c93ab7260623b
+v3.24/main/aarch64/libdrm-dev-2.4.134-r0.apk 3e34b0a275c7b42f3b5b2887ca8fb1c656294ed40b01165a9735af9c7bf138e2
+v3.24/main/aarch64/libelf-0.195-r0.apk 1c108314af454a885ac0b053201db57027470c4f2309412c016897e2a2bf5d0e
+v3.24/main/aarch64/libexpat-2.11.0-r0.apk cf19455af9c5c9dcd3915294d299f743553855519431bba38577b8c4a23c4373
 v3.24/main/aarch64/libffi-3.8.3-r0.apk 14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd
 v3.24/main/aarch64/libgcc-15.2.0-r5.apk 369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403
 v3.24/main/aarch64/libgcc-static-15.2.0-r5.apk 2ec3dc4be953d842cc51193248367d86829ed699a1ed094fb5149b1b3fc62919
 v3.24/main/aarch64/libgomp-15.2.0-r5.apk 90576a8899c560d3983b8ac8442b5b75957a917bc1c4e950e005945080f8682f
 v3.24/main/aarch64/libidn2-2.3.8-r0.apk d02ffda4510652f89c5fb89cd2e7ff721afb0c74e7d75476ad60bebe7ac0ae20
+v3.24/main/aarch64/libmd-1.2.0-r0.apk cb94430ebc45dbd5dd6882bfd296bb73ea3c337691f469bd1438e696a6e867eb
+v3.24/main/aarch64/libncursesw-6.6_p20260516-r0.apk 51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6
+v3.24/main/aarch64/libpanelw-6.6_p20260516-r0.apk a6912c654c821db4f8a801321709205bd482b0e515b862f2d02045e21b73d97d
+v3.24/main/aarch64/libpciaccess-0.19-r0.apk cc76a9b089614a20a5421d61c0551d3b2579efc85b57b9ee2f1be9bbfa5f433e
+v3.24/main/aarch64/libpciaccess-dev-0.19-r0.apk 7cf7e4771eb725f28a748e54c594da4e43cdde08a5d9bb8a6ba88d53af6ac37a
+v3.24/main/aarch64/libpng-1.6.59-r0.apk bccd127f8c42bc5c21c018b6b1dc977128f3bad64c3412e541c09e96e8b227a4
+v3.24/main/aarch64/libpng-dev-1.6.59-r0.apk 13fd9f11148c90f033231fde7055338032dfc334f0c21033d93aed18f847d037
 v3.24/main/aarch64/libpsl-0.21.5-r3.apk b31e91371425d5f80c1db5cba2a849956b65c802add0b49de844b2ca961aa8da
 v3.24/main/aarch64/libssl3-3.5.10-r0.apk 48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4
 v3.24/main/aarch64/libstdc++-15.2.0-r5.apk 2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7
 v3.24/main/aarch64/libstdc++-dev-15.2.0-r5.apk 8385c811d93b64ee1877005a5473cde8ebabe82d346301f2b153ff8cb6a71510
 v3.24/main/aarch64/libunistring-1.4.2-r0.apk 58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c
+v3.24/main/aarch64/libx11-1.8.14-r0.apk d460c111c1fc40e8f84367907b3e50a58a2b19c3e9d54f7c1f0e4aea7a376e3b
+v3.24/main/aarch64/libx11-dev-1.8.14-r0.apk c6d76e4bb51f3430f5ecfd7325c7339b070a1e715e2f9a93ebede341ba3ff394
+v3.24/main/aarch64/libxau-1.0.12-r0.apk 179a76248d0eea545f3affafc1275358dc671547a2ab76ff3e93edecb612864b
+v3.24/main/aarch64/libxau-dev-1.0.12-r0.apk 96ac63c56cea38d4a90d6936765c43be377d6e7d55a54f8fe169156be312f972
+v3.24/main/aarch64/libxcb-1.17.0-r2.apk 21dbe6dfbc477baa1bad13b82b8e61b83e34e1c474d3913f33ad5fc5b890afa0
+v3.24/main/aarch64/libxcb-dev-1.17.0-r2.apk 9c435cf3331555de111a0859bf8e47b77e4648eb067ba6bd9c78a97bf100e7a1
+v3.24/main/aarch64/libxcomposite-0.4.7-r0.apk 756c00c22167d020da4bcce1a67a0276e245cdf5f6ed3d5b488cbd076816f1e7
+v3.24/main/aarch64/libxcomposite-dev-0.4.7-r0.apk a84f825dc25c2f97b1982b43ff38550d27b211c05305d769780b442efbd25d84
+v3.24/main/aarch64/libxcursor-1.2.3-r0.apk 3e1d5f0beb0d0c1222178951195fe6a896afda3efa315dd89101c00ebc04ada6
+v3.24/main/aarch64/libxcursor-dev-1.2.3-r0.apk 45c51af58f37db3472d87b9666067349fd2a77f6f42d9028515f6002e73692f0
+v3.24/main/aarch64/libxdamage-1.1.7-r0.apk 15423918fc3968bd458931a6ae003d5155d68f850b04f893191e2c07d610476a
+v3.24/main/aarch64/libxdamage-dev-1.1.7-r0.apk 268ec427e3ce54eac85125d039325c5fe5ac76109cd0674b022100c3166d90fc
+v3.24/main/aarch64/libxdmcp-1.1.5-r1.apk 4f6fe6269deadf99d2cd69b0a77cdaae1cab414738edf59df4ae79f4871c7adb
+v3.24/main/aarch64/libxdmcp-dev-1.1.5-r1.apk 3bae226b12629d45f9d12b490345f68012dd00c1f458a06a26a395a31eb76b7a
+v3.24/main/aarch64/libxext-1.3.7-r0.apk 06886b15075a537fcd499c243facd0ec8c3e38eddef19be68ef185c079c462e4
+v3.24/main/aarch64/libxext-dev-1.3.7-r0.apk 7d991b922bd9713b16bd94aae684e8aa0de7235dee7560d50629d3727e66e1e7
+v3.24/main/aarch64/libxfixes-6.0.2-r0.apk 5d389f949f0f0e1753fcbfeeda8f06f12c9f14b13ec1cadb7f553cc8f11420a8
+v3.24/main/aarch64/libxfixes-dev-6.0.2-r0.apk 33e550480394f26241087a4415ab2ed505ef2376e6e8b8606a75cb6a5c576ca3
+v3.24/main/aarch64/libxi-1.8.4-r0.apk 45fa9e7de44b246820922d99570d2e17bb2872d860b49db662ce5b8fdd31072d
+v3.24/main/aarch64/libxi-dev-1.8.4-r0.apk f046a5d65dfa0a56b6ca1627b2ab5408533e75f21522559ad3f097618341ca68
+v3.24/main/aarch64/libxinerama-1.1.6-r0.apk 96198e671dbfd58a54fb00d6e70ac05975a18c186e68c987aad72d4614ab4ff3
+v3.24/main/aarch64/libxinerama-dev-1.1.6-r0.apk 868763bd465f73759d01a66d63fc875381aa846a4a09512d0c3b982b7349d771
 v3.24/main/aarch64/libxml2-2.13.9-r5.apk 1b955e97abfb07f24a1d6d4b7699be8f4f55fc180fd1f8191408335c36bf603c
+v3.24/main/aarch64/libxrandr-1.5.5-r0.apk 3d40a24141af8de45fb907864b18197aa1d66914c1102c3b0e11973a716ce232
+v3.24/main/aarch64/libxrandr-dev-1.5.5-r0.apk 1c437f78b2998f023eda727dc38a95f24ed6082d0658e8370ab11e18c8e703f9
+v3.24/main/aarch64/libxrender-0.9.13-r0.apk 02a9ec9c93b6c609f28af28f7a4db0111b8415e973f1a8e1eb31928a3a5a43ab
+v3.24/main/aarch64/libxrender-dev-0.9.13-r0.apk a2a6ff8f3988eddd593c079880b5d89b75a15dab58120545a6721acf0b9cbf66
+v3.24/main/aarch64/libxshmfence-1.3.3-r0.apk e92d2985e15419b30d180ffefc69bff0a26248e5fd980f94e5adbd57dcfdfc60
+v3.24/main/aarch64/libxshmfence-dev-1.3.3-r0.apk 6cb66f9bcd9b327bef79901e5c898d9c5573970efee61ad357d1624232f2252a
+v3.24/main/aarch64/libxxf86vm-1.1.7-r0.apk a85a4f82da77bef6055fe27adf01772acfcdf30cfecd74528149d6793c2685a4
+v3.24/main/aarch64/libxxf86vm-dev-1.1.7-r0.apk a616d37f636b914f0494c5caf834be3701d69b3dd953c72b954de9b24ba1d07f
 v3.24/main/aarch64/linux-headers-7.0.0-r1.apk d61656e81116040ebac0bc8d9046a3ba97f01a00ee085809103576e8a437468f
 v3.24/main/aarch64/lld22-22.1.3-r0.apk bbd5767abd254135936a0ebfbc952d7d01929725f11c53c20b51662bc819c838
 v3.24/main/aarch64/lld22-libs-22.1.3-r0.apk aced61ba21a58132c5233b27b13fc3e2c84cf9c92a1b75b8976013ab804902aa
@@ -42,13 +98,36 @@ v3.24/main/aarch64/llvm22-libs-22.1.3-r1.apk 6b1b25fdc82cd6d0e2fb57594d08d405569
 v3.24/main/aarch64/llvm22-linker-tools-22.1.3-r1.apk c2188d54124bc56289c0a64fa81f1a3309f9ca0d7b1007b3d0aab4d5a3d5303f
 v3.24/main/aarch64/m4-1.4.20-r1.apk 2550f7b1dae60fcd0e9c49b21e4c44a1ab65c83600383c73375d4ef52dd4ad9a
 v3.24/main/aarch64/make-4.4.1-r4.apk 0a2c6c3fa0d90b652bbaeac362d1bfe54b75aae57631a6b448826f8b51c85170
+v3.24/main/aarch64/mesa-26.1.6-r0.apk 081ea0a54f57373442b539e353a296f178af39a9e5e11da6b571424c398275e5
+v3.24/main/aarch64/mesa-dev-26.1.6-r0.apk d6b92af5fdad93988cf07cb62a10214bf191e3f5911b33c7dccb9e96397babbc
+v3.24/main/aarch64/mesa-egl-26.1.6-r0.apk 6b49e6f263427218289aa19b83aae533d79bda984a430964e2ed21592b4b65eb
+v3.24/main/aarch64/mesa-gbm-26.1.6-r0.apk 3a5487b688e3f072f134133b8a6538d552c9ebc86dedb5f0d54e2566f110f5da
+v3.24/main/aarch64/mesa-gl-26.1.6-r0.apk 580a5cd3e8d31b8774e78ad7a3d5798f667d0ee98d07e8afd0765daf6d450720
+v3.24/main/aarch64/mesa-gles-26.1.6-r0.apk 1553461ee9e91a4d6fad5941d6a98f43e14b0d920c302b5e21504a6411b2183f
+v3.24/main/aarch64/mesa-rusticl-26.1.6-r0.apk 35c2abdc1cdbd192851a96283e969543b51672e157ffd6a4eecd9710b74634b5
 v3.24/main/aarch64/mpc1-1.3.1-r1.apk c4e03923cf1b958ba0d3665196f521a00fb091132e79c39493298019fb59ae60
+v3.24/main/aarch64/mpdecimal-4.0.1-r0.apk 358959600f99f58deee30ca9089c7f6f0f1bd73cc0021e321a7dbf6f735935c6
 v3.24/main/aarch64/mpfr4-4.2.2-r0.apk 81cb276c1e050138fed90c8f1ef584cf5bfce26739733753fce138fc0a092b35
-v3.24/main/aarch64/musl-1.2.6-r3.apk 2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5
-v3.24/main/aarch64/musl-dev-1.2.6-r3.apk 45afe0a9f78de3402b6b5d11f5153ed955bf59d59b45344d9c3fed9f4bbf2f66
+v3.24/main/aarch64/musl-1.2.6-r5.apk 04912da3d3c9e625407deda74692705f3d714eb9ff9bf0d3a051fe3dede515ac
+v3.24/main/aarch64/musl-dev-1.2.6-r5.apk f80612338c6661ed2f5fb7c0f15734950c23e50dfd3f3340958bc96c24b59a34
+v3.24/main/aarch64/ncurses-terminfo-base-6.6_p20260516-r0.apk e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d
 v3.24/main/aarch64/nghttp2-libs-1.70.0-r0.apk 7ef451f4dcdc065aa872c2f3c78b9d9bb4348caa5bcc70dee0c9e1fcf8e4c1fd
+v3.24/main/aarch64/pkgconf-2.5.1-r0.apk 6b716719ac9457bd35c8ea5373da1dc33ae86863bbb0f411aed0cb5e71b9cf2d
+v3.24/main/aarch64/python3-3.14.11-r0.apk 430933ea0553f69f602f227f6784f80c3656277372b09db084c6a905dd403872
+v3.24/main/aarch64/readline-8.3.3-r1.apk 9f0ae0923c02b0d6aba62e9173542b65396ba3f0efefcbf087ea32f1120e7b34
 v3.24/main/aarch64/scudo-malloc-22.1.3-r0.apk 186aa6cd23e901a21f76b12775cfe035c9ed15eecc5b5c322b9725ab62ff50f8
+v3.24/main/aarch64/spirv-llvm-translator-libs-22.1.0-r0.apk c4928c439f65b966bc5949bb52c1491349890d339649bf17eccee56c0bb71e92
+v3.24/main/aarch64/spirv-tools-1.4.341.0-r0.apk 28a3be7fe2552c2c11b33a366c7bf6a67a408d9bf509bfe66aea68bf79467c60
+v3.24/main/aarch64/sqlite-libs-3.54.1-r2.apk e5c5d7400d4c44b46d49635d2abb12af82483e3823236988f7f381b6995ae0cf
+v3.24/main/aarch64/vulkan-headers-1.4.347-r0.apk ef0c91b59fe605fc12e3aa8864e3bef22883f102c3a5bc7f0eae84bf002ef296
+v3.24/main/aarch64/vulkan-loader-1.4.347-r0.apk b6fc863a1d9f2f8d035bbcf49bf320f3e7212d4f402df80c7f893a4c6e2e0bc1
+v3.24/main/aarch64/vulkan-loader-dev-1.4.347-r0.apk 7596de15fe7004e50f44b9b496de34cabd721897d95d0079dfddc3a44cc87ce5
+v3.24/main/aarch64/wayland-libs-client-1.25.0-r0.apk 409b4ad8de59d7b69f7c8add50cc76ef0fe3fe8c80e7854d6fe93c6b1dccc005
+v3.24/main/aarch64/xcb-proto-1.17.0-r1.apk fb518860149432a3ae23ae03baaedefe1feda7f84ab06a775da77a19e81a55f3
+v3.24/main/aarch64/xorgproto-2025.1-r0.apk 79010d8d114afb93aa1e51841a09c80655d237697e7eb41638f0d9cae4e7ce00
+v3.24/main/aarch64/xtrans-1.6.0-r0.apk a0777ca00b1839da711125a8a5dfd0665848e81b1dbc54dd77db1b8ea7b2fcab
 v3.24/main/aarch64/xz-libs-5.8.5-r0.apk 1aeb4822fb375c07d32d35170993a31a1c533b270ee6f408eb0c117b65782476
 v3.24/main/aarch64/zlib-1.4-r0.apk d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de
+v3.24/main/aarch64/zlib-dev-1.4-r0.apk a74c9e3ca4e52700066c6cfee6a965dc1bc2e5e7896f987625afd9fdb121ada3
 v3.24/main/aarch64/zstd-libs-1.6.0-r1.apk 923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae
 v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de

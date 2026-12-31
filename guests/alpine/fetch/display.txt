@@ -114,7 +114,7 @@ v3.25/main/aarch64/mesa-gles-26.3.2-r0.apk b5d6931497f761c68d582e8cf864df6abb44e
 v3.24/community/aarch64/mesa-utils-9.0.0-r6.apk 1a820cf7aff7dacdf959b8295893147ffbdb23df055c7e2b1d4921ba4f10a6b2
 v3.24/main/aarch64/mkfontscale-1.2.4-r0.apk c373d5c19283b41dbb5661dbc3c40ad95368040a848562c673044b8b2462be97
 v3.24/community/aarch64/mtdev-1.1.7-r0.apk f8b79dcbb4f761147ea12bdcc078383ebbd6c94399c76ae73ef79ee3e4ca6ed5
-v3.25/main/aarch64/musl-1.2.6-r7.apk 1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec
+v3.25/main/aarch64/musl-1.2.6-r9.apk 0e82253a4e3937157883614bd2f1afc4a7100a0e52c057bddb18c5e5b4af0dd5
 v3.24/main/aarch64/ncurses-terminfo-6.6_p20260516-r0.apk 41471352cac0d4f3db44146280c4c0836770f190c153a920d70c9812ef6ba884
 v3.24/main/aarch64/ncurses-terminfo-base-6.6_p20260516-r0.apk e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d
 v3.24/main/aarch64/nettle-3.10.2-r0.apk 573c54ecb55b157d9cd5323eb3a9bb9d87b375ee20392a6a9d16c0ba098af9e5
