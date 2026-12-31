@@ -1899,6 +1899,22 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             }
         }
     }
+    // An access to memory below 4 GiB, which the host keeps from the
+    // process: carried out on fwe's shadow of it.
+    if !exec
+        && addr < fwe_kernel::lowmem::TOP
+        && matches!(sig, libc::SIGSEGV | libc::SIGBUS)
+        && let Some(bias) = fwe_kernel::lowmem::bias()
+        // SAFETY: [guest] the instruction that faulted on its data was fetched.
+        && let Some(word) = unsafe { insn(mc.ss.pc) }
+    {
+        let mut regs = regs_from(mc);
+        if crate::low::fault(bias, addr, word, &mut regs, ZVA_BLOCK) {
+            regs_to(mc, &regs);
+            fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
+            return;
+        }
+    }
     // A page of a private mapping of a file with no name, first written:
     // it becomes a copy, and the write is tried again.
     let write = !exec && mc.es.esr & (1 << 6) != 0;

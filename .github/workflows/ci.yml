@@ -448,15 +448,44 @@ jobs:
             target/tmp/test-traces
             target/tmp/samples
 
-  # Alpine's Wine (fetched) running Windows programs built for ARM64, in the
-  # VM (on the stand-in here; zig builds the Windows test program). CI only
-  # (FWE_WINE_TESTS).
+  # fwe's Wine (tools/wine/build.py: Wine 12 with fwe's patch), built in an
+  # Alpine root by `chroot` in a privileged container (tools/in-container.sh),
+  # kept in the cache under what it is built from.
+  wine-build:
+    name: Wine build (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - id: built
+        uses: actions/cache@v4
+        with:
+          path: wine-native
+          key: wine-native-${{ hashFiles('tools/wine/*', 'tools/in-container.sh', 'tools/bench/roots.py', 'guests/alpine/fetch/wine-build.txt') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: python3 tools/wine/build.py /tmp/wine-cache "$RUNNER_TEMP/roots" wine-native
+      # (An archive keeps its links and modes.)
+      - run: tar -czf wine-native.tar.gz wine-native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-native
+          path: wine-native.tar.gz
+
+  # Windows programs built for ARM64 (zig builds the test program): Alpine's
+  # Wine (fetched) in the VM, on the stand-in here, and fwe's Wine (the
+  # `wine-build` job's) natively. CI only (FWE_WINE_TESTS, FWE_WINE_NATIVE).
   wine:
     name: Wine (macos-26)
     runs-on: macos-26
+    needs: wine-build
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
@@ -466,9 +495,24 @@ jobs:
       - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: brew list zig >/dev/null 2>&1 || brew install zig
-      - run: cargo test -p fwe --test guests -- alpine_wine --nocapture
+      - run: cargo test -p fwe --test guests -- alpine_wine wine_runs_windows_programs_natively --nocapture
         env:
           FWE_WINE_TESTS: "1"
+          FWE_WINE_NATIVE: ${{ github.workspace }}/target/wine-native
+      # The user guide's Wine command, as written, in a fresh userland,
+      # prints what the guide shows (Windows' line ends aside). A build of
+      # fwe that is not a release takes fwe's Wine through FWE_WINE, as the
+      # guide says.
+      - name: The user guide's Wine command
+        env:
+          FWE_WINE: ${{ github.workspace }}/target/wine-native
+        run: |
+          export HOME="$RUNNER_TEMP/guide-home" PATH="$PWD/target/debug:$PWD/tools:$PATH"
+          mkdir -p "$HOME"
+          fwe -r ~/alpine true
+          got=$(bash -euo pipefail -c "$(python3 tools/doc-blocks.py show docs/user-guide.md wine)" < /dev/null | tr -d '\r')
+          want=$(python3 tools/doc-blocks.py show docs/user-guide.md wine --output)
+          [ "$got" = "$want" ] || { printf '::error::it printed:\n%s\n' "$got"; exit 1; }
       # The calls of each step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -476,6 +520,7 @@ jobs:
           name: wine-traces
           path: |
             target/tmp/wine-traces
+            target/tmp/wine-native-traces
             target/tmp/test-traces
             target/tmp/samples
 
@@ -636,7 +681,7 @@ jobs:
       - name: The user guide's case-sensitive volume
         working-directory: ${{ runner.temp }}
         run: |
-          bash -euo pipefail -c "$(python3 $GITHUB_WORKSPACE/tools/doc-blocks.py show docs/user-guide.md case-sensitive)"
+          bash -euo pipefail -c "$(python3 "$GITHUB_WORKSPACE"/tools/doc-blocks.py show docs/user-guide.md case-sensitive)"
           diskutil info /Volumes/linux | grep "Case-sensitive APFS"
           hdiutil detach /Volumes/linux
       - name: The examples of the README and the user guide
@@ -744,12 +789,12 @@ jobs:
         id: runsc
         with:
           path: ${{ runner.temp }}/gvisor/asahi-16k
-          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - uses: actions/cache@v4
         id: runsc-upstream
         with:
           path: ${{ runner.temp }}/gvisor/upstream
-          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - if: steps.runsc.outputs.cache-hit != 'true'
         run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/gvisor/asahi-16k" --asahi-16k
       - if: steps.runsc-upstream.outputs.cache-hit != 'true'
@@ -818,7 +863,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/gvisor/asahi-16k
-          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-16k-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/**', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@v4
         with:
@@ -906,7 +951,7 @@ jobs:
   # run's summary.
   bench:
     name: Benchmarks (macos-26)
-    needs: bench-linux
+    needs: [bench-linux, wine-build]
     runs-on: macos-26
     # Twice the longest run (63 minutes).
     timeout-minutes: 130
@@ -920,10 +965,16 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: target/bench-cache
-          key: bench-cache-${{ hashFiles('guests/alpine/fetch/clang.txt', 'guests/alpine/fetch/workloads.txt', 'guests/alpine/fetch/jdk.txt', 'guests/alpine/fetch/nodejs.txt', 'guests/alpine/fetch/luajit.txt', 'guests/alpine/fetch/display.txt', 'guests/alpine/fetch/browsers.txt', 'guests/debian/fetch/apps.txt', 'guests/debian/fetch/sound.txt', 'guests/apps/fetch/upstream.txt', 'tools/bench/run.py') }}
+          key: bench-cache-${{ hashFiles('guests/alpine/fetch/clang.txt', 'guests/alpine/fetch/workloads.txt', 'guests/alpine/fetch/jdk.txt', 'guests/alpine/fetch/nodejs.txt', 'guests/alpine/fetch/luajit.txt', 'guests/alpine/fetch/display.txt', 'guests/alpine/fetch/browsers.txt', 'guests/debian/fetch/apps.txt', 'guests/debian/fetch/sound.txt', 'guests/apps/fetch/upstream.txt', 'guests/alpine/fetch/wine-native.txt', 'tools/bench/run.py') }}
       - uses: actions/download-artifact@v4
         with:
           name: bench-linux
+      # fwe's Wine, for the Windows program's rows.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       # With its debug information gathered (`target/release/fwe.dSYM`), so
       # that the profiles name fwe's functions that link-time optimisation
       # keeps out of its symbol table.
@@ -934,7 +985,7 @@ jobs:
       # The native side's programs: the clang release Alpine's root has,
       # the workloads' programs (tools/bench/run.py, BREW), an X server and
       # PulseAudio.
-      - run: brew install llvm@22 python@3.14 sqlite git xz openjdk@25 node@24 luajit postgresql@18 xorg-server molten-vk vulkan-tools vulkan-headers pulseaudio
+      - run: brew install llvm@22 python@3.14 sqlite git xz openjdk@25 node@24 luajit postgresql@18 xorg-server molten-vk vulkan-tools vulkan-headers pulseaudio zig
       # The Vulkan benchmark for macOS, with Homebrew's headers.
       - run: clang -O2 -I"$(brew --prefix)/include" -o vkbench-mac tools/bench/vkbench.c
       # The latest runs on main: each row's ratio range across them, and
@@ -942,7 +993,7 @@ jobs:
       - run: python3 tools/bench/history.py --repo "$GITHUB_REPOSITORY" --runs 10 --out "$RUNNER_TEMP/bench-history"
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: chmod +x bench bench-4k vkbench && python3 tools/bench/run.py macos --history "$RUNNER_TEMP/bench-history" --fwe target/release/fwe --bench ./bench --bench-4k ./bench-4k --native ./bench-mac --brew "$(brew --prefix)" --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
+      - run: chmod +x bench bench-4k vkbench && python3 tools/bench/run.py macos --history "$RUNNER_TEMP/bench-history" --fwe target/release/fwe --bench ./bench --bench-4k ./bench-4k --native ./bench-mac --brew "$(brew --prefix)" --wine target/wine-native --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
       # fwe processes that died of a signal during the run, failed or not:
       # a guest killed by a signal nobody sent is a bug in fwe.
       - if: always()
@@ -1098,7 +1149,7 @@ jobs:
         id: runsc-upstream
         with:
           path: ${{ runner.temp }}/gvisor/upstream
-          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/run.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+          key: runsc-upstream-go${{ env.GO_VERSION }}-${{ hashFiles('tools/gvisor/build.py', 'tools/bench/roots.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - if: steps.runsc-upstream.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
@@ -1121,8 +1172,8 @@ jobs:
           out="$(target/release/fwe --hv-spike)"
           echo "fwe-hv $(date +%s).000000 spike ends" >> "$HV_LOG"
           echo "$out"
-          echo "$out" | grep -qx "hv: hello from the guest"
-          echo "$out" | grep -q "guest exited with status 42"
+          grep -qx "hv: hello from the guest" <<< "$out"
+          grep -q "guest exited with status 42" <<< "$out"
       - name: Compare the stand-in's hv_vm_map rule with the framework's
         run: |
           real="$(target/release/fwe --hv-record "$FWE_HV_RECORD" --probe hv-map-rules)"

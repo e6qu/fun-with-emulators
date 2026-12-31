@@ -554,6 +554,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         FORK_CHILD.store(true, Ordering::SeqCst);
         // The GPU device's opens, and the Mac's driver, are the parent's.
         fwe_kernel::vulkan::device::forked_child();
+        // NT synchronization waits under way are the parent's.
+        fwe_kernel::ntsync::forked_child();
         if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
             // Best effort, as for Linux's own write of the word.
             let _ = fwe_kernel::uaccess::write(child_tid, thread::tid());

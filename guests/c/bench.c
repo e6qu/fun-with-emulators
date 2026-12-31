@@ -97,7 +97,10 @@
  *                        and read), `futex` (a process-shared wake, none
  *                        waiting, on memory mapped shared) and `epollet` (a
  *                        byte through a pipe in an edge-triggered epoll set:
- *                        written, reported by the wait, read)
+ *                        written, reported by the wait, read) and `ntsync`
+ *                        (two threads handing a turn back and forth through
+ *                        two auto-reset NT events of `/dev/ntsync`, as
+ *                        Wine's do: each round one handoff)
  *   bench mem WHAT DIR N N rounds of a file's life, microseconds each:
  *                        `life` (a file made in DIR, 4 KiB written and
  *                        read back, closed and removed), `segment` (a file
@@ -162,6 +165,8 @@
 #endif
 #ifdef __linux__
 #include <linux/futex.h>
+#include <stdint.h>
+#include <sys/ioctl.h>
 #include <sys/epoll.h>
 #include <sys/mount.h>
 #include <sys/eventfd.h>
@@ -614,6 +619,61 @@ static double x11(const char *what, long n) {
     return us;
 }
 
+#ifdef __linux__
+/* include/uapi/linux/ntsync.h */
+#define NTSYNC_IOC_WAIT_ANY 0xc0284e82
+#define NTSYNC_IOC_CREATE_EVENT 0x40084e87
+#define NTSYNC_IOC_EVENT_SET 0x80044e88
+struct ntsync_wait {
+    uint64_t timeout, objs;
+    uint32_t count, index, flags, owner, alert, pad;
+};
+static int nt_dev, nt_events[2], nt_alerts[2];
+static long nt_rounds;
+/* Wait for event `i`, as thread `i` (Wine passes each thread's alert). */
+static int nt_take(int i) {
+    struct ntsync_wait w = {~0ull, (uintptr_t)&nt_events[i], 1, ~0u, 0, (uint32_t)i + 1,
+                            (uint32_t)nt_alerts[i], 0};
+    return ioctl(nt_dev, NTSYNC_IOC_WAIT_ANY, &w);
+}
+static int nt_give(int i) {
+    uint32_t prev;
+    return ioctl(nt_events[i], NTSYNC_IOC_EVENT_SET, &prev);
+}
+static void *nt_other(void *arg) {
+    for (long i = 0; i < nt_rounds; i += 2)
+        if (nt_take(1) != 0 || nt_give(0) != 0) return (void *)1;
+    return arg;
+}
+/* `n` handoffs between two threads through auto-reset events. */
+static double ntsync_handoffs(long n) {
+    nt_dev = open("/dev/ntsync", O_RDONLY | O_CLOEXEC);
+    if (nt_dev < 0) return -1;
+    uint32_t args[2] = {0, 0};
+    for (int i = 0; i < 2; i++) {
+        nt_events[i] = ioctl(nt_dev, NTSYNC_IOC_CREATE_EVENT, args);
+        nt_alerts[i] = ioctl(nt_dev, NTSYNC_IOC_CREATE_EVENT, args);
+        if (nt_events[i] < 0 || nt_alerts[i] < 0) return -1;
+    }
+    nt_rounds = n;
+    pthread_t t;
+    double start = now_ns();
+    if (pthread_create(&t, NULL, nt_other, NULL) != 0) return -1;
+    int bad = 0;
+    for (long i = 0; i < n; i += 2)
+        if (nt_give(1) != 0 || nt_take(0) != 0) bad = 1;
+    void *ret;
+    pthread_join(t, &ret);
+    double each = (now_ns() - start) / n;
+    for (int i = 0; i < 2; i++) {
+        close(nt_events[i]);
+        close(nt_alerts[i]);
+    }
+    close(nt_dev);
+    return bad || ret ? -1 : each;
+}
+#endif
+
 /* `bench ipc OP N`: nanoseconds a round, or -1 if OP failed or is not
    offered here. */
 static double ipc(const char *op, long n) {
@@ -702,6 +762,8 @@ static double ipc(const char *op, long n) {
         munmap(w, 4096);
         return each;
     }
+    if (strcmp(op, "ntsync") == 0)
+        return ntsync_handoffs(n);
     if (strcmp(op, "epollet") == 0) {
         /* A pipe in an edge-triggered set, as an event loop watches one: a
            byte written, the wait reporting it, the byte read. */

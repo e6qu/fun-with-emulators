@@ -1,5 +1,6 @@
-/* A Windows console program for ARM64, run through Wine under fwe: files,
- * threads, an exception taken by a handler, and a child process.
+/* A Windows console program for ARM64, run through Wine under fwe: the
+ * shared user data read at Windows' fixed address, files, threads, an
+ * exception taken by a handler, and a child process.
  *
  * Built by the tests with `zig cc -target aarch64-windows-gnu` (mingw-w64's
  * headers and libraries, which zig carries). Each line it prints is checked.
@@ -9,6 +10,24 @@
 #include <windows.h>
 
 static volatile LONG counter;
+
+/* Windows' shared user data, at the address every Windows has it, as
+ * programs read it themselves; the fields at their offsets in
+ * KUSER_SHARED_DATA. */
+#define SHARED_USER_DATA 0x7ffe0000UL
+#define SHARED(type, offset) (*(volatile type *)(SHARED_USER_DATA + (offset)))
+
+static ULONGLONG interrupt_time(void) {
+    /* KSYSTEM_TIME: LowPart, High1Time, High2Time; read until the two
+     * high words agree, as Windows' readers do. */
+    for (;;) {
+        LONG high = SHARED(LONG, 0x0c);
+        ULONG low = SHARED(ULONG, 0x08);
+        if (SHARED(LONG, 0x10) == high) {
+            return ((ULONGLONG)(ULONG)high << 32) | low;
+        }
+    }
+}
 
 static DWORD WINAPI worker(LPVOID arg) {
     for (int i = 0; i < 1000; i++) {
@@ -33,6 +52,21 @@ int main(int argc, char **argv) {
     SYSTEM_INFO si;
     GetNativeSystemInfo(&si);
     printf("arm64: %d\n", si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64);
+
+    /* The shared user data at 0x7ffe0000: the version ntdll gives, and an
+     * interrupt time that moves (wineserver writes it as it serves
+     * requests: an event made and closed after the sleep). */
+    LONG (WINAPI *get_version)(OSVERSIONINFOW *) =
+        (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
+    OSVERSIONINFOW v = {sizeof v};
+    get_version(&v);
+    ULONGLONG before = interrupt_time();
+    Sleep(50);
+    CloseHandle(CreateEventA(NULL, FALSE, FALSE, NULL));
+    ULONGLONG after = interrupt_time();
+    printf("shared user data: version %d, time moves %d\n",
+           SHARED(ULONG, 0x26c) == v.dwMajorVersion && SHARED(ULONG, 0x270) == v.dwMinorVersion,
+           after > before);
 
     /* A file written, read back and deleted. */
     const char *name = "winprog-test.txt";

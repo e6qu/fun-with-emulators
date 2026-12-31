@@ -20,7 +20,7 @@
 use crate::shared::{Data, Record};
 use crate::snapshot::{Dec, Enc};
 use fwe_abi::errno;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 // `ipc.h`, `shm.h`, `sem.h`, `msg.h`.
@@ -249,34 +249,7 @@ const MIN_CYCLE: i32 = 64;
 /// The sequence numbers an id holds: below `INT_MAX >> 15`.
 const SEQ_MAX: u16 = (i32::MAX / IPCMNI) as u16;
 
-/// A hash of an index's small integer keys: their bits mixed by a
-/// multiply (no keyed hash: a guest that picks colliding keys slows only
-/// its own namespace's lookups).
-#[derive(Default)]
-struct IntHash(u64);
-
-impl std::hash::Hasher for IntHash {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
-        }
-    }
-    fn write_u8(&mut self, v: u8) {
-        self.write_u64(u64::from(v));
-    }
-    fn write_i32(&mut self, v: i32) {
-        self.write_u64(v as u32 as u64);
-    }
-    fn write_u64(&mut self, v: u64) {
-        let h = (self.0.rotate_left(5) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        self.0 = h ^ (h >> 32);
-    }
-}
-
-type IntMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IntHash>>;
+use crate::inthash::IntMap;
 
 /// The objects by key, the slots in use, and those that hold processes.
 #[derive(Clone, Debug, Default)]

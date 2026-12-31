@@ -42,7 +42,8 @@ fn device_name(absolute: &[u8]) -> Option<&[u8]> {
     (parent.ends_with(b"/dev/")
         && (DEVICES.contains(&name)
             || crate::loopdev::node_named(name).is_some()
-            || (name == b"fwe-gpu" && crate::vulkan::device::present())))
+            || (name == b"fwe-gpu" && crate::vulkan::device::present())
+            || (name == b"ntsync" && crate::ntsync::present())))
     .then_some(name)
 }
 
@@ -305,6 +306,167 @@ pub struct Direct {
     /// file or a directory [`open_fifo_unlocked`] opened for the locked
     /// open to take.
     pub opened: Option<(OwnedFd, libc::stat)>,
+}
+
+/// Links on the way of lookups that take one host call ([`Fs::direct`]):
+/// one a lookup meets (the host's `*_NOFOLLOW_ANY` refuses it) is learnt,
+/// its target read once ([`learn`](links::learn)); a later lookup through it is the
+/// lookup of its target's path with the rest after it, made in one call
+/// again ([`through`](links::through)), once the host has looked at the link itself
+/// (one call that follows no link on its way) and found it the same file,
+/// unchanged since (device, inode and change time: a link's target never
+/// changes in place). So what it finds is what the walk would find now,
+/// and Wine's way to every file (`dosdevices/z:`, a link to `/`) costs a
+/// call more, not a walk.
+#[cfg(target_os = "macos")]
+pub(crate) mod links {
+    use super::{AT_SYMLINK_NOFOLLOW_ANY, Direct, View, direct_in};
+
+    /// A link learnt: the root it is in (the host's directory), where in
+    /// it, the host's identity of it, and its target as a path in the
+    /// root (normalized, with no leading `/`).
+    #[derive(Clone)]
+    pub(crate) struct Link {
+        root: Vec<u8>,
+        at: Vec<u8>,
+        id: (u64, u64, i64, i64),
+        target: Vec<u8>,
+    }
+
+    /// The links learnt (a few: Wine's drives), shared by the process's
+    /// threads; a host fork MUST NOT copy it held ([`crate::forklock`]).
+    pub(crate) static LINKS: crate::kept::Kept<Vec<Link>> = crate::kept::Kept::new(Vec::new());
+
+    /// The most kept: the oldest goes first.
+    const MOST: usize = 64;
+
+    /// The host's identity of the file at `name` in root `dir`, looked at
+    /// with no link followed on its way or at its end, if it is a link.
+    fn link_id(dir: i32, name: &std::ffi::CStr) -> Result<Option<(u64, u64, i64, i64)>, i32> {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        // SAFETY: [ffi] the root's descriptor, a NUL-terminated name and a
+        // valid out-parameter.
+        if unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, AT_SYMLINK_NOFOLLOW_ANY) } != 0 {
+            return Err(crate::host::last_errno().raw());
+        }
+        Ok((st.st_mode & libc::S_IFMT == libc::S_IFLNK).then_some((
+            st.st_dev as u64,
+            st.st_ino,
+            st.st_ctime,
+            st.st_ctime_nsec,
+        )))
+    }
+
+    /// `d`, a one-call lookup, through the links learnt on its way: each
+    /// the same link still, the lookup of its target's path with the rest
+    /// after it. A link changed is forgotten, and the lookup goes on from
+    /// before it (the host then refuses the link, and the walk follows it).
+    pub(super) fn through(v: &View, mut d: Direct) -> Direct {
+        if d.opened.is_some() {
+            return d;
+        }
+        for _ in 0..8 {
+            let name = d.name.to_bytes();
+            let hit = LINKS.if_used().and_then(|l| {
+                l.iter()
+                    .find(|k| {
+                        k.root == v.root_host
+                            && name.starts_with(&k.at)
+                            && name.get(k.at.len()) == Some(&b'/')
+                    })
+                    .cloned()
+            });
+            let Some(k) = hit else { return d };
+            // The link's own way, as the lookup would find it.
+            let Some(at) = direct_in(v, libc::AT_FDCWD, &[b"/", &k.at[..]].concat()) else {
+                return d;
+            };
+            if link_id(at.dir, &at.name) != Ok(Some(k.id)) {
+                LINKS.lock().retain(|o| !(o.root == k.root && o.at == k.at));
+                return d;
+            }
+            let rest = &name[k.at.len()..];
+            let path = [b"/", &k.target[..], rest].concat();
+            match direct_in(v, libc::AT_FDCWD, &path) {
+                Some(next) => d = next,
+                None => return d,
+            }
+        }
+        d
+    }
+
+    /// Learn the first link on the way of `d` (not its end, which the
+    /// caller follows or not), whose lookup the host refused: its target,
+    /// read from the directory it is in, opened with no link followed on
+    /// the way.
+    pub(super) fn learn(v: &View, d: Direct) {
+        let name = d.name.to_bytes().to_vec();
+        // A link at its end only: nothing to learn.
+        if link_id(d.dir, &d.name) != Err(libc::ELOOP) {
+            return;
+        }
+        for (i, _) in name.iter().enumerate().filter(|&(_, &b)| b == b'/') {
+            let at = &name[..i];
+            let Ok(c) = std::ffi::CString::new(at) else { return };
+            match link_id(d.dir, &c) {
+                // A directory on the way: on.
+                Ok(None) => continue,
+                Ok(Some(id)) => {
+                    let Some(target) = read_link(d.dir, at) else { return };
+                    let parent = at.iter().rposition(|&b| b == b'/').map_or(&at[..0], |p| &at[..p]);
+                    let target = normalized(parent, &target);
+                    let mut l = LINKS.lock();
+                    l.retain(|o| !(o.root == v.root_host && o.at == at));
+                    if l.len() >= MOST {
+                        l.remove(0);
+                    }
+                    l.push(Link { root: v.root_host.to_vec(), at: at.to_vec(), id, target });
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// The target of the link at `at` in root `dir`: read from the
+    /// directory holding it, opened with no link followed on its way.
+    fn read_link(dir: i32, at: &[u8]) -> Option<Vec<u8>> {
+        let (parent, last) = match at.iter().rposition(|&b| b == b'/') {
+            Some(p) => (&at[..p], &at[p + 1..]),
+            None => (&b"."[..], at),
+        };
+        let parent = std::ffi::CString::new(parent).ok()?;
+        let last = std::ffi::CString::new(last).ok()?;
+        // SAFETY: [ffi] the root's descriptor and a NUL-terminated name.
+        let pfd = unsafe {
+            libc::openat(
+                dir,
+                parent.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            )
+        };
+        if pfd < 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: [ffi] a directory just opened, a NUL-terminated name and a
+        // buffer of its length.
+        let n = unsafe { libc::readlinkat(pfd, last.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        crate::host::sys::close(pfd);
+        (n > 0).then(|| {
+            buf.truncate(n as usize);
+            buf
+        })
+    }
+
+    /// Link target `target`, of a link in directory `parent` (a path in
+    /// the root with no link on it, as the host just found), as a path in
+    /// the root: from the root if absolute, else from `parent`, its `.`
+    /// and `..` taken out (`..` of the root is the root, as Linux has it).
+    pub(crate) fn normalized(parent: &[u8], target: &[u8]) -> Vec<u8> {
+        let full = super::normalize(&[b"/", parent].concat(), target);
+        full.strip_prefix(b"/").unwrap_or(&full).to_vec()
+    }
 }
 
 /// `fstatat`'s flag that refuses to follow a link anywhere in the path (a
@@ -1834,6 +1996,9 @@ impl Fs {
         if crate::syncfile::is(fd) {
             return b"anon_inode:sync_file".to_vec();
         }
+        if crate::ntsync::is_object(fd) {
+            return b"anon_inode:ntsync".to_vec();
+        }
         if let Some(name) = crate::specialfd::anon_name(fd) {
             return format!("anon_inode:{name}").into_bytes();
         }
@@ -2356,7 +2521,24 @@ impl Fs {
     /// (`AT_SYMLINK_NOFOLLOW_ANY`), and walks after all when it meets one.
     pub fn direct(&self, dirfd: i32, path: &[u8]) -> Option<Direct> {
         let v = self.view();
-        ahead::take_direct(&v, dirfd, path).or_else(|| direct_in(&v, dirfd, path))
+        if let Some(d) = ahead::take_direct(&v, dirfd, path) {
+            return Some(d);
+        }
+        let d = direct_in(&v, dirfd, path)?;
+        #[cfg(target_os = "macos")]
+        let d = links::through(&v, d);
+        Some(d)
+    }
+
+    /// The link on the way of `path` (from `dirfd`), which a one-call
+    /// lookup ([`Self::direct`]) refused, learnt: the next lookup through
+    /// it takes one call again ([`links`]).
+    #[cfg(target_os = "macos")]
+    pub fn learn_link(&self, dirfd: i32, path: &[u8]) {
+        let v = self.view();
+        if let Some(d) = direct_in(&v, dirfd, path) {
+            links::learn(&v, links::through(&v, d));
+        }
     }
 
     /// Whether the guest's root is the host's own (no root filesystem).
@@ -3333,6 +3515,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
         let own = match (&name[..], own) {
             (b"full", _) => Some(full_node()),
             (b"fwe-gpu", _) => Some(crate::vulkan::device::node()),
+            (b"ntsync", _) => Some(crate::ntsync::node()),
             (_, own) => own,
         };
         let dir = match own {
@@ -4103,7 +4286,8 @@ fn fwe_device(name: &[u8], node: crate::devnodes::Node) -> Result<Vec<u8>, i32> 
     // group a disk.
     // Anyone can use the GPU, as a Linux desktop's user can its render node.
     let anyone = node.kind == crate::devnodes::S_IFCHR && node.major == 1
-        || crate::vulkan::device::is_node(node);
+        || crate::vulkan::device::is_node(node)
+        || crate::ntsync::is_node(node);
     let perm = if anyone { 0o666 } else { 0o660 };
     match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(name)?, node, perm) {
         Ok(()) | Err(errno::EEXIST) => Ok(dir),
@@ -5613,6 +5797,42 @@ mod tests {
         let r = other.resolve(fcntl::AT_FDCWD as i32, b"/.fwe-bound/bin/tool", true);
         assert!(r.map_or(true, |r| r.lstat().is_none()), "not in a fresh view");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A link on the way of a one-call lookup is learnt once the host has
+    /// refused it, and the next lookup through it is one call again, to
+    /// the file the walk finds; a link replaced (another target) is not
+    /// gone through, and is learnt anew.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lookups_go_through_links_learnt() {
+        let root = std::env::temp_dir().join(format!("fwe-fs-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        std::fs::create_dir_all(root.join("tmp/w")).unwrap();
+        std::fs::create_dir_all(root.join("other/w")).unwrap();
+        std::fs::write(root.join("tmp/w/f"), b"tmp").unwrap();
+        std::fs::write(root.join("other/w/f"), b"other").unwrap();
+        std::os::unix::fs::symlink("/", root.join("d/z:")).unwrap();
+        let fs = Fs::new(Some(root.to_str().unwrap().as_bytes())).unwrap();
+        let path = b"/d/z:/tmp/w/f";
+        let d = fs.direct(fcntl::AT_FDCWD as i32, path).unwrap();
+        assert_eq!(d.name.to_bytes(), b"d/z:/tmp/w/f", "nothing learnt yet");
+        fs.learn_link(fcntl::AT_FDCWD as i32, path);
+        let d = fs.direct(fcntl::AT_FDCWD as i32, path).unwrap();
+        assert_eq!(d.name.to_bytes(), b"tmp/w/f", "through the link learnt");
+        // Replaced by a link to elsewhere (a new file): from before it again,
+        // then learnt anew.
+        std::fs::remove_file(root.join("d/z:")).unwrap();
+        std::os::unix::fs::symlink("../other", root.join("d/z:")).unwrap();
+        let d = fs.direct(fcntl::AT_FDCWD as i32, path).unwrap();
+        assert_eq!(d.name.to_bytes(), b"d/z:/tmp/w/f");
+        fs.learn_link(fcntl::AT_FDCWD as i32, b"/d/z:/w/f");
+        let d = fs.direct(fcntl::AT_FDCWD as i32, b"/d/z:/w/f").unwrap();
+        assert_eq!(d.name.to_bytes(), b"other/w/f");
+        assert_eq!(links::normalized(b"a/b", b"../../../c"), b"c");
+        assert_eq!(links::normalized(b"a", b"/"), b"");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -40,10 +40,86 @@ type Interest = std::collections::BTreeMap<i32, (u32, u64)>;
 pub(crate) static INTEREST: crate::kept::Kept<Option<std::collections::HashMap<i32, Interest>>> =
     crate::kept::Kept::new(None);
 
+/// The interest lists, to change: each such look counts as a change
+/// ([`INTEREST_CHANGES`]).
 #[cfg(not(target_os = "linux"))]
 fn interest<R>(f: impl FnOnce(&mut std::collections::HashMap<i32, Interest>) -> R) -> R {
     let mut g = INTEREST.lock();
+    let r = f(g.get_or_insert_with(Default::default));
+    INTEREST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    r
+}
+
+/// The interest lists, only to read.
+#[cfg(not(target_os = "linux"))]
+fn interest_read<R>(f: impl FnOnce(&std::collections::HashMap<i32, Interest>) -> R) -> R {
+    let mut g = INTEREST.lock();
     f(g.get_or_insert_with(Default::default))
+}
+
+/// How many times the interest lists were taken to change: what a wait
+/// found of a set's entries ([`SPECIAL`]) holds while this is unchanged.
+#[cfg(not(target_os = "linux"))]
+static INTEREST_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A set's entries a wait looks at itself, besides the host's events:
+/// FIFO read ends and pty masters watched for reading (their hang-up),
+/// mounts files and bpf objects, and those added with `EPOLLEXCLUSIVE`;
+/// each as `(fd, data, events)`.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Default)]
+pub(crate) struct Special {
+    fifos: Vec<(i32, u64, u32)>,
+    mounts: Vec<(i32, u64, u32)>,
+    exclusive: Vec<i32>,
+}
+
+/// Each set's [`Special`] entries, found by the last wait on it, with
+/// [`INTEREST_CHANGES`] as it was then: what a file is (a FIFO, a mounts
+/// file, a bpf object) is its descriptor's for as long as an entry names
+/// it, so the entries hold until the lists change, and a wait on a set of
+/// sockets and pipes alone (wineserver's) costs no look at each of its
+/// entries. Taken outside the kernel lock (a wait), so held across a fork
+/// ([`crate::forklock`]).
+#[cfg(not(target_os = "linux"))]
+pub(crate) static SPECIAL: crate::kept::Kept<Vec<(i32, u64, Special)>> =
+    crate::kept::Kept::new(Vec::new());
+
+/// Set `ep`'s [`Special`] entries, as the lists are now.
+#[cfg(not(target_os = "linux"))]
+fn special(ep: i32) -> Special {
+    use fwe_abi::epoll::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    let changes = INTEREST_CHANGES.load(SeqCst);
+    if let Some(s) = SPECIAL.if_used()
+        && let Some((_, _, found)) = s.iter().find(|k| k.0 == ep && k.1 == changes)
+    {
+        return found.clone();
+    }
+    let list: Vec<(i32, (u32, u64))> = interest_read(|m| {
+        m.get(&ep).map_or_else(Vec::new, |l| l.iter().map(|(&fd, &v)| (fd, v)).collect())
+    });
+    let mut found = Special::default();
+    for (fd, (ev, data)) in list {
+        // (A socket or an anonymous pipe never is a FIFO to look at: the
+        // host reports their ends.)
+        if ev & READ != 0
+            && !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe)
+            && crate::fifo::watched(fd)
+        {
+            found.fifos.push((fd, data, ev));
+        }
+        if crate::mountwatch::is(fd) || bpf_watched(ep, fd) {
+            found.mounts.push((fd, data, ev));
+        }
+        if ev & EPOLLEXCLUSIVE != 0 && ev & EPOLLIN != 0 {
+            found.exclusive.push(fd);
+        }
+    }
+    let mut s = SPECIAL.lock();
+    s.retain(|k| k.0 != ep);
+    s.push((ep, changes, found.clone()));
+    found
 }
 
 /// Each duplicate of an epoll descriptor, as (its number, the number the
@@ -85,7 +161,7 @@ pub fn watches(efd: i32, tfd: i32) -> Option<bool> {
     #[cfg(not(target_os = "linux"))]
     {
         let efd = set_of(efd);
-        interest(|m| m.get(&efd).map(|list| list.contains_key(&tfd)))
+        interest_read(|m| m.get(&efd).map(|list| list.contains_key(&tfd)))
     }
 }
 
@@ -117,6 +193,7 @@ pub fn closed(fd: i32) {
             for list in m.values_mut() {
                 list.remove(&fd);
             }
+            INTEREST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         if let Some(mut e) = EDGES.if_used() {
             e.retain(|k| k.0 != fd && k.1 != fd);
@@ -181,7 +258,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     e.u64(0);
     #[cfg(not(target_os = "linux"))]
     {
-        let lists = interest(|m| m.clone());
+        let lists = interest_read(|m| m.clone());
         let aliases = ALIASES.lock().clone();
         write(e, &lists, &aliases);
     }
@@ -198,7 +275,7 @@ pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
     #[cfg(not(target_os = "linux"))]
     {
         let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
-        let all = interest(|m| m.clone());
+        let all = interest_read(|m| m.clone());
         let aliases = ALIASES.lock().clone();
         let (mut lists, mut kept) = (std::collections::HashMap::new(), Vec::new());
         for (&set, list) in &all {
@@ -449,7 +526,7 @@ pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
         if op == EPOLL_CTL_ADD && is_epoll(target) && nesting_refused(ep, set_of(target)) {
             return err(errno::ELOOP);
         }
-        let listed = interest(|m| m.get(&ep).and_then(|l| l.get(&target)).map(|&(ev, _)| ev));
+        let listed = interest_read(|m| m.get(&ep).and_then(|l| l.get(&target)).map(|&(ev, _)| ev));
         match op {
             EPOLL_CTL_ADD if listed.is_some() => return err(errno::EEXIST),
             EPOLL_CTL_DEL | EPOLL_CTL_MOD if listed.is_none() => return err(errno::ENOENT),
@@ -542,7 +619,7 @@ fn bpf_watched(ep: i32, fd: i32) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn is_epoll(fd: i32) -> bool {
     let set = set_of(fd);
-    interest(|m| m.contains_key(&set))
+    interest_read(|m| m.contains_key(&set))
 }
 
 /// The most epoll descriptors one path of nested sets can pass through
@@ -558,7 +635,7 @@ fn nesting_refused(ep: i32, target: i32) -> bool {
     // A list names a set by whichever number of it was added.
     let aliases: Vec<(i32, i32)> = ALIASES.if_used().map(|a| a.clone()).unwrap_or_default();
     let set_of = |fd: i32| aliases.iter().find(|k| k.0 == fd).map_or(fd, |k| k.1);
-    interest(|m| {
+    interest_read(|m| {
         let m: std::collections::HashMap<i32, Interest> = m
             .iter()
             .map(|(&ep, list)| (ep, list.iter().map(|(&fd, &v)| (set_of(fd), v)).collect()))
@@ -702,8 +779,15 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // What it is, recorded as its filters are registered (a deletion
     // registers none).
     let kind = if op == EPOLL_CTL_DEL { Kind::Other } else { note_kind(fd as i32) };
-    let hangup_only =
-        (events & EPOLLRDHUP != 0 || !want_write) && !want_read && kind == Kind::Socket;
+    // A pipe or FIFO watched for neither direction: its hang-up (read
+    // end) or error (write end), which Linux reports as well. Its write
+    // end's read filter fires only as its readers go, its own direction
+    // holding nothing to read.
+    let pipe_only = !want_read && !want_write && matches!(kind, Kind::Pipe | Kind::Fifo);
+    let writer = pipe_only && write_end(fd as i32);
+    let hangup_only = (events & EPOLLRDHUP != 0 || !want_write)
+        && !want_read
+        && (kind == Kind::Socket || pipe_only && !writer);
     let extra = (if events & EPOLLONESHOT != 0 { libc::EV_ONESHOT } else { 0 })
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
@@ -756,7 +840,11 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
             udata: data as *mut libc::c_void,
         });
     };
-    push(libc::EVFILT_READ, want_read || hangup_only, hangup_only.then_some(i32::MAX as isize));
+    push(
+        libc::EVFILT_READ,
+        want_read || hangup_only || writer,
+        hangup_only.then_some(i32::MAX as isize),
+    );
     push(libc::EVFILT_WRITE, want_write, None);
     // A TCP socket's urgent data (`EPOLLPRI`): the host's exception filter
     // for out-of-band data.
@@ -865,37 +953,7 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
     use fwe_abi::epoll::*;
     let ep = epfd as i32;
     let max = maxevents as usize;
-    let fifos: Vec<(i32, u64, u32)> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|(_, (ev, _))| ev & READ != 0)
-                .map(|(&fd, &(ev, d))| (fd, d, ev))
-                .collect()
-        })
-    })
-    .into_iter()
-    // (A socket or an anonymous pipe never is: the host reports their
-    // ends.)
-    .filter(|&(fd, ..)| {
-        !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe) && crate::fifo::watched(fd)
-    })
-    .collect();
-    let mounts: Vec<(i32, u64, u32)> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|&(&fd, _)| crate::mountwatch::is(fd) || bpf_watched(ep, fd))
-                .map(|(&fd, &(ev, d))| (fd, d, ev))
-                .collect()
-        })
-    });
-    let exclusive: Vec<i32> = interest(|m| {
-        m.get(&ep).map_or_else(Vec::new, |l| {
-            l.iter()
-                .filter(|(_, (ev, _))| ev & EPOLLEXCLUSIVE != 0 && ev & EPOLLIN != 0)
-                .map(|(&fd, _)| fd)
-                .collect()
-        })
-    });
+    let Special { fifos, mounts, exclusive } = special(ep);
     if fifos.is_empty() && mounts.is_empty() && !exclusive.is_empty() {
         return wait_exclusive(ep, events, max, ns, &exclusive);
     }
@@ -1296,12 +1354,19 @@ fn is_pipe(fd: i32) -> bool {
     matches!(watched_kind(fd), Kind::Pipe | Kind::Fifo)
 }
 
+/// Whether `fd` is open for writing only: a pipe's write end, or a FIFO
+/// opened so.
+#[cfg(not(target_os = "linux"))]
+fn write_end(fd: i32) -> bool {
+    crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE == libc::O_WRONLY
+}
+
 /// Whether `fd`'s entry in set `epfd` still reports (a one-shot entry stops
 /// after its first report, until `EPOLL_CTL_MOD` re-arms it).
 #[cfg(not(target_os = "linux"))]
 fn armed(epfd: i32, fd: i32) -> bool {
     use fwe_abi::epoll::*;
-    interest(|m| {
+    interest_read(|m| {
         m.get(&epfd)
             .and_then(|l| l.get(&fd))
             .is_some_and(|&(ev, _)| ev & (READ | WRITE | EPOLLWRBAND | EPOLLRDHUP | EPOLLPRI) != 0)
@@ -1363,6 +1428,59 @@ fn is_unix(fd: i32) -> bool {
     named == 0 && i32::from(sa.ss_family) == libc::AF_UNIX
 }
 
+/// What a wait found that the guest is not told of, and the naps of
+/// [`kevent_wait`] it led to, counted with `FWE_TIMING` ([`counts`]).
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum Untold {
+    /// A pipe fwe holds full ([`crate::fdstate::pipe_full`]) has room on
+    /// the host.
+    PipeFull,
+    /// An edge-triggered pipe read from that holds no more than before.
+    NotGrown,
+    /// Readiness the guest did not ask for.
+    NotAsked,
+    /// A socket whose filter lets in nothing of what arrived.
+    Filtered,
+    /// A wait that found only such events, napped.
+    Napped,
+}
+
+#[cfg(not(target_os = "linux"))]
+const UNTOLD: [&str; 5] =
+    ["full pipes' room", "pipes not grown", "readiness not asked for", "filtered out", "naps"];
+
+#[cfg(not(target_os = "linux"))]
+static UNTOLD_COUNTS: [std::sync::atomic::AtomicU64; UNTOLD.len()] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; UNTOLD.len()];
+
+/// One more of `what`, if `FWE_TIMING` is on.
+#[cfg(not(target_os = "linux"))]
+#[inline]
+fn untold(what: Untold) {
+    if crate::timing::on() {
+        UNTOLD_COUNTS[what as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The events waits found that the guest is not told of, by kind, and
+/// the naps they led to; `None` if there were none.
+pub fn counts() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return None;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let found: Vec<String> = UNTOLD
+            .iter()
+            .zip(&UNTOLD_COUNTS)
+            .map(|(name, n)| (name, n.load(std::sync::atomic::Ordering::Relaxed)))
+            .filter(|&(_, n)| n > 0)
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect();
+        (!found.is_empty()).then(|| format!("epoll events not told: {}", found.join(", ")))
+    }
+}
+
 /// Wait up to `ms` milliseconds (forever if negative) on kqueue `epfd` for
 /// at most `room` events: `(fd, epoll bits, data)`, one per descriptor
 /// (kqueue reports reading and writing separately; epoll as one event).
@@ -1381,6 +1499,7 @@ fn kevent_wait(epfd: i32, room: usize, ns: i64) -> Result<Vec<(i32, u32, u64)>, 
         // pipe's room, by level) is reported again at once: looked at
         // again each millisecond.
         if reported > 0 {
+            untold(Untold::Napped);
             crate::thread::nap_ns(1_000_000);
         }
         // Nothing the guest asked for (or the events went to another
@@ -1434,6 +1553,7 @@ fn kevent_once(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
     if crate::sockfilter::any() {
         for r in ready.iter_mut().filter(|r| r.1 & READ != 0) {
             if matches!(crate::net::filtered_readable(r.0), Some((false, _))) {
+                untold(Untold::Filtered);
                 r.1 &= !READ;
             }
         }
@@ -1510,12 +1630,17 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             libc::EVFILT_READ if eof && is_socket(fd) => {
                 bits |= READ | EPOLLRDHUP | if crate::net::hung_up(fd) { EPOLLHUP } else { 0 }
             }
+            // A pipe's write end whose readers have gone is in error.
+            libc::EVFILT_READ if eof && is_pipe(fd) && write_end(fd) => bits |= EPOLLERR,
             libc::EVFILT_READ if eof => bits |= EPOLLHUP | if ev.data > 0 { READ } else { 0 },
             // Edge-triggered, a pipe is readable anew only once written to.
             libc::EVFILT_READ
                 if ev.flags & libc::EV_CLEAR != 0
                     && is_pipe(fd)
-                    && !pipe_grew(epfd, fd, ev.data as i64, &before) => {}
+                    && !pipe_grew(epfd, fd, ev.data as i64, &before) =>
+            {
+                untold(Untold::NotGrown)
+            }
             libc::EVFILT_READ => bits |= READ,
             // A pipe whose readers have gone is an error to write to; a
             // socket whose writing side is shut stays writable (a write
@@ -1523,7 +1648,7 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             libc::EVFILT_WRITE if eof && !is_socket(fd) => bits |= WRITE | EPOLLERR,
             // A pipe given less than the host's capacity is not writable
             // while full, which the host does not know.
-            libc::EVFILT_WRITE if crate::fdstate::pipe_full(fd) => {}
+            libc::EVFILT_WRITE if crate::fdstate::pipe_full(fd) => untold(Untold::PipeFull),
             // A socket's priority band is writable as its normal data is.
             libc::EVFILT_WRITE => bits |= WRITE | if is_socket(fd) { EPOLLWRBAND } else { 0 },
             // Urgent data waits.
@@ -1561,12 +1686,16 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
         if ends.iter().any(|&(fd, read, write)| fd == r.0 && read && write) && is_socket(r.0) {
             r.1 |= EPOLLHUP;
         }
-        let asked = interest(|m| m.get(&epfd).and_then(|l| l.get(&r.0)).map(|&(ev, _)| ev));
+        let asked = interest_read(|m| m.get(&epfd).and_then(|l| l.get(&r.0)).map(|&(ev, _)| ev));
+        let found = r.1;
         r.1 &= asked.unwrap_or(!0) | EPOLLERR | EPOLLHUP;
+        if found != 0 && r.1 == 0 {
+            untold(Untold::NotAsked);
+        }
     }
     ready.retain(|r| r.1 != 0);
     for &(fd, ..) in &ready {
-        let oneshot = interest(|m| {
+        let oneshot = interest_read(|m| {
             m.get(&epfd).and_then(|l| l.get(&fd)).is_some_and(|&(ev, _)| ev & EPOLLONESHOT != 0)
         });
         if oneshot {
@@ -1869,6 +1998,47 @@ mod tests {
         closed(ep as i32);
         crate::host::sys::close(rd);
         crate::host::sys::close(wr);
+        crate::host::sys::close(ep as i32);
+    }
+
+    /// A pipe's ends watched for nothing report what Linux reports always:
+    /// the read end's hang-up once its writers go, the write end's error
+    /// once its readers go, and nothing before, a partly filled pipe
+    /// included.
+    #[test]
+    fn a_pipe_watched_for_nothing_reports_its_end() {
+        let _turn = turn();
+        let (mut p, mut q) = ([0i32; 2], [0i32; 2]);
+        assert_eq!(crate::host::sys::pipe(&mut p), 0);
+        assert_eq!(crate::host::sys::pipe(&mut q), 0);
+        // SAFETY: [guest] create1 takes no pointers.
+        let ep = unsafe { create1(0) };
+        assert!(ep >= 0);
+        for (fd, data) in [(p[0], 1), (q[1], 2)] {
+            let reg = event(0, data);
+            // SAFETY: [guest] a valid event pointer.
+            let r = unsafe { ctl(ep as u64, EPOLL_CTL_ADD, fd as u64, &reg as *const _ as u64) };
+            assert_eq!(r, 0);
+        }
+        let mut got = [event(0, 0); 4];
+        let gp = got.as_mut_ptr() as u64;
+        assert_eq!(crate::host::sys::write(p[1], b"x"), 1);
+        assert_eq!(crate::host::sys::write(q[1], b"x"), 1);
+        // SAFETY: [guest] room for 4 events.
+        assert_eq!(unsafe { pwait(ep as u64, gp, 4, 0, 0, 0) }, 0);
+
+        crate::host::sys::close(p[1]);
+        crate::host::sys::close(q[0]);
+        // SAFETY: [guest] room for 4 events.
+        let n = unsafe { pwait(ep as u64, gp, 4, 1000, 0, 0) };
+        let mut seen: Vec<(u64, u32)> =
+            got[..n.max(0) as usize].iter().map(|e| (data(e), { e.events })).collect();
+        seen.sort();
+        assert_eq!(seen, [(1, EPOLLHUP), (2, EPOLLERR)]);
+
+        closed(ep as i32);
+        crate::host::sys::close(p[0]);
+        crate::host::sys::close(q[1]);
         crate::host::sys::close(ep as i32);
     }
 

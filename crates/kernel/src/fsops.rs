@@ -969,6 +969,10 @@ impl<P: Platform> Kernel<P> {
                     // finds; a link, or a refusal root can pass, takes the
                     // whole way.
                     let e = host::last_errno();
+                    if e.raw() == libc::ELOOP {
+                        // A link: learnt if on the way ([`crate::fs::links`]).
+                        self.fs().learn_link(dirfd, path);
+                    }
                     let missing = matches!(e.raw(), libc::ENOENT | libc::ENOTDIR);
                     if missing {
                         counted(Kind::OneCall);
@@ -1805,7 +1809,13 @@ impl<P: Platform> Kernel<P> {
                 }
                 Some(Err(e))
             }
-            // A link: followed by the walk.
+            // A link on the way: learnt for the next lookup through it
+            // ([`crate::fs::links`]), followed by the walk now.
+            Err(errno::ELOOP) => {
+                self.fs().learn_link(dirfd, path);
+                None
+            }
+            // A link at the end: followed by the walk.
             _ => None,
         }
     }
@@ -2222,6 +2232,10 @@ impl<P: Platform> Kernel<P> {
                 crate::procfs::Entry::Missing(e) => err(e),
             };
         }
+        #[cfg(target_os = "macos")]
+        if let Some(r) = self.readlink_direct(dirfd as i32, &path, buf, size) {
+            return r;
+        }
         let r = match self.fs().resolve(dirfd as i32, &path, false) {
             Ok(r) => r,
             Err(e) => return err(e),
@@ -2249,6 +2263,68 @@ impl<P: Platform> Kernel<P> {
                 size as usize,
             )
         } as i64)
+    }
+
+    /// `readlinkat` where a one-call lookup finds what the walk would
+    /// ([`crate::fs::Fs::direct`]): a name that is no link is `EINVAL` (as
+    /// `realpath` asks of each name on a way) in one host call, and a link
+    /// is read from its directory, opened with no link followed on its way.
+    /// `None` where the walk is needed (a link on the way).
+    #[cfg(target_os = "macos")]
+    fn readlink_direct(&self, dirfd: i32, path: &[u8], buf: u64, size: u64) -> Option<i64> {
+        use crate::lookups::{Kind, counted};
+        let d = self.fs().direct(dirfd, path)?;
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        // SAFETY: [ffi] the root's descriptor, a NUL-terminated name and a
+        // valid out-parameter.
+        let r = unsafe {
+            libc::fstatat(d.dir, d.name.as_ptr(), &mut st, crate::fs::AT_SYMLINK_NOFOLLOW_ANY)
+        };
+        if r != 0 {
+            let e = host::last_errno();
+            return match e.raw() {
+                libc::ENOENT | libc::ENOTDIR => {
+                    counted(Kind::OneCall);
+                    Some(err(host::errno_to_linux(e)))
+                }
+                libc::ELOOP => {
+                    self.fs().learn_link(dirfd, path);
+                    None
+                }
+                _ => None,
+            };
+        }
+        counted(Kind::OneCall);
+        if st.st_mode & libc::S_IFMT != libc::S_IFLNK {
+            return Some(err(errno::EINVAL));
+        }
+        let name = d.name.to_bytes();
+        let (parent, last) = match name.iter().rposition(|&b| b == b'/') {
+            Some(p) => (&name[..p], &name[p + 1..]),
+            None => (&b"."[..], name),
+        };
+        let (Ok(parent), Ok(last)) = (CString::new(parent), CString::new(last)) else {
+            return None;
+        };
+        // SAFETY: [ffi] the root's descriptor and a NUL-terminated name.
+        let pfd = unsafe {
+            libc::openat(
+                d.dir,
+                parent.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            )
+        };
+        if pfd < 0 {
+            return None;
+        }
+        // SAFETY: [guest] the guest passed a buffer of `size` bytes; a
+        // directory just opened and a NUL-terminated name.
+        let n = unsafe {
+            libc::readlinkat(pfd, last.as_ptr(), buf as *mut libc::c_char, size as usize)
+        };
+        let r = if n < 0 { last_error() } else { n as i64 };
+        crate::host::sys::close(pfd);
+        Some(r)
     }
 
     pub(crate) fn sys_getcwd(&self, buf: u64, size: u64) -> i64 {
@@ -4822,6 +4898,14 @@ pub(crate) fn open_device(
     // ([`crate::vulkan::device`]).
     if crate::vulkan::device::is_node(node) {
         return match crate::vulkan::device::check_open() {
+            Ok(()) => fd as i64,
+            Err(e) => err(e),
+        };
+    }
+    // An NT synchronization instance is its node's descriptor
+    // ([`crate::ntsync`]).
+    if crate::ntsync::is_node(node) {
+        return match crate::ntsync::opened(fd) {
             Ok(()) => fd as i64,
             Err(e) => err(e),
         };

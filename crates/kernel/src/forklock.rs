@@ -115,7 +115,7 @@ impl<T: Send + Sync + 'static> ForkLock for ForkRwLock<T> {
 #[inline(never)]
 fn locks() -> Vec<&'static dyn ForkLock> {
     use crate::*;
-    let mut v: Vec<&'static dyn ForkLock> = Vec::with_capacity(59);
+    let mut v: Vec<&'static dyn ForkLock> = Vec::with_capacity(60);
     // The host's kqueue behind `epoll` (macOS).
     #[cfg(not(target_os = "linux"))]
     v.extend([
@@ -127,12 +127,22 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &epoll::HELD,
         &epoll::WRITES,
         &epoll::KINDS,
+        &epoll::SPECIAL,
         &scm::PENDING,
         &forward::LISTENERS,
     ]);
     // The room's claims and free ranges (a guest's `munmap` takes them).
     #[cfg(target_os = "macos")]
     v.push(&room::CLAIMS);
+    // NT synchronization objects' descriptors and memory (their waits
+    // and requests take it without the kernel lock).
+    #[cfg(target_os = "macos")]
+    v.push(&ntsync::REG);
+    // The links one-call lookups go through ([`crate::fs::links`]).
+    #[cfg(target_os = "macos")]
+    v.push(&fs::links::LINKS);
+    // The low ranges given memory (a guest's `mmap` below 4 GiB takes it).
+    v.push(&lowmem::GRANTED);
     v.extend([
         &fdstate::STATES as &'static dyn ForkLock,
         &fdstate::PIPES,

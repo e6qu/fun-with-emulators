@@ -12,7 +12,7 @@ macOS and natively on Linux.
         runs it as root, in a privileged container (tools/in-container.sh).
 
     run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
-                 --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
+                 --brew PREFIX --wine WINE --cache DIR --roots DIR --xvfb XVFB
                  [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
@@ -24,7 +24,10 @@ macOS and natively on Linux.
         workloads (tools/bench/workloads: Lua, Python, SQLite, git and xz)
         run under FWE in an Alpine root (guests/alpine/fetch/workloads.txt)
         and natively with Homebrew's builds, each side's output checked
-        against the other's. `--linux-vm` adds the same benchmarks run in a
+        against the other's. A Windows program
+        (tools/bench/workloads/winbench.c) runs through WINE (fwe's Wine,
+        tools/wine/build.py's output) under FWE, and built for macOS
+        natively. `--linux-vm` adds the same benchmarks run in a
         Linux VM on the same Mac (tools/bench/vm.sh), with fwe's ratio to
         them; `--fwe-vm` those of a run under fwe's VM backend (`fwe --vm`).
         With the Linux results, a table of all three is printed (and
@@ -92,6 +95,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import hostmem  # noqa: E402
+from roots import alpine_root, debian_system, fetch, made_whole, removed  # noqa: E402
 
 ROUNDS = 9
 # The micro-benchmarks', each a fraction of a second: more rounds, so a
@@ -117,133 +121,6 @@ LUA = (
     ],
     "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30",
 )
-
-
-def fetch(urls, sha256, cache):
-    """The file at the first of `urls` (one URL, or a list of mirrors) that
-    serves it, into `cache`, checked against `sha256`."""
-    urls = [urls] if isinstance(urls, str) else urls
-    url = urls[0]
-    path = os.path.join(cache, os.path.basename(url))
-    if not os.path.exists(path):
-        os.makedirs(cache, exist_ok=True)
-        # A name of this process's own until whole: another fetching the
-        # same file at once (tests side by side) writes its own.
-        part = f"{path}.{os.getpid()}.part"
-        for u in urls:
-            r = subprocess.run(
-                ["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-o", part, u]
-            )
-            if r.returncode == 0:
-                url = u
-                break
-        else:
-            sys.exit(f"could not fetch {urls}")
-        os.replace(part, path)
-    with open(path, "rb") as f:
-        got = hashlib.sha256(f.read()).hexdigest()
-    if got != sha256:
-        os.unlink(path)
-        sys.exit(f"{url}: SHA-256 {got}, not {sha256}")
-    return path
-
-
-def removed(path):
-    """`path` gone, whatever it is: its read-only directories (a root's
-    `/proc`, `/sys`) made writable first, which would stop a removal
-    halfway."""
-    if os.path.lexists(path):
-        subprocess.run(["chmod", "-R", "u+rwX", path], check=True)
-        shutil.rmtree(path)
-
-
-def made_whole(dest, make):
-    """`dest` as `make(part)` makes it in `part`, put in place only once
-    whole (a run stopped halfway leaves no `dest` to be taken for it)."""
-    part = dest + ".part"
-    removed(part)
-    make(part)
-    removed(dest)
-    os.rename(part, dest)
-    return dest
-
-
-def roots_made(roots, name, lines):
-    """The root `name` in `roots` if it was made from `lines` (a manifest's
-    text, kept in it as `.fwe-made`), else None and nothing there. The
-    roots are apart from the downloads' cache, which CI keeps: a cache
-    restored over what is there can leave half of it."""
-    root = os.path.join(roots, name)
-    made = os.path.join(root, ".fwe-made")
-    if os.path.exists(made) and open(made).read() == lines:
-        return root
-    removed(root)
-    return None
-
-
-def alpine_root(manifest, cache, roots):
-    """The root filesystem `manifest` (under guests/alpine/fetch) lists,
-    fetched into `cache` and unpacked in order in `roots`, as the
-    end-to-end tests make theirs."""
-    lines = open(os.path.join(REPO, "guests/alpine/fetch", manifest + ".txt")).read()
-    name = "alpine-root-" + manifest
-    return roots_made(roots, name, lines) or made_whole(
-        os.path.join(roots, name), lambda root: unpack_alpine(lines, cache, root))
-
-
-def unpack_alpine(lines, cache, root):
-    os.makedirs(root)
-    for line in lines.splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        path, sha256 = line.split()
-        f = fetch("https://dl-cdn.alpinelinux.org/alpine/" + path, sha256, cache)
-        excludes = [".PKGINFO", ".SIGN.*", ".pre-*", ".post-*", ".trigger"]
-        args = [x for e in excludes for x in ("--exclude", e)]
-        # `-p`: the modes as the archive has them (`/tmp`'s 1777), not
-        # narrowed by the umask.
-        subprocess.run(["tar", "--xattrs", "-xpzf", f] + args + ["-C", root], check=True)
-    with open(os.path.join(root, ".fwe-made"), "w") as f:
-        f.write(lines)
-
-def debian_system(manifest, cache, roots):
-    """The root filesystem of a whole Debian system `manifest` (under
-    guests/debian/fetch) lists, its own C library and shell among them,
-    fetched into `cache` and unpacked in `roots` as the end-to-end tests
-    make theirs: base-files first, whose links (`/lib` to `/usr/lib`) the
-    others' files go through."""
-    lines = open(os.path.join(REPO, "guests/debian/fetch", manifest + ".txt")).read()
-    name = "debian-root-" + manifest
-    return roots_made(roots, name, lines) or made_whole(
-        os.path.join(roots, name), lambda root: unpack_debian(lines, cache, roots, root))
-
-
-def unpack_debian(lines, cache, roots, root):
-    os.makedirs(root)
-    # The snapshot of the archive the files are in, for those
-    # deb.debian.org has replaced since (tools/debian-manifest.py).
-    snapshot = next(l.split(": ", 1)[1].strip() for l in lines.splitlines() if l.startswith("# snapshot: "))
-    debs = []
-    for line in lines.splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        pool, sha256 = line.split()
-        urls = [
-            "https://deb.debian.org/debian/" + pool,
-            "https://snapshot.debian.org/archive/debian/" + snapshot + "/" + pool,
-        ]
-        debs.append(fetch(urls, sha256, cache))
-    debs.sort(key=lambda d: not os.path.basename(d).startswith("base-files_"))
-    for deb in debs:
-        # A .deb is an `ar` archive whose data.tar.* holds the files.
-        with tempfile.TemporaryDirectory(dir=roots) as unpack:
-            # (Run where it unpacks, so the archive by its full path.)
-            subprocess.run(["ar", "x", os.path.abspath(deb)], cwd=unpack, check=True)
-            data = next(f for f in os.listdir(unpack) if f.startswith("data.tar"))
-            subprocess.run(["tar", "xpf", os.path.join(unpack, data), "-C", root], check=True)
-    os.makedirs(os.path.join(root, "tmp"), exist_ok=True)
-    with open(os.path.join(root, ".fwe-made"), "w") as f:
-        f.write(lines)
 
 
 def unzipped_mac(archive, name, a):
@@ -329,6 +206,14 @@ MICRO_4K = [
     ("mmap+munmap", ["file", "mmap", "50000"], "ns"),
     ("fork+exit+wait", ["fork", "200"], "us"),
     ("SIGSEGV handled", ["fault", "50000"], "us"),
+]
+
+# Micro-benchmarks of what neither macOS nor the runners' Linux (6.8,
+# before `/dev/ntsync`) has: under fwe alone.
+MICRO_FWE = [
+    # Two threads handing a turn back and forth through NT events, as
+    # Wine's threads do (`/dev/ntsync`): one handoff.
+    ("NT event handoff between threads", ["ipc", "ntsync", "200000"], "ns"),
 ]
 
 # Micro-benchmarks of what macOS has no counterpart of: under fwe and on
@@ -464,6 +349,21 @@ BUDGETS = {
     # translated blocks, each on an exit from translated code into fwe,
     # and Node.js's run is translated too.
     "JDK (s)": 1.5,
+    # A Windows program through Wine (fwe's build, natively), against the
+    # same source built for macOS, each part as the program times it.
+    # Where Wine does more than the macOS build, the budget holds what fwe
+    # measures (CI: files 9.7-10.0x, threads 5.0-5.4x, events 2.1-2.2x),
+    # tightened as fwe gets faster: for each file Wine's server opens it
+    # about three times through the prefix's drive link, reads each of
+    # the path's names back for `realpath`, passes the descriptor over a
+    # socket and answers about 9 requests, where the macOS build opens it
+    # once and unlinks it (fwe's host file calls cost 1.1-1.3x macOS's
+    # own); each thread takes about 9 requests to Wine's server; each wake
+    # goes through /dev/ntsync, served across processes in shared memory.
+    "Windows program, compute (ms)": 1.5,
+    "Windows program, files (ms)": 12.0,
+    "Windows program, threads (ms)": 6.0,
+    "Windows program, events (ms)": 2.5,
     "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the
@@ -973,6 +873,11 @@ def micro_pair(fwe, guest, native):
             print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
                   file=sys.stderr)
             ours[row] = statistics.median(took)
+    for name, args, unit in MICRO_FWE:
+        took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
+        print(f"{name} ({unit}): rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
+              file=sys.stderr)
+        ours[f"{name} ({unit})"] = statistics.median(took)
     for name, args, unit in MICRO_NATIVE:
         took = [run_bench([], native, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds natively " + ", ".join(f"{t:.4g}" for t in took),
@@ -1401,6 +1306,7 @@ def build(a, fwe, results):
     if not a.no_gpu:
         vulkan(a, fwe, guest_env, results)
     jdk(a, fwe, guest_env, results)
+    windows(a, fwe, guest_env, results)
     host_costs()
     # (Node.js's threads compile and collect beside its script; LuaJIT's
     # one runs it.)
@@ -1868,7 +1774,7 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
             j = re.search(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us \(", line)
             if j:
                 jits[int(j.group(1))] = j.group(2)
-            c = re.search(r"\[fwe (\d+)\] timing: exit: (\d+ system calls, by number.*?) \+\d+us \(",
+            c = re.search(r"\[fwe (\d+)\] timing: exit: (.*?\d+ system calls, by number.*?) \+\d+us \(",
                           line)
             if c:
                 calls[int(c.group(1))] = c.group(2)
@@ -3034,7 +2940,7 @@ def phases(name, cmd):
         print(f"{name}: the last other process's{first_blocks(jit[-1])}", file=sys.stderr)
     # A later process's own system calls and signals, and its 4 KiB pages'
     # memory calls, faults completed and second views made, as it ended.
-    for kind in (r"exit: \d+ system calls", r"exit: 4 KiB pages' memory calls"):
+    for kind in (r"exit: .*?\d+ system calls", r"exit: 4 KiB pages' memory calls"):
         theirs = [l for l in r.stderr.splitlines() if re.match(rf"\[fwe \d+\] timing: {kind}", l)
                   and not l.startswith(f"[fwe {first}]")]
         if theirs:
@@ -3427,8 +3333,103 @@ def profile(name, cmd, theirs, fresh, share=False):
     return mine
 
 
-# The JDK workload's sources: a multi-threaded application, and the scale
-# of its run.
+# The Windows program's source, and the parts it times.
+WINBENCH = os.path.join(WORKLOADS, "winbench.c")
+WINBENCH_PARTS = ("compute", "files", "threads", "events")
+
+
+def windows(a, fwe, guest_env, results):
+    """A Windows program at work (tools/bench/workloads/winbench.c), built
+    for ARM64 Windows by zig and run by fwe's Wine (`--wine`,
+    tools/wine/build.py's) natively under fwe in its Alpine root, against
+    the same source built for macOS by clang and run natively: a row for
+    each part, its milliseconds as the program times them, so Wine's own
+    start (its loader, wineserver, the prefix) is outside them."""
+    work = tempfile.mkdtemp()
+    root = os.path.join(work, "root")
+    subprocess.run(["cp", "-cpR", alpine_root("wine-native", a.cache, a.roots), root], check=True)
+    # In the root's /usr/local, as a user's is.
+    subprocess.run(["sh", os.path.join(REPO, "tools/fwe-fetch"), "wine", root], check=True,
+                   env={**os.environ, "FWE_WINE": a.wine}, stdout=subprocess.DEVNULL)
+    for d in ("root", "tmp/w"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    subprocess.run(["zig", "cc", "-target", "aarch64-windows-gnu", "-O2", "-o",
+                    os.path.join(root, "tmp/winbench.exe"), WINBENCH], check=True)
+    mac = os.path.join(work, "winbench")
+    subprocess.run(["clang", "-O2", "-o", mac, WINBENCH], check=True)
+    theirs_dir = os.path.join(work, "w")
+    os.makedirs(theirs_dir)
+
+    def wine(command):
+        # busybox by name: `/bin/sh` is an absolute link the host would
+        # follow out of the root. No Mono or Gecko to offer to install.
+        # Exported, for each command of `command`.
+        return guest_env + fwe + ["--root", root, os.path.join(root, "bin/busybox"), "sh", "-c",
+                                  "export PATH=/usr/local/bin:$PATH WINEPREFIX=/root/.wine WINEDEBUG=-all "
+                                  f"WINEDLLOVERRIDES=mscoree,mshtml=; {command}"]
+
+    checked(wine("wine wineboot --init && wineserver -w"))
+    ours = wine("cd /tmp/w && wine /tmp/winbench.exe")
+    parts = {"fwe": {p: [] for p in WINBENCH_PARTS}, "macOS": {p: [] for p in WINBENCH_PARTS}}
+    shown = {}
+
+    def one(side, cmd, cwd=None):
+        r = run_limited(cmd, f"Windows program {side}") if cwd is None else subprocess.run(
+            cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=LIMIT)
+        if r.returncode != 0:
+            sys.exit(f"Windows program {side} failed ({r.returncode}): {r.stderr[-3000:]}\n"
+                     f"its output: {r.stdout[-3000:]}")
+        shown[side] = r.stdout.replace("\r\n", "\n")
+        timed = dict(re.findall(r"^(\w+) ([0-9.]+)\r?$", r.stderr, re.M))
+        for p in WINBENCH_PARTS:
+            if p not in timed:
+                sys.exit(f"Windows program {side}: no time for {p} in {r.stderr[-3000:]!r}")
+            parts[side][p].append(float(timed[p]))
+
+    for _ in range(ROUNDS):
+        one("fwe", ours)
+        one("macOS", [mac], cwd=theirs_dir)
+    if shown["fwe"] != shown["macOS"]:
+        sys.exit(f"Windows program: fwe printed {shown['fwe']!r}, macOS {shown['macOS']!r}")
+    for p in WINBENCH_PARTS:
+        row = f"Windows program, {p} (ms)"
+        results["fwe"][row], results["macOS"][row] = in_turn(
+            row, parts["fwe"][p], parts["macOS"][p], "{:.1f}")
+    # Where fwe's time goes: Wine's calls, counted.
+    trace = os.path.abspath("bench-windows.trace")
+    at = len(guest_env) + 1  # after fwe itself
+    run_limited(ours[:at] + ["--strace", f"--strace-file={trace}"] + ours[at:],
+                "Windows program traced")
+    calls = collections.Counter()
+    with open(trace, errors="replace") as f:
+        for line in f:
+            m = re.match(r"\[fwe \d+\] \S+ t\d+ ([a-z_0-9]+)\(", line)
+            if m:
+                calls[m.group(1)] += 1
+    top = ", ".join(f"{n} {c}" for c, n in calls.most_common(14))
+    print(f"Windows program: {sum(calls.values())} system calls under fwe: {top}",
+          file=sys.stderr)
+    # Where each part's time goes, by process (the program, wineserver):
+    # fwe's counts of each one's system calls and their time as it ends
+    # (`FWE_TIMING`), for compute alone and for compute with each part.
+    for part in WINBENCH_PARTS:
+        timed = wine(f"cd /tmp/w && wine /tmp/winbench.exe {part}; wineserver -w")
+        r = run_limited(timed[:2] + ["FWE_TIMING=1"] + timed[2:], f"Windows program {part} timed")
+        for line in r.stderr.splitlines():
+            m = re.search(r"\[fwe (\d+)\] timing: exit: (.*?\d+ system calls, by number.*)", line)
+            if m:
+                # The epoll events its waits were not told of, at the end.
+                untold = re.search(r"; (epoll events not told: [^;]*)", m.group(2))
+                print(f"Windows program, {part} timed: process {m.group(1)}: {m.group(2)[:1600]}"
+                      + (f"; {untold.group(1)}" if untold else ""), file=sys.stderr)
+    # Where the time goes: fwe's sampler in each of Wine's processes (the
+    # program, wineserver), the host's kernel by host call.
+    pcs("Windows program", ours)
+    # wineserver stays a while after its last client: its end before the root goes.
+    checked(wine("wineserver -w"))
+    shutil.rmtree(work, ignore_errors=True)
+
+
 JDK_SRC = os.path.join(WORKLOADS, "jdk")
 JDK_SCALE = "4"
 
@@ -3991,6 +3992,7 @@ def main():
     mc.add_argument("--no-build", action="store_true")
     mc.add_argument("--history", help="earlier runs' results (tools/bench/history.py's)")
     mc.add_argument("--brew", required=True, help="Homebrew's prefix: the native programs")
+    mc.add_argument("--wine", required=True, help="tools/wine/build.py's output")
     mc.add_argument("--out", required=True)
     mc.add_argument("--xvfb", required=True, help="an Xvfb, for the X benchmarks")
     mc.add_argument("--vkbench", required=True,

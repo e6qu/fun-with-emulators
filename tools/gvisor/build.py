@@ -12,7 +12,7 @@ Linux, `--chroot` runs them natively in their Alpine roots (`chroot`, as
 root in a privileged container: tools/in-container.sh), for the
 benchmarks' baseline of upstream runsc. `CACHE` and `ROOTS` are
 where fetched files and unpacked Alpine roots go, as for
-tools/bench/run.py; `WORK` is where gVisor's sources are fetched. `OUT`
+tools/bench/roots.py; `WORK` is where gVisor's sources are fetched. `OUT`
 receives `runsc` and `gvisor-bin/` (the Sentry and the sidecars), laid out
 as runsc looks for them beside itself, the licenses of what is built into
 them (`licenses/`: gVisor's, each Go module's and Go's own), a `NOTICE` of
@@ -54,9 +54,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IN_CONTAINER = os.path.normpath(os.path.join(HERE, "..", "in-container.sh"))
 PATCH = os.path.join(HERE, "asahi-16k.patch")
 
-spec = importlib.util.spec_from_file_location("run", os.path.join(HERE, "..", "bench", "run.py"))
-run = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(run)
+spec = importlib.util.spec_from_file_location("roots", os.path.join(HERE, "..", "bench", "roots.py"))
+rootfs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rootfs)
 
 ENV = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root"]
 SIDECARS = (
@@ -95,7 +95,7 @@ def fetched(commit, into):
     marker = os.path.join(into, ".fwe-fetched")
     if os.path.exists(marker) and open(marker).read().strip() == commit:
         return into
-    run.removed(into)
+    rootfs.removed(into)
     os.makedirs(into)
     for cmd in (["git", "init", "-q"], ["git", "remote", "add", "origin", URL],
                 ["git", "fetch", "-q", "--depth", "1", "origin", commit],
@@ -121,7 +121,7 @@ def in_root(fwe, root, prog, args):
 
 def sidecars(fwe, cache, roots, master, out):
     """The C sidecars into `out`, by Alpine's clang in its root."""
-    cc = run.alpine_root("gvisor-cc", cache, roots)
+    cc = rootfs.alpine_root("gvisor-cc", cache, roots)
     tmp = os.path.join(cc, "tmp/gv")
     os.makedirs(tmp, exist_ok=True)
     for name, d in SIDECARS:
@@ -165,7 +165,7 @@ def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
     open(os.path.join(gen_dir, "main.go"), "w").write("\n".join(lines) + "\n")
     shutil.copy(os.path.join(lib, "precompiled_lib.tmpl.go"),
                 os.path.join(gen_dir, "precompiled_lib.tmpl"))
-    root = run.alpine_root("crun", cache, roots)
+    root = rootfs.alpine_root("crun", cache, roots)
     gen = os.path.join(root, "tmp/gen")
     os.makedirs(gen, exist_ok=True)
     step(["go", "build"] + pie + ["-o", os.path.join(gen, "precompile"), "./fwe-precompile"],
@@ -182,7 +182,7 @@ def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
 
 def patch_tests(fwe, cache, roots, go_tree, goenv, pie):
     """Run the patch's own tests (gVisor's `go` branch carries none)."""
-    root = run.alpine_root("crun", cache, roots)
+    root = rootfs.alpine_root("crun", cache, roots)
     tests = os.path.join(root, "tmp/gvtests")
     os.makedirs(tests, exist_ok=True)
     for name, pkg, test in (("mm", "./pkg/sentry/mm", "TestPlacementAvoidsHostKept"),
@@ -254,7 +254,7 @@ def main():
     cache, roots, work = (os.path.abspath(a) for a in args[1:4])
     # The `go` tree is changed (patched, filters made): fetched afresh.
     go_tree = os.path.join(work, "go")
-    run.removed(go_tree)
+    rootfs.removed(go_tree)
     fetched(GO_COMMIT, go_tree)
     if asahi or tests_only:
         step(["git", "apply", PATCH], "apply asahi-16k.patch", cwd=go_tree)
@@ -266,7 +266,7 @@ def main():
         return
     out = os.path.abspath(args[4])
     master = fetched(MASTER_COMMIT, os.path.join(work, "master"))
-    run.removed(out)
+    rootfs.removed(out)
     os.makedirs(os.path.join(out, "gvisor-bin"))
     if asahi:
         patch_tests(fwe, cache, roots, go_tree, goenv, pie)

@@ -2935,6 +2935,25 @@ impl<P: Platform> Kernel<P> {
             hflags |= libc::MAP_NORESERVE;
         }
         let noreplace = flags & mman::MAP_FIXED_NOREPLACE != 0 && flags & mman::MAP_FIXED == 0;
+        // `MAP_FIXED` below 4 GiB, over what macOS keeps there: memory in
+        // fwe's shadow of it ([`crate::lowmem`]), not code.
+        let low = fixed
+            && !noreplace
+            && crate::lowmem::low(addr, self.page_up(len))
+            && crate::room::held();
+        if low {
+            let why = if prot & mman::PROT_EXEC != 0 {
+                Some("code below 4 GiB is not run".to_string())
+            } else if crate::mmgroup::group() != 0 {
+                Some("memory below 4 GiB in an address space other processes share".to_string())
+            } else {
+                crate::lowmem::grant(addr, self.page_up(len)).err().map(str::to_string)
+            };
+            if let Some(why) = why {
+                self.tracer.note(&format!("mmap at {addr:#x}+{len:#x}: {why}"));
+                return err(errno::ENOMEM);
+            }
+        }
         // A fixed address in the translated range is placed at its host
         // address; the guest gets its own address back. (Without a fixed
         // address, `addr` is only a hint.)
@@ -2943,7 +2962,7 @@ impl<P: Platform> Kernel<P> {
         }
         let mut haddr = if fixed { crate::uaccess::g2h(addr) } else { addr };
         #[cfg(target_os = "macos")]
-        if fixed && haddr < crate::room::LOWEST_MAPPABLE {
+        if fixed && !low && haddr < crate::room::LOWEST_MAPPABLE {
             low_memory_noted(haddr);
         }
         let mut placed = false;
@@ -3115,7 +3134,13 @@ impl<P: Platform> Kernel<P> {
             if noreplace && !crate::maps::record().areas_in(addr, addr + len).is_empty() {
                 return err(errno::EEXIST);
             }
-            if foreign(haddr, len) {
+            if !low && crate::lowmem::touches_shadow(haddr, len) {
+                self.tracer.note(&format!(
+                    "mmap at {addr:#x}+{len:#x}: fwe's shadow of memory below 4 GiB there"
+                ));
+                return err(taken);
+            }
+            if !low && foreign(haddr, len) {
                 self.tracer.note(&format!(
                     "mmap at {addr:#x}+{len:#x}: fwe's own memory there ({})",
                     host_occupants(addr, haddr, len)
@@ -3156,6 +3181,9 @@ impl<P: Platform> Kernel<P> {
             };
             if p == libc::MAP_FAILED {
                 let e = last_error();
+                if low {
+                    crate::lowmem::release(addr, self.page_up(len));
+                }
                 if placed {
                     // The range chosen for it goes back to the backend.
                     self.platform.release_host(haddr, self.page_up(len));
@@ -3327,6 +3355,13 @@ impl<P: Platform> Kernel<P> {
         if self.platform.release_host(addr, self.page_up(len)) {
             return 0;
         }
+        // Low memory's shadow is held for it again.
+        if crate::lowmem::in_shadow(addr, self.page_up(len)) {
+            if let Some(guest) = crate::lowmem::guest_of(addr) {
+                crate::lowmem::release(guest, self.page_up(len));
+            }
+            return 0;
+        }
         // SAFETY: [guest] unmapping guest memory, at the guest's request or a
         // mapping fwe just made for it: whole guest pages.
         ret(unsafe { crate::room::unmap(addr, self.page_up(len)) })
@@ -3337,6 +3372,12 @@ impl<P: Platform> Kernel<P> {
             return r;
         }
         if crate::uaccess::crosses(addr, self.page_up(len)) {
+            return err(errno::EINVAL);
+        }
+        if crate::lowmem::touches_shadow(addr, self.page_up(len)) {
+            self.tracer.note(&format!(
+                "munmap at {addr:#x}+{len:#x}: fwe's shadow of memory below 4 GiB there"
+            ));
             return err(errno::EINVAL);
         }
         let host = crate::uaccess::g2h(addr);
@@ -3439,6 +3480,20 @@ impl<P: Platform> Kernel<P> {
         }
         if crate::uaccess::crosses(addr, self.page_up(len)) {
             return err(errno::EINVAL);
+        }
+        if crate::lowmem::touches_shadow(addr, self.page_up(len)) {
+            self.tracer.note(&format!(
+                "mprotect at {addr:#x}+{len:#x}: fwe's shadow of memory below 4 GiB there"
+            ));
+            return err(errno::ENOMEM);
+        }
+        if prot & mman::PROT_EXEC != 0
+            && crate::lowmem::low(addr, self.page_up(len))
+            && crate::lowmem::in_shadow(crate::uaccess::g2h(addr), self.page_up(len))
+        {
+            self.tracer
+                .note(&format!("mprotect at {addr:#x}+{len:#x}: code below 4 GiB is not run"));
+            return err(errno::EACCES);
         }
         let a = crate::uaccess::g2h(addr) as *mut libc::c_void;
         // Not yet written pages of a file view stay unwritable on the host
@@ -4037,6 +4092,23 @@ impl<P: Platform> Kernel<P> {
         if crate::uaccess::crosses(old, old_len)
             || fixed && crate::uaccess::crosses(new_addr, new_len)
         {
+            return err(errno::EINVAL);
+        }
+        if crate::lowmem::touches_shadow(old, old_len)
+            || fixed && crate::lowmem::touches_shadow(new_addr, new_len)
+        {
+            self.tracer.note(&format!(
+                "mremap at {old:#x}+{old_len:#x}: fwe's shadow of memory below 4 GiB there"
+            ));
+            return err(errno::EINVAL);
+        }
+        // Memory below 4 GiB ([`crate::lowmem`]) shrinks in place, and
+        // moves and grows nowhere.
+        let grows = new_len > old_len || fixed;
+        if grows && crate::lowmem::in_shadow(crate::uaccess::g2h(old), old_len) {
+            self.tracer.note(&format!(
+                "mremap at {old:#x}+{old_len:#x}: memory below 4 GiB is not moved or grown"
+            ));
             return err(errno::EINVAL);
         }
         let host = crate::uaccess::g2h(old);
@@ -4809,34 +4881,40 @@ mod pieces_tests {
 #[cfg(target_os = "macos")]
 static LOW_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The host process that asked for it ([`LOW_ASKED`]): a fork child
+/// inherits the parent's ask, which is not its own.
+#[cfg(target_os = "macos")]
+static LOW_ASKER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 /// A fixed mapping asked for at host address `at`, below what macOS maps
-/// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]): fails as the
-/// host fails it, noted in the trace, and kept for the process's end
-/// ([`low_memory_at_end`]). (Wine maps Windows' shared user data at
-/// 0x7ffe0000; HotSpot tries 0x90000000 with `MAP_FIXED_NOREPLACE` for its
-/// heap and goes elsewhere when refused.)
+/// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]), that is not
+/// given memory there ([`crate::lowmem`] gives `MAP_FIXED` some): fails as
+/// the host fails it, noted in the trace, and kept for the process's end
+/// ([`low_memory_at_end`]). (HotSpot tries 0x90000000 with
+/// `MAP_FIXED_NOREPLACE` for its heap and goes elsewhere when refused.)
 #[cfg(target_os = "macos")]
 fn low_memory_noted(at: u64) {
     crate::trace::note_to_file(&format!(
         "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 program"
     ));
-    let _ = LOW_ASKED.compare_exchange(
-        0,
-        at,
-        std::sync::atomic::Ordering::Relaxed,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let me = crate::host::pid().get();
+    if LOW_ASKER.load(std::sync::atomic::Ordering::Relaxed) != me {
+        LOW_ASKED.store(at, std::sync::atomic::Ordering::Relaxed);
+        LOW_ASKER.store(me, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// This process ends with Linux wait status `status`: if it failed (a
-/// status other than 0) after asking for memory below 4 GiB, standard
-/// error says so, naming the VM, whose memory has no such floor. A program
-/// that is refused and goes elsewhere, and ends well, prints nothing of it.
+/// status other than 0) after asking for memory below 4 GiB itself (not
+/// its parent before a fork), standard error says so, naming the VM, whose
+/// memory has no such floor. A program that is refused and goes
+/// elsewhere, and ends well, prints nothing of it.
 pub fn low_memory_at_end(status: i32) {
     #[cfg(target_os = "macos")]
     {
         let at = LOW_ASKED.load(std::sync::atomic::Ordering::Relaxed);
-        if at != 0 && status != 0 {
+        let own = LOW_ASKER.load(std::sync::atomic::Ordering::Relaxed) == crate::host::pid().get();
+        if at != 0 && own && status != 0 {
             eprintln!(
                 "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every \
                  arm64 program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"

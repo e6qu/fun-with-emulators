@@ -149,6 +149,22 @@ pub fn fstat(fd: c_int, buf: &mut libc::stat) -> c_int {
     unsafe { libc::fstat(fd, buf) }
 }
 
+/// `fpathconf(2)`: the configured value `name` (a `_PC_` constant) for
+/// the file open as `fd`.
+#[inline]
+pub fn fpathconf(fd: c_int, name: c_int) -> libc::c_long {
+    // SAFETY: [ffi] integers only.
+    unsafe { libc::fpathconf(fd, name) }
+}
+
+/// `pathconf(2)`: the configured value `name` (a `_PC_` constant) for
+/// the file at `path`.
+#[inline]
+pub fn pathconf(path: &CStr, name: c_int) -> libc::c_long {
+    // SAFETY: [ffi] a C string, and an integer.
+    unsafe { libc::pathconf(path.as_ptr(), name) }
+}
+
 /// `stat(2)` of `path` into `buf`.
 #[inline]
 pub fn stat(path: &CStr, buf: &mut libc::stat) -> c_int {

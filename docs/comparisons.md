@@ -85,9 +85,12 @@ memory every fwe process maps, with no server process.
 **In common.** Both run code natively in-process, make one host process
 per guest process, and contend with macOS for low addresses: Wine
 reserves them with a preloader before macOS takes them; fwe moves a
-static program linked below 4 GiB whose link kept its relocations, and
-runs any other in its VM backend. fwe runs Linux's Wine itself in the VM
-backend (CI's `wine` job), so Windows programs run on fwe as on Linux.
+static program linked below 4 GiB whose link kept its relocations, runs
+any other in its VM backend, and backs a `MAP_FIXED` below 4 GiB
+elsewhere, carrying out each access to it by fault. fwe runs Linux's
+Wine itself: its own build of Wine natively, with a patch that moves
+Windows' shared user data above 4 GiB, and Alpine's in the VM backend
+(CI's `wine` job), so Windows programs run on fwe as on Linux.
 
 ## Linux in a virtual machine
 

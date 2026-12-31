@@ -12,9 +12,9 @@
 # digest.
 set -eu
 version=v1.8.0
-digest=660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8
+digest=649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf
 root=$(cd "$(dirname "$0")/.." && pwd)
-jar=$root/target/tools/tla/tla2tools-$version.jar
+jar=$root/target/tools/tla/tla2tools-$version-$digest.jar
 if [ ! -f "$jar" ]; then
     mkdir -p "$(dirname "$jar")"
     curl -sSfLo "$jar.part" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"

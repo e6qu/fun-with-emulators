@@ -70,6 +70,8 @@ limactl shell --reconnect --workdir "$repo" "$vm" sh -euc "
         'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o /out/vkbench tools/bench/vkbench.c'
     tools/in-container.sh -p python3 -p curl -p ca-certificates -p xvfb -- python3 tools/bench/run.py linux \
         --bench $out/bench --cache $out/cache --roots $out/roots --xvfb /usr/bin/Xvfb --out $out/linux-vm.json
+    # fwe's Wine, for the Windows program's rows.
+    python3 tools/wine/build.py $out/cache $out/roots $out/wine
 "
 limactl stop "$vm"
 
@@ -85,14 +87,14 @@ if $fwe_vm; then
     printf '#!/bin/sh\nexec "%s" --vm "$@"\n' "$repo/target/release/fwe" > "$out/fwe-vm"
     chmod +x "$out/fwe-vm"
     python3 tools/bench/run.py macos --fwe "$out/fwe-vm" --bench "$out/bench" --bench-4k "$out/bench-4k" \
-        --native "$out/bench-mac" --brew "$(brew --prefix)" --cache target/bench-cache \
+        --native "$out/bench-mac" --brew "$(brew --prefix)" --wine "$out/wine" --cache target/bench-cache \
         --roots target/bench-roots --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench "$out/vkbench" \
         --vkbench-native "$out/vkbench-mac" --no-gpu --out "$out/macos-vm.json" || true
     with_vm="--fwe-vm $out/macos-vm.json"
 fi
 # shellcheck disable=SC2086 # `with_vm` is two words or none
 python3 tools/bench/run.py macos --fwe target/release/fwe --bench "$out/bench" --bench-4k "$out/bench-4k" \
-    --native "$out/bench-mac" --brew "$(brew --prefix)" --cache target/bench-cache \
+    --native "$out/bench-mac" --brew "$(brew --prefix)" --wine "$out/wine" --cache target/bench-cache \
     --roots target/bench-roots --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench "$out/vkbench" \
     --vkbench-native "$out/vkbench-mac" \
     --linux-vm "$out/linux-vm.json" $with_vm --out "$out/macos.json"

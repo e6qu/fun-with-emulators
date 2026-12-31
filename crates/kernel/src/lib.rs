@@ -64,6 +64,7 @@ pub mod hostmap;
 pub mod ids;
 pub mod inject;
 pub mod inotify;
+pub mod inthash;
 pub mod ipcops;
 pub mod jittable;
 mod kept;
@@ -81,6 +82,7 @@ pub mod leases;
 pub mod lockrank;
 pub mod lookups;
 pub mod loopdev;
+pub mod lowmem;
 pub mod maps;
 pub mod memfd;
 pub mod memobj;
@@ -103,6 +105,7 @@ pub mod nonblock;
 pub mod ns;
 pub mod nsfd;
 pub mod nsops;
+pub mod ntsync;
 mod openat2;
 pub mod overlay;
 pub mod owners;
@@ -656,6 +659,7 @@ impl<P: Platform> Kernel<P> {
         maps::save(e);
         fdtable::save(e);
         specialfd::save(e);
+        ntsync::save(e);
         signalfd::save(e);
         synthdir::save(e);
         procfile::save(e);
@@ -728,6 +732,7 @@ impl<P: Platform> Kernel<P> {
         let translations: Vec<(u64, u64, u64)> =
             (0..n).map(|_| (d.u64(), d.u64(), d.u64())).collect();
         uaccess::set_translations(&translations);
+        lowmem::restored();
         mm::set_guest_ranges(d.map());
         maps::restore(d);
         fdtable::restore(d);
@@ -744,6 +749,7 @@ impl<P: Platform> Kernel<P> {
             }
         }
         specialfd::restore(d, snapshot::Restoring::NewProcess);
+        ntsync::restore(d, snapshot::Restoring::NewProcess);
         signalfd::restore(d);
         synthdir::restore(d);
         procfile::restore(d);
@@ -1195,6 +1201,7 @@ impl<P: Platform> Kernel<P> {
         // the others before the sets that might watch them.
         pidfd::save(&mut e);
         specialfd::save_exec(&mut e);
+        ntsync::save_exec(&mut e);
         signalfd::save_exec(&mut e);
         epoll::save_exec(&mut e);
         // Open files of `/proc` and `/sys` and their directories, which
@@ -1259,6 +1266,7 @@ impl<P: Platform> Kernel<P> {
         filestore::desc::load(&mut d);
         pidfd::restore(&mut d, true);
         specialfd::restore(&mut d, snapshot::Restoring::NewProcess);
+        ntsync::restore(&mut d, snapshot::Restoring::NewProcess);
         signalfd::restore(&mut d);
         epoll::restore(&mut d);
         procfile::restore(&mut d);
@@ -2526,6 +2534,9 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         return Some(r);
     }
     if let Some(r) = vulkan::device::io(nr, &a) {
+        return Some(r);
+    }
+    if let Some(r) = ntsync::io(nr, &a) {
         return Some(r);
     }
     if let Some(r) = filestore::io::io(nr, &a) {

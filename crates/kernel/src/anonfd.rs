@@ -35,6 +35,7 @@ pub fn is(fd: i32) -> bool {
     crate::nsfd::of(fd).is_some()
         || crate::mountapi::is_context(fd)
         || crate::landlock::is_ruleset(fd)
+        || crate::ntsync::is(fd)
 }
 
 /// A read, write or copy of a descriptor `is_one` says is one whose file

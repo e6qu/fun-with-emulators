@@ -525,6 +525,35 @@ The mask in a handler:
   the guest's restored mask calls for another one: the handler's own
   signal, a fault's, is one the host mask leaves out.
 
+### Memory below 4 GiB
+
+macOS keeps the lowest 4 GiB from every arm64 program; a guest's
+`MAP_FIXED` there, from a process that may map below `vm.mmap_min_addr`,
+is given memory elsewhere (`crates/kernel/src/lowmem.rs`):
+
+- **The shadow:** 4 GiB of the room, held inaccessible as fwe's own and
+  listed with the host's ranges (`room::kept`), taken the first time;
+  guest address `a` below 4 GiB is backed at `a` plus its start
+  (`lowmem::bias`). A granted range is mapped there with the guest's
+  protections and gets a translation (`uaccess`), so the kernel's copies
+  and the host calls given guest buffers reach it as any guest memory.
+- **The guest's own accesses:** an instruction that reaches a low address
+  faults on the host (`__PAGEZERO`); the fault handler
+  (`crates/native/src/low.rs`) decodes it, checks the range against the
+  shadow's protections, carries it out there (`memop`: loads, stores,
+  pairs, atomics) and steps past it. One the protections refuse is the
+  guest's `SIGSEGV`.
+- **What stays refused:** `PROT_EXEC` there, `mremap` moving or growing a
+  low range, `MAP_FIXED_NOREPLACE` and hints (taken, so a program with
+  another place for its memory goes there and runs at full speed), and
+  any call that names the shadow's own host addresses.
+- **Unmapped**, a low range's shadow is held inaccessible again and its
+  translation goes. A fork child inherits the shadow; a process that
+  moves into a fresh fwe takes its start from its translations. The
+  ranges granted (`lowmem::GRANTED`) are held across a fork.
+- A process that asked for low memory and ends with a nonzero status
+  gets one note on its standard error saying so (not its fork children).
+
 ### 4 KiB pages
 
 A program linked for 4 KiB pages (any loadable segment aligned to less
@@ -1811,6 +1840,7 @@ guest's reach, and translates what comes back. The per-call mapping:
       q -->|yes| one["one host call from the root:<br/>stat or open to read"]
       q -->|no| walk["walk: each run of plain<br/>names crossing no mount<br/>in one host openat"]
       one -->|"host refuses:<br/>a link on the way"| walk
+      walk -.->|"the link learnt:<br/>next time through it"| one
   ```
 
   - A run of plain names that crosses no mount is looked up in one host
@@ -1827,6 +1857,18 @@ guest's reach, and translates what comes back. The per-call mapping:
   - With no root filesystem, the links at the top of macOS's sealed system
     volume (`/tmp`, `/var` and `/etc`, into `/private`) are followed
     without reading them.
+  - Another link on the way, which the host refuses (`ELOOP`), is learnt
+    (`fs::links`): the first link the walk would follow, its target read
+    from its directory opened with no link followed on the way. A later
+    lookup through it looks at the link with one call that follows none,
+    and if it is the same file, unchanged (device, inode, change time),
+    looks up its target's path with the rest after it in one call; a link
+    changed is forgotten and walked. Wine's way to every file
+    (`dosdevices/z:`, a link to `/`) so takes two calls, not a walk.
+  - A `readlinkat` of a name the one-call lookup reaches is one `fstatat`
+    that follows no link: `EINVAL` for a name that is no link, as musl's
+    `realpath` asks of each name of a way; a link is read from its
+    directory, opened with no link followed on the way.
   - An `openat` resolves its path once: the look for a FIFO to wait for,
     made without the kernel lock, hands its resolution to the open while
     the view it was made in (root, working directory, mount table) is
@@ -1964,6 +2006,11 @@ keeping fwe's own descriptors apart and Linux's limits exact
     as through `O_NOATIME`.
   - `O_NOATIME` (a descriptor's own; the host has none) leaves the access
     time as a `noatime` mount does.
+  - Case folding (`FS_CASEFOLD_FL`, `chattr +F`) is reported for each
+    directory of a case-insensitive host volume, whose names are looked
+    up regardless of case and kept as made, as in ext4's case-folded
+    directories; it is the volume's, so a change of it is `EOPNOTSUPP`.
+    Wine skips its case-insensitive search of a directory that has it.
 - **Permission checks** are fwe's (`creds::Access::permits`), by the
   owner's, group's or others' bits against the caller's file-system ids,
   `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH` passing them.
@@ -2277,6 +2324,28 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   - A fork child rebuilds the epoll and timerfd kqueues (one for a timerfd
     and its duplicates). A timer keeps its schedule, and one with an
     expiry due and unread is readable in the child at once.
+- **NT synchronization objects** (`crates/kernel/src/ntsync.rs`,
+  `/dev/ntsync`; `verify/tla/NtSync.tla`):
+  - An open of the device is an instance, whose memory (a host shared
+    memory object with no name) holds its lock and a slot for each wait
+    that sleeps; each object it makes is an anonymous descriptor and a
+    host shared memory object holding its state as one word. A process
+    given a descriptor (`fork`, `SCM_RIGHTS`, `execve`) is given that
+    memory with it, and the host frees it with the last descriptor.
+  - Every change of an object is one store under the instance's lock,
+    which a process takes over from a holder that has died. A wait takes
+    what it waits for under the lock, or fills in a slot marked waiting
+    and sleeps on the slot's word. A post serves the waiting slots that
+    list the object, oldest first, under the lock: a wait whose owner
+    runs and that can have what it waits for is given it, as Linux's
+    driver hands objects to its waiters. A wait for all of objects the
+    posting process does not all map is woken to try again itself (a
+    pulse counting its event as set for that try).
+  - A sleeper looks at its objects again at each slice's end, so a poster
+    killed from outside fwe between its store and its serving leaves it a
+    slice late, not asleep for good; a slot whose owner has gone is freed
+    by the next process looking for one, and a process frees its own as
+    it runs another program.
 - **`EPOLLEXCLUSIVE`** (`crates/kernel/src/exclusive.rs`): a page every
   fwe process maps counts, for each pipe a set watches exclusively, its
   writes and the writes a waiter took. A set a write woke reports it only
@@ -3457,6 +3526,10 @@ mark what holds in one backend only.
   `recvmsg`) and fwe's checked copies make the page writable first.
 - Native: `mremap` does not grow or move an executable mapping
   (`ENOMEM`).
+- Native: memory below 4 GiB is given only to `MAP_FIXED`, not
+  executable, not moved or grown by `mremap`, and each of the program's
+  own loads and stores there costs a fault (microseconds); `/proc/self/maps`
+  shows its shadow as the host's.
 - Native: a grown shared anonymous mapping's new part is not shared with
   processes that share the rest.
 - Native: `MADV_DONTNEED` on a private file mapping keeps modified pages
@@ -3534,7 +3607,8 @@ mark what holds in one backend only.
   for names that differ only in case: a lookup of `FOO` finds `foo`; an
   `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a
   `rename` of `foo` to `Foo` renames the one file; a listing shows the
-  case each name was made with. fwe checks no name's case. A
+  case each name was made with. fwe checks no name's case, and reports
+  each such directory as case-folded (`FS_CASEFOLD_FL`). A
   case-sensitive APFS volume for the root avoids this.
 - A process's record locks on a file are dropped, as macOS drops them on
   any close of the file, where fwe reads it through a descriptor of its
@@ -3762,6 +3836,13 @@ mark what holds in one backend only.
 
 ### Event descriptors
 
+- `/dev/ntsync` is native only: a process in fwe's VM has none (Wine there
+  keeps its objects in wineserver). An NT synchronization instance has 256
+  slots for waits that sleep at once; a wait past them fails with
+  `ENOMEM`. A pulsed event lets go a
+  wait for all of objects the pulsing process does not all map only if
+  the others are there when the woken wait tries again, not when the
+  event was pulsed.
 - `EPOLLEXCLUSIVE` wakes one waiter only for a pipe, and counts only the
   writes fwe's processes make with `write` and `writev`. A socket (a
   shared listening socket among them) or a pipe another program writes to

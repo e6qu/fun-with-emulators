@@ -1306,6 +1306,36 @@ pub mod wait {
 }
 
 /// Process descriptors (`linux/pidfd.h`, `linux/pidfs.h`).
+/// NT synchronization objects (`/dev/ntsync`, `include/uapi/linux/ntsync.h`).
+pub mod ntsync {
+    /// The most objects one wait names (the alert besides).
+    pub const NTSYNC_MAX_WAIT_COUNT: u32 = 64;
+    /// A wait's timeout is on `CLOCK_REALTIME` (else `CLOCK_MONOTONIC`).
+    pub const NTSYNC_WAIT_REALTIME: u32 = 1;
+    /// The requests' type (`'N'`).
+    pub const NTSYNC_IOC_TYPE: u32 = 0x4e;
+    /// The device's requests: an object made, each returning its
+    /// descriptor; a wait for any of them, or for all.
+    pub const NTSYNC_IOC_CREATE_SEM: u32 = 0x4008_4e80;
+    pub const NTSYNC_IOC_WAIT_ANY: u32 = 0xc028_4e82;
+    pub const NTSYNC_IOC_WAIT_ALL: u32 = 0xc028_4e83;
+    pub const NTSYNC_IOC_CREATE_MUTEX: u32 = 0x4008_4e84;
+    pub const NTSYNC_IOC_CREATE_EVENT: u32 = 0x4008_4e87;
+    /// An object's requests.
+    pub const NTSYNC_IOC_SEM_RELEASE: u32 = 0xc004_4e81;
+    pub const NTSYNC_IOC_MUTEX_UNLOCK: u32 = 0xc008_4e85;
+    pub const NTSYNC_IOC_MUTEX_KILL: u32 = 0x4004_4e86;
+    pub const NTSYNC_IOC_EVENT_SET: u32 = 0x8004_4e88;
+    pub const NTSYNC_IOC_EVENT_RESET: u32 = 0x8004_4e89;
+    pub const NTSYNC_IOC_EVENT_PULSE: u32 = 0x8004_4e8a;
+    pub const NTSYNC_IOC_SEM_READ: u32 = 0x8008_4e8b;
+    pub const NTSYNC_IOC_MUTEX_READ: u32 = 0x8008_4e8c;
+    pub const NTSYNC_IOC_EVENT_READ: u32 = 0x8008_4e8d;
+    /// `struct ntsync_wait_args`'s size: `timeout`, `objs` (8 bytes each),
+    /// `count`, `index`, `flags`, `owner`, `alert`, `pad` (4 each).
+    pub const WAIT_ARGS: usize = 40;
+}
+
 pub mod pidfd {
     /// `pidfd_open` flags: `O_NONBLOCK` and `O_EXCL`.
     pub const PIDFD_NONBLOCK: u64 = 0o4000;

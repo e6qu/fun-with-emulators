@@ -3061,6 +3061,12 @@ const FS_APPEND_FL: u32 = 0x20;
 const FS_NODUMP_FL: u32 = 0x40;
 #[cfg(target_os = "macos")]
 const FS_NOATIME_FL: u32 = 0x80;
+/// A directory whose names are looked up regardless of case, kept as made
+/// (ext4's and tmpfs's case-folded directories): each directory of a
+/// case-insensitive host volume (macOS's default) is one, and the flag is
+/// the volume's, not changed.
+#[cfg(target_os = "macos")]
+const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 
 #[cfg(target_os = "macos")]
 impl<P: Platform> Kernel<P> {
@@ -3077,6 +3083,17 @@ impl<P: Platform> Kernel<P> {
             };
         }
         let f: u32 = guest!(uaccess::read(arg));
+        // Case folding is the volume's: given as it is, never changed
+        // (`EOPNOTSUPP`, as a file system without it answers).
+        let folded = match FlagFile::Fd(fd).stat() {
+            Ok(st) if FlagFile::Fd(fd).case_folded(&st) => FS_CASEFOLD_FL,
+            Ok(_) => 0,
+            Err(e) => return err(e),
+        };
+        if (f ^ folded) & FS_CASEFOLD_FL != 0 {
+            return err(errno::EOPNOTSUPP);
+        }
+        let f = f & !FS_CASEFOLD_FL;
         // A change of the file: not through a read-only mount (`EROFS`), an
         // overlay's lower file copied up first.
         if let Err(e) = self.fd_change(fd) {
@@ -3392,6 +3409,23 @@ impl FlagFile<'_> {
         }
     }
 
+    /// Whether it is a directory whose names the host looks up regardless
+    /// of case (host status `st`): one on a case-insensitive volume.
+    fn case_folded(self, st: &libc::stat) -> bool {
+        if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return false;
+        }
+        let sensitive = match self {
+            FlagFile::Fd(fd) => crate::host::sys::fpathconf(fd, libc::_PC_CASE_SENSITIVE),
+            FlagFile::At(dir, name) => host::at_path(dir, name, |p| {
+                crate::host::sys::pathconf(p, libc::_PC_CASE_SENSITIVE)
+            })
+            .unwrap_or(-1),
+        };
+        // 0: insensitive; 1, or -1 for a volume that does not say: sensitive.
+        sensitive == 0
+    }
+
     /// Whether it has the guest's no-access-time flag (host status `st`).
     fn noatime(self, st: &libc::stat) -> bool {
         match self {
@@ -3477,7 +3511,9 @@ fn flags_of(file: FlagFile<'_>) -> Result<u32, i32> {
     if file.noatime(&st) {
         f |= FS_NOATIME_FL;
     }
-
+    if file.case_folded(&st) {
+        f |= FS_CASEFOLD_FL;
+    }
     Ok(f)
 }
 
@@ -4521,6 +4557,7 @@ pub(crate) fn close_fd(fd: i32, creds: &crate::creds::Creds) -> i64 {
     crate::loopdev::closed(fd);
     crate::vulkan::device::fd_closed(fd);
     crate::vulkan::drm::fd_closed(fd);
+    crate::ntsync::closed(fd);
     let queue = crate::mqueue::closing(fd, creds);
     let stored = crate::filestore::desc::closing(fd);
     crate::fdmarks::closed(fd);
@@ -5772,6 +5809,41 @@ mod tests {
         assert!(!crate::modes::marked(&super::FlagFile::Fd(fd).stat().unwrap()));
         drop(f);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A directory reports case folding (`FS_CASEFOLD_FL`) exactly when
+    /// its host volume looks names up regardless of case; `FS_IOC_SETFLAGS`
+    /// takes the flag as it is and refuses to change it (`EOPNOTSUPP`); a
+    /// regular file never has it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn case_folding_is_the_volumes() {
+        use fwe_abi::ioctl::*;
+        const FS_CASEFOLD_FL: u32 = 0x4000_0000;
+        let dir = std::env::temp_dir().join(format!("fwe-casefold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        // The volume's own answer, by a name of another case.
+        std::fs::write(dir.join("probe"), b"").unwrap();
+        let insensitive = dir.join("PROBE").exists();
+        let d = std::fs::File::open(&dir).unwrap();
+        let f = std::fs::File::open(dir.join("probe")).unwrap();
+        let mut k = kernel();
+        let mut ioctl = |fd: &std::fs::File, req: u64, arg: *mut u32| {
+            let fd = std::os::fd::AsRawFd::as_raw_fd(fd);
+            k.syscall(nr::IOCTL, [fd as u64, req, arg as u64, 0, 0, 0])
+        };
+        let mut v = 0u32;
+        assert_eq!(ioctl(&d, FS_IOC_GETFLAGS, &raw mut v), 0);
+        assert_eq!(v & FS_CASEFOLD_FL != 0, insensitive, "flags {v:#x}");
+        // Set back as read: taken; turned the other way: refused.
+        assert_eq!(ioctl(&d, FS_IOC_SETFLAGS, &raw mut v), 0);
+        let mut other = v ^ FS_CASEFOLD_FL;
+        assert_eq!(ioctl(&d, FS_IOC_SETFLAGS, &raw mut other), err(errno::EOPNOTSUPP));
+        assert_eq!(ioctl(&f, FS_IOC_GETFLAGS, &raw mut v), 0);
+        assert_eq!(v & FS_CASEFOLD_FL, 0, "a file's flags {v:#x}");
+        drop((d, f));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The no-access-time flag is kept, apart from no-dump and a kept

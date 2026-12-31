@@ -48,7 +48,9 @@ has each milestone's state and what is left to 1.0.
 
 - **Natively:** Debian's coreutils, bash, git, SQLite, lighttpd, rustc
   with Cargo, and apt; JIT runtimes, their generated code translated:
-  Node.js, and Alpine's OpenJDK, LuaJIT, Racket and Guile.
+  Node.js, and Alpine's OpenJDK, LuaJIT, Racket and Guile; Windows
+  console programs through fwe's Wine
+  ([user guide](docs/user-guide.md#windows-programs)).
 - **Containers:** crun, Podman (rootless too) and containerd; Docker
   Engine with BuildKit and Compose; container networks, reached from the
   Mac on published ports ([user guide](docs/user-guide.md#containers)).
@@ -62,8 +64,8 @@ has each milestone's state and what is left to 1.0.
   rootless too.
 - **In the VM**, on a software stand-in for Hypervisor.framework and not
   yet on real hardware: Debian's Python, GCC, clang and Go, Alpine's
-  SBCL, Wine's Windows programs (console and graphical), and upstream
-  `runsc`.
+  SBCL, Windows programs through Alpine's Wine (console and graphical),
+  and upstream `runsc`.
 - **Conformance:** every LTP system-call test that applies passes.
 
 ## Usage
@@ -131,9 +133,9 @@ fwe -r ~/debian vkcube
 
 ### PuTTY, a Windows program
 
-PuTTY's build for Windows on Arm, run by Alpine's Wine. Wine needs memory
-below 4 GiB, which macOS keeps from every arm64 program, so it runs in
-fwe's VM (`--vm`), which needs `fwe` signed with
+PuTTY's build for Windows on Arm, run by Alpine's Wine. Alpine's Wine
+needs memory below 4 GiB, which macOS keeps from every arm64 program, so
+it runs in fwe's VM (`--vm`), which needs `fwe` signed with
 the hypervisor entitlement (Homebrew's is) on a Mac that offers the
 hypervisor ([user guide](docs/user-guide.md#programs-linked-below-4-gib)).
 The VM is tested only on CI's software stand-in for

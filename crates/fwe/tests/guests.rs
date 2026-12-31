@@ -6051,33 +6051,81 @@ fn sound_clients_play_on_fwes_sound_server() {
     }
 }
 
-/// Memory below 4 GiB at a fixed address (`guests/c/lowmap.c`), which
-/// macOS keeps from every arm64 program: natively both requests fail
-/// (`MAP_FIXED_NOREPLACE` with `EEXIST`, the range listed as taken). A
-/// program that then fails, as Wine does, is told once, on standard error,
-/// that such a program runs in fwe's VM; one that maps elsewhere and ends
-/// well, as HotSpot does, is told nothing.
+/// NT synchronization objects (`/dev/ntsync`, `guests/c/ntsync.c`) as
+/// wineserver and Wine's processes use them: an object's descriptor is
+/// Linux's anonymous inode; a fork child's wait is served by its parent's
+/// post; an object made after the fork and passed over a Unix socket
+/// (`SCM_RIGHTS`) is waited on in the child; a thread's wait for all of two
+/// objects is served once both are posted; a mutex whose owner, another
+/// process, left it is killed and then taken as abandoned (`EOWNERDEAD`).
 #[test]
-fn memory_below_4_gib_names_the_vm_to_a_program_that_fails() {
+fn ntsync_objects_between_processes() {
+    c_guest_prints_traced(
+        "ntsync",
+        &[],
+        "device: open\nevent: anon_inode:ntsync\n\
+         fork child, then a passed semaphore: status 0\n\
+         a thread's wait for both: 0\nowner's child: status 0\nkilled: 0\ntaken: EOWNERDEAD\n",
+    );
+}
+
+/// Memory below 4 GiB at a fixed address (`guests/c/lowmap.c`), which
+/// macOS keeps from every arm64 program: natively `MAP_FIXED_NOREPLACE`
+/// finds the place taken (`EEXIST`), and `MAP_FIXED` is given memory there,
+/// which fwe backs elsewhere and whose every access it carries out: each
+/// size, atomics, the kernel's copies both ways, a thread's and a fork
+/// child's reads, a shared file's later writes, `/proc/self/maps`,
+/// `mprotect` and `munmap`; code there is refused. A program that maps
+/// elsewhere when refused, as HotSpot does, ends well and is told nothing;
+/// one that fails after a refusal, as an unpatched Wine does, is told once,
+/// on standard error, that such a program runs in fwe's VM.
+#[test]
+fn memory_below_4_gib_given_to_map_fixed() {
     let prog = build_c("lowmap", Libc::Musl, true, true);
     let root = libc_rootfs(Libc::Musl, "lowmap");
-    let refused = "noreplace at 0x7ffe0000: EEXIST\nfixed at 0x10000000: ENOMEM\n";
+    // (For the file it maps.)
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    let refused = "noreplace at 0x7ffe0000: EEXIST\n";
     let note = "below 4 GiB, which macOS keeps from every arm64 program: a program that needs \
                 it (Wine) runs in fwe's VM (fwe --vm)";
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg(&prog);
-    let out = run_bounded(cmd);
+    let run = |arg: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog).args(arg);
+        run_bounded(cmd)
+    };
+    let out = run(None);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(stdout(&out), refused, "{err}");
-    assert_eq!(err.matches(note).count(), 1, "{err}");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg(&prog).arg("elsewhere");
-    let out = run_bounded(cmd);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{refused}code at 0x30000000: ENOMEM\n\
+             fixed at 0x10000000: mapped there\n\
+             stores: read back\n\
+             atomics: 42, then 7\n\
+             kernel: both ways\n\
+             thread and child: 1234 each\n\
+             shared file at 0x20000000: mapped there\n\
+             file: first, then later\n\
+             maps: listed\n\
+             mprotect exec: EACCES\n\
+             mprotect read: read\n\
+             munmap: done\n\
+             noreplace at 0x10000000: EEXIST\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("below 4 GiB"), "{err}");
+    let out = run(Some("elsewhere"));
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert_eq!(stdout(&out), format!("{refused}anywhere: mapped elsewhere\n"), "{err}");
     assert!(!err.contains("below 4 GiB"), "{err}");
+    let out = run(Some("fail"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(stdout(&out), refused, "{err}");
+    assert_eq!(err.matches(note).count(), 1, "{err}");
 }
 
 /// The examples of the README (`README.md`) and of the user guide
@@ -8159,21 +8207,67 @@ fn debian_podman_runs_in_the_vm() {
 }
 
 /// Alpine's Wine 11 (fetched: `guests/alpine/fetch/wine.txt`) running
-/// Windows programs built for ARM64, in the VM (`--vm`: Windows images want
-/// 4 KiB pages), only where `FWE_WINE_TESTS` is set (CI's `wine` job):
-/// `wineboot` makes a prefix, `cmd` runs a batch command, and a C program
-/// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
-/// exception and a child process.
+/// Windows programs built for ARM64, in the VM (`--vm`: Alpine's Wine
+/// wants memory below 4 GiB for Windows' shared user data and its first
+/// thread's block), only where `FWE_WINE_TESTS` is set (CI's `wine` job):
+/// the steps of [`wine_runs_windows_programs`].
 #[test]
 fn alpine_wine_runs_windows_programs() {
-    use std::os::unix::process::CommandExt;
     if !fetched_program_tests("FWE_WINE_TESTS") {
         return;
     }
     let cached = alpine_root("wine");
-    let root = std::env::temp_dir().join(format!("fwe-wine-{}", std::process::id()));
+    wine_runs_windows_programs(&cached, None, true, "wine-11.0");
+}
+
+/// fwe's Wine (`tools/wine/build.py`, Wine 12 with fwe's patch: Windows'
+/// shared user data above 4 GiB, its copy at 0x7ffe0000 given by fwe and
+/// reached by fault) running the same Windows programs natively, from the
+/// build `FWE_WINE_NATIVE` names (CI's `wine` job, from its `wine-build`
+/// job) put in an Alpine root (`guests/alpine/fetch/wine-native.txt`) by
+/// `fwe-fetch wine`, as a user's is: the steps of
+/// [`wine_runs_windows_programs`].
+#[test]
+fn wine_runs_windows_programs_natively() {
+    let Some(build) = std::env::var_os("FWE_WINE_NATIVE") else {
+        eprintln!("skipped: set FWE_WINE_NATIVE to a build of tools/wine/build.py");
+        return;
+    };
+    let cached = alpine_root("wine-native");
+    wine_runs_windows_programs(&cached, Some(Path::new(&build)), false, "wine-12.0-rc3");
+}
+
+/// Wine in a copy of root `cached` (with `build` in its `/usr/local`, by
+/// `fwe-fetch wine`), in the VM if `vm`: `wine --version` gives `version`, `wineboot` makes a
+/// prefix, `cmd` runs a batch command, and a C program
+/// (`guests/windows/winprog.c`, built with zig) reads the shared user data
+/// at 0x7ffe0000 and uses files, threads, an exception and a child process.
+fn wine_runs_windows_programs(cached: &Path, build: Option<&Path>, vm: bool, version: &str) {
+    use std::os::unix::process::CommandExt;
+    // A root of each test's own: the VM's and the native one run side by
+    // side in one test process.
+    let kind = if vm { "vm" } else { "native" };
+    let root = std::env::temp_dir().join(format!("fwe-wine-{kind}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&root));
+    run_checked(Command::new("cp").arg("-cpR").arg(cached).arg(&root));
+    if let Some(build) = build {
+        let fetched = Command::new("sh")
+            .arg(repo().join("tools/fwe-fetch"))
+            .arg("wine")
+            .arg(&root)
+            .env("FWE_WINE", build)
+            .output_alone()
+            .unwrap();
+        assert!(
+            fetched.status.success(),
+            "fwe-fetch wine: {}",
+            String::from_utf8_lossy(&fetched.stderr)
+        );
+        assert!(
+            root.join("usr/local/bin/wine").is_file(),
+            "fwe-fetch wine: no /usr/local/bin/wine"
+        );
+    }
     for d in ["root", "tmp"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
@@ -8184,7 +8278,11 @@ fn alpine_wine_runs_windows_programs() {
             .arg(repo().join("guests/windows/winprog.c")),
     );
     let _workload = workload();
-    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wine-traces");
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join(if vm {
+        "wine-traces"
+    } else {
+        "wine-native-traces"
+    });
     let _ = std::fs::remove_dir_all(&kept);
     std::fs::create_dir_all(&kept).unwrap();
     let mut step = 0;
@@ -8197,10 +8295,16 @@ fn alpine_wine_runs_windows_programs() {
     let cap = (stdout(&mine).lines().count() + 300) as libc::rlim_t;
     let mut wine = |command: &str| {
         step += 1;
-        let mut cmd = hv_command().unwrap();
+        let mut cmd = if vm {
+            let mut cmd = hv_command().unwrap();
+            cmd.arg("--vm");
+            cmd
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_fwe"))
+        };
         let trace = root.join(format!("tmp/step-{step}.trace"));
         let err = format!("/tmp/step-{step}.err");
-        cmd.arg("--vm").arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
         // Wine's messages to a file: wineserver holds the standard error it
         // was given.
         // busybox by name: `/bin/sh` is an absolute link the host would
@@ -8213,12 +8317,13 @@ fn alpine_wine_runs_windows_programs() {
             &format!("{command} 2>{err}; s=$?; wineserver -w 2>>{err}; exit $s"),
         ]);
         // No display: Wine runs its console programs without one. No Mono or
-        // Gecko to offer to install.
+        // Gecko to offer to install. Wine's errors, and its loader's
+        // warnings: which module failed to load, and why.
         cmd.env_clear()
             .env("HOME", "/root")
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("WINEPREFIX", "/root/.wine")
-            .env("WINEDEBUG", "err+all")
+            .env("WINEDEBUG", "err+all,warn+module")
             .env("WINEDLLOVERRIDES", "mscoree,mshtml=");
         cmd.stdin(Stdio::null());
         // SAFETY: [ffi] only setrlimit, async-signal-safe, between fork and
@@ -8230,7 +8335,14 @@ fn alpine_wine_runs_windows_programs() {
                 Ok(())
             });
         }
-        let out = run_hv_for(cmd, "wine", Duration::from_secs(1800));
+        let limit = Duration::from_secs(1800);
+        let out = if vm {
+            run_hv_for(cmd, "wine", limit)
+        } else {
+            let out = run_bounded_for(cmd, &[], limit);
+            eprintln!("--- fwe stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+            out
+        };
         let messages =
             std::fs::read_to_string(root.join(err.trim_start_matches('/'))).unwrap_or_default();
         eprintln!("--- {command} ({}) stdout:\n{}", out.status, stdout(&out));
@@ -8241,18 +8353,19 @@ fn alpine_wine_runs_windows_programs() {
         }
         out
     };
-    let version = wine("wine --version");
+    let shown = wine("wine --version");
     let boot = wine("wine wineboot --init");
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
     let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(stdout(&version), "wine-11.0\n");
+    assert_eq!(stdout(&shown), format!("{version}\n"));
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
     assert_eq!(stdout(&batch).replace("\r\n", "\n"), "hello from cmd\n");
     assert_eq!(
         stdout(&program).replace("\r\n", "\n"),
-        "arm64: 1\nfile: written by Windows, deleted 1\nthreads: 4000, exit codes 10\n\
+        "arm64: 1\nshared user data: version 1, time moves 1\n\
+         file: written by Windows, deleted 1\nthreads: 4000, exit codes 10\n\
          exception: handled\nchild: hello\nchild exited 7\n"
     );
 }

@@ -107,11 +107,27 @@ The guest sees the 4 GiB as `vm.mmap_min_addr`, the lowest address a
 mapping can be at ([Security](#security)). macOS maps nothing between
 4 GiB and fwe's own image, which ASLR slides some way above 4 GiB; to the
 guest that space is the host's, as below 4 GiB: a fixed mapping there is
-`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`). A process
-refused memory below 4 GiB that then ends with a status other than 0, as
-Wine does, is told on standard error that such a program runs in fwe's
-VM (`fwe --vm`); one that maps elsewhere and goes on, as HotSpot does
-with its heap's first choice, is told nothing.
+`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`).
+
+Below 4 GiB, `MAP_FIXED` from a process that may map under
+`vm.mmap_min_addr` (`CAP_SYS_RAWIO`, which a guest's root has) replaces
+the host's memory there, as it replaces any mapping on Linux: fwe backs
+the range with a *shadow*, 4 GiB of its room held for it, at the
+guest's address plus the shadow's start. The guest's addresses translate
+to the shadow, so the kernel's copies of guest memory and the host's
+system calls given a buffer there reach it at full speed; a load, store
+or atomic of the program's own at its low address faults on the host,
+and fwe carries the instruction out on the shadow, at a fault's cost
+(microseconds). Code is not run there: `PROT_EXEC` fails (`ENOMEM` from
+`mmap`, `EACCES` from `mprotect`), and such memory is not moved or grown
+(`mremap` fails with `EINVAL`). `MAP_FIXED_NOREPLACE` and a hint still
+find the place the host's, so a program with somewhere else to go
+(HotSpot, its heap's first choice) goes there at full speed. To the
+guest the shadow is the host's too, listed in `/proc/self/maps`. A
+process refused memory below 4 GiB that then ends with a status other
+than 0 is told on standard error that such a program runs in fwe's VM
+(`fwe --vm`); one that maps elsewhere and goes on is told nothing, and
+so is a fork child, whose parent asked.
 
 A static `ET_EXEC` program linked below 4 GiB still runs natively, moved
 1 TiB higher (a multiple of 4 GiB), when its link kept its relocations
@@ -162,8 +178,9 @@ twice: at 1 TiB to run natively, and at the toolchain's default address
 (`target/guests/rust-low`) to run in the VM.
 
 - `fwe --vm` runs every program of the run in the VM (each fwe it starts
-  gets `--vm` too), for programs that need memory below 4 GiB, such as
-  Wine; a PIE is then placed in the slab.
+  gets `--vm` too), for programs that need memory below 4 GiB more than
+  `MAP_FIXED` natively gives, such as Alpine's Wine; a PIE is then placed
+  in the slab.
 - With no VM (fwe without the hypervisor entitlement, or a Mac without
   hardware virtualization, `kern.hv_support`, and no stand-in), a
   low-linked program given to fwe fails with a message saying so and
@@ -725,7 +742,7 @@ well-known property only.
 | VM, compilers | Debian's GCC 14 (`gcc`, `cc1`, `collect2`) (tested) | non-PIE, linked low; GNU `as` and `ld` are PIEs and run natively, so every compiler stage is an `execve` between the backends |
 | VM, Go toolchain | Debian's Go 1.24: `go`, `compile`, `link`, and the static executables it builds by default (tested) | linked low, non-PIE; `go` starts its tools with `vfork` |
 | VM, container engine | Debian's podman 5.4 with its conmon and crun (tested) | podman is non-PIE, linked low; conmon and crun are PIEs and run natively; the pause process's `catatonit` is static and non-PIE, in the VM too |
-| uses `x18` as Linux allows | hand-written assembly that allocates it; Wine on arm64, which keeps the Windows thread block in `x18` (tested, in the VM) | natively each use goes through a stub (in code made executable at run time, its translation's expansion); in the VM `x18` is the guest's own |
+| uses `x18` as Linux allows | hand-written assembly that allocates it; Wine on arm64, which keeps the Windows thread block in `x18` (tested: fwe's Wine natively, Alpine's in the VM) | natively each use goes through a stub (in code made executable at run time, its translation's expansion); in the VM `x18` is the guest's own |
 
 ## Languages and runtimes
 
@@ -826,11 +843,12 @@ interpreter and both of its compilers at work):
 
 ### Wine
 
-Tested: Alpine's arm64 Wine 11 runs under `fwe --vm` (in CI on the
-software stand-in for Hypervisor.framework). `wineboot` makes a prefix,
-`wine cmd /c` runs a batch command, and a C program built for ARM64
-Windows writes, reads and deletes a file, runs threads, has an exception
-taken by a vectored handler, and starts itself as a child process.
+Tested: fwe's Wine 12 (`tools/wine/build.py`) runs natively, and
+Alpine's arm64 Wine 11 under `fwe --vm` (in CI on the software stand-in
+for Hypervisor.framework). `wineboot` makes a prefix, `wine cmd /c` runs
+a batch command, and a C program built for ARM64 Windows writes, reads
+and deletes a file, runs threads, has an exception taken by a vectored
+handler, and starts itself as a child process. Through Alpine's Wine,
 Notepad draws on fwe's display and takes what is typed into it.
 
 - **Which Wine:** fwe runs only arm64 Linux code, so an arm64 Wine, which
@@ -838,17 +856,26 @@ Notepad draws on fwe's display and takes what is typed into it.
   an x86 emulator inside the arm64 process (Wine on arm64 can load one,
   such as FEX, through WoW64 and ARM64EC), or an x64 Wine under an
   emulator such as box64; fwe has no x86 emulation of its own.
-- **Backend:** Wine is position-independent throughout (the loader,
+- **Pages:** Wine is position-independent throughout (the loader,
   `wineserver`, and `wine-preloader`, a static PIE that reserves the low
   ranges Windows programs expect with `MAP_FIXED` before loading the
-  dynamic linker and Wine), so fwe runs it natively unless told
-  otherwise. Natively, fwe gives it 16 KiB in `AT_PAGESZ`, and Wine
-  keeps Windows' 4 KiB pages itself, as on Linux on Apple Silicon; but it
-  stops at memory below 4 GiB, which it needs and macOS keeps from every
-  arm64 program ([The low 4 GiB](#the-low-4-gib)): Windows' shared user
-  data at 0x7ffe0000 ("failed to map the shared user data") and its first
-  thread's block below 2 GiB. So Wine runs under `fwe --vm` (natively:
-  [ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
+  dynamic linker and Wine). Natively, fwe gives it 16 KiB in `AT_PAGESZ`,
+  and Wine keeps Windows' 4 KiB pages itself, as on Linux on Apple
+  Silicon.
+- **Memory below 4 GiB:** Wine maps Windows' shared user data, which
+  Windows programs and Wine's own DLLs read for the time, the tick count
+  and the processor's features, at Windows' address, 0x7ffe0000, below 4
+  GiB, which macOS keeps from every arm64 program
+  ([The low 4 GiB](#the-low-4-gib)). fwe's Wine is Wine's release with
+  fwe's patch (`tools/wine/fwe-low-memory.patch`): ntdll maps the data
+  above 4 GiB and exports where (`__wine_user_shared_data`), and
+  kernel32, kernelbase and win32u read it there; ntdll also maps it at
+  0x7ffe0000, which fwe gives as its shadow, so a program that reads it
+  at Windows' address runs, each such read taking microseconds. The
+  preloader reserves no low ranges on arm64, and Wine 12 places a
+  thread's block anywhere. Alpine's Wine 11 maps the data at 0x7ffe0000
+  only, read on every tick count, and its first thread's block below 2
+  GiB, so it runs under `fwe --vm`, where its fixed reservations are
   backed by slab memory
   ([Address-space layout](#address-space-layout)): each, even
   `PROT_NONE`, takes its size out of the slab (28 GiB on an M1 or M2),
@@ -862,6 +889,11 @@ Notepad draws on fwe's display and takes what is typed into it.
   descriptors with `SCM_RIGHTS` (received descriptors are not held to
   `RLIMIT_NOFILE`), and suspends threads with ordinary signals. It stays
   a while after its last client leaves; `wineserver -w` waits for it.
+- **Synchronization:** Wine keeps Windows' events, mutexes and
+  semaphores (and the objects that stand for a thread or process ending)
+  as NT synchronization objects of `/dev/ntsync`, which wineserver makes
+  and passes to the processes that use them; a process sets and waits on
+  them itself, without a request to wineserver ([Devices](#devices)).
 - **Shared memory:** wineserver shares session and object memory through
   files it creates and unlinks, which Wine processes map private and
   writable. fwe gives such a mapping Linux's behaviour: each page shows
@@ -2324,6 +2356,15 @@ numbers mean nothing there. fwe keeps its own:
 - **Loop devices** are fwe's own block devices 7:N with
   `/dev/loop-control` (10:237), in a shared record (`loopdev.rs`); fwe
   carries out their reads, writes and requests on the attached file.
+- **NT synchronization objects** are fwe's character device 10:242,
+  `/dev/ntsync`, as Linux's driver offers them to Wine: semaphores,
+  mutexes and events, and waits for any or all of them, which Wine's
+  processes make and wait on themselves rather than through wineserver.
+  macOS has no such objects; fwe keeps each object's state in host shared
+  memory its holders map, and a wait sleeps on a shared host address wait
+  ([architecture.md](architecture.md#event-descriptors-and-inotify)).
+  Natively only: in fwe's VM there is no `/dev/ntsync`, and Wine keeps
+  them in wineserver.
 - **The GPU** is fwe's character device 10:241, `/dev/fwe-gpu`, which
   fwe's Linux Vulkan driver (`/etc/vulkan/icd.d/libvulkan_fwe.so`) opens,
   there where a Mac Vulkan driver is installed:
@@ -2752,7 +2793,9 @@ that ended the wait is delivered, as with `rt_sigsuspend`.
 
 - A socket watched only for `EPOLLRDHUP`, or for nothing it reads or
   writes (its hang-up and error, which Linux reports whatever was asked),
-  gets a read filter with a low-water mark no read reaches.
+  gets a read filter with a low-water mark no read reaches; so does a
+  pipe's or FIFO's read end watched for nothing. A write end watched for
+  nothing gets a read filter, which fires only as its readers go.
 - A TCP socket watched for `EPOLLPRI` gets the exception filter for
   out-of-band data (`NOTE_OOB`), which also reports the end of the peer's
   stream, with no `NOTE_OOB`, for as long as it lasts: no urgent data can
@@ -3581,6 +3624,7 @@ descriptor:
 | `EV_EOF` on both of a socket's filters | hung up | `EPOLLHUP` added |
 | `EV_EOF` on a pipe's or terminal's read filter | hung up, readable while data is left | `EPOLLHUP`, `EPOLLIN` while data is left |
 | `EV_EOF` on a pipe's write filter (readers gone) | an error to write | `EPOLLOUT \| EPOLLERR` |
+| `EV_EOF` on a pipe's write end's read filter (readers gone) | an error to write | `EPOLLERR` |
 | `EV_ERROR` | — | `EPOLLERR` |
 | a FIFO's last writer gone (macOS reports nothing) | `select` asked between short slices (`crates/kernel/src/fifo.rs`) | `POLLHUP`/`EPOLLHUP` |
 | a pty slave's last guest holder gone (fwe holds it, so macOS reports nothing) | the guest processes' descriptors looked at between short slices | `POLLHUP`/`EPOLLHUP` |

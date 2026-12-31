@@ -128,8 +128,9 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
 /// for itself while the room is held, merged, as host addresses: below
 /// [`floor`], the host's window, what it had mapped as the room was taken
 /// (fwe's image, the shared cache, the range macOS
-/// keeps in every process from 63 GiB, `malloc`'s nano region), and what
-/// lies past the highest address it maps, up to the guest's top. fwe maps
+/// keeps in every process from 63 GiB, `malloc`'s nano region), fwe's
+/// shadow of the low 4 GiB ([`crate::lowmem`]), and what lies past the
+/// highest address it maps, up to the guest's top. fwe maps
 /// nothing of the guest's there, as Linux maps nothing over a mapping a
 /// program cannot remove, so a guest's `/proc/<pid>/maps` lists them,
 /// inaccessible: a program that looks for free address space there
@@ -147,6 +148,7 @@ pub fn kept(min: u64) -> Vec<(u64, u64)> {
     let mut ranges: Vec<(u64, u64)> =
         BEFORE.get().into_iter().flatten().map(|&(s, e, _)| (s, e)).collect();
     ranges.push((TOP, HOST_END));
+    ranges.extend(crate::lowmem::bias().map(|b| (b, b + crate::lowmem::TOP)));
     ranges.push((CEILING.load(SeqCst), top));
     ranges.sort_unstable();
     let ranges = ranges.into_iter().map(|(s, e)| (s.max(min), e.min(top)));
@@ -718,6 +720,15 @@ pub fn take(
 #[cfg(not(target_os = "macos"))]
 pub fn place(_hint: u64, _len: u64, _align: u64) -> Option<u64> {
     None
+}
+
+/// Hold `[host, host + len)`, a place fwe took from the room ([`place`])
+/// and filled, as an inaccessible place again, in place of what was there,
+/// at once, never the room's: fwe fills it again later
+/// ([`crate::lowmem`]'s shadow). Whether the host did.
+#[cfg(target_os = "macos")]
+pub fn hold_place(host: u64, len: u64) -> bool {
+    mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true)
 }
 
 /// Let `[host, host + len)` go, as `munmap` does: where the room is held

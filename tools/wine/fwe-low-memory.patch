@@ -1,0 +1,256 @@
+diff -ruN a/dlls/kernel32/process.c b/dlls/kernel32/process.c
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -39,7 +39,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(process);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++#include "wine/user_shared_data.h"
+ 
+ typedef struct
+ {
+diff -ruN a/dlls/kernel32/sync.c b/dlls/kernel32/sync.c
+--- a/dlls/kernel32/sync.c
++++ b/dlls/kernel32/sync.c
+@@ -42,7 +42,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++#include "wine/user_shared_data.h"
+ 
+ 
+ static void get_create_object_attributes( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *nameW,
+diff -ruN a/dlls/kernelbase/memory.c b/dlls/kernelbase/memory.c
+--- a/dlls/kernelbase/memory.c
++++ b/dlls/kernelbase/memory.c
+@@ -40,7 +40,7 @@
+ WINE_DECLARE_DEBUG_CHANNEL(virtual);
+ WINE_DECLARE_DEBUG_CHANNEL(globalmem);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++#include "wine/user_shared_data.h"
+ 
+ static CRITICAL_SECTION memstatus_section;
+ static CRITICAL_SECTION_DEBUG critsect_debug =
+diff -ruN a/dlls/kernelbase/sync.c b/dlls/kernelbase/sync.c
+--- a/dlls/kernelbase/sync.c
++++ b/dlls/kernelbase/sync.c
+@@ -39,7 +39,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++#include "wine/user_shared_data.h"
+ 
+ /* check if current version is NT or Win95 */
+ static inline BOOL is_version_nt(void)
+diff -ruN a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+--- a/dlls/ntdll/ntdll.spec	2026-12-29 10:30:23
++++ b/dlls/ntdll/ntdll.spec	2026-12-29 10:32:08
+@@ -1777,6 +1777,7 @@
+ @ extern -private __wine_unix_call_dispatcher
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+ @ extern -private __wine_unixlib_handle
++@ extern -private __wine_user_shared_data user_shared_data
+ 
+ # Debugging
+ @ stdcall -norelay __wine_dbg_write(ptr long)
+diff -ruN a/dlls/ntdll/thread.c b/dlls/ntdll/thread.c
+--- a/dlls/ntdll/thread.c	2026-12-29 10:30:23
++++ b/dlls/ntdll/thread.c	2026-12-29 10:32:08
+@@ -35,6 +35,7 @@
+ WINE_DECLARE_DEBUG_CHANNEL(pid);
+ WINE_DECLARE_DEBUG_CHANNEL(timestamp);
+ 
++/* where ntdll.so mapped the shared user data (load_ntdll_functions) */
+ struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
+ 
+ struct debug_info
+diff -ruN a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+--- a/dlls/ntdll/unix/loader.c	2026-12-29 10:30:23
++++ b/dlls/ntdll/unix/loader.c	2026-12-29 10:32:08
+@@ -1545,6 +1545,7 @@
+     void **p__wine_unix_call_dispatcher;
+     void **p__wine_unix_call_dispatcher_arm64ec = NULL;
+     unixlib_handle_t *p__wine_unixlib_handle;
++    struct _KUSER_SHARED_DATA **p__wine_user_shared_data;
+     const IMAGE_EXPORT_DIRECTORY *exports;
+ 
+     exports = get_module_data_dir( module, IMAGE_DIRECTORY_ENTRY_EXPORT, NULL );
+@@ -1566,6 +1567,7 @@
+     GET_FUNC( __wine_syscall_dispatcher );
+     GET_FUNC( __wine_unix_call_dispatcher );
+     GET_FUNC( __wine_unixlib_handle );
++    GET_FUNC( __wine_user_shared_data );
+     if (is_arm64ec())
+     {
+         GET_FUNC( __wine_unix_call_dispatcher_arm64ec );
+@@ -1573,6 +1575,7 @@
+     }
+     *p__wine_syscall_dispatcher = __wine_syscall_dispatcher;
+     *p__wine_unixlib_handle = (UINT_PTR)unix_call_funcs;
++    *p__wine_user_shared_data = user_shared_data;
+     if (p__wine_unix_call_dispatcher_arm64ec)
+     {
+         /* redirect __wine_unix_call_dispatcher to __wine_unix_call_dispatcher_arm64ec */
+diff -ruN a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c	2026-12-29 10:30:23
++++ b/dlls/ntdll/unix/virtual.c	2026-12-29 10:32:08
+@@ -191,7 +191,11 @@
+ static struct file_view *arm64ec_view;
+ 
+ ULONG_PTR user_space_wow_limit = 0;
+-struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
++/* the shared user data: where it is read, wherever the host gives it (virtual_alloc_first_thread_data) */
++struct _KUSER_SHARED_DATA *user_shared_data;
++/* Windows' fixed address of it, mapped too where the host has memory there, for programs that read it there */
++static void * const windows_user_shared_data = (void *)0x7ffe0000;
++static BOOL windows_user_shared_data_mapped;
+ 
+ /* TEB allocation blocks */
+ static void *teb_block;
+@@ -3987,14 +3991,27 @@
+     size_t size = signal_stack_mask + 1 + kernel_stack_size;
+     void *ptr;
+ 
+-    /* reserve space for shared user data */
+-    status = map_view( &view, user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
++    /* reserve space for shared user data, above 4 GiB: ntdll, kernel32, kernelbase and win32u
++     * read it where it is (__wine_user_shared_data, ntdll_get_user_shared_data) */
++    status = map_view( &view, NULL, page_size, 0, VPROT_READ | VPROT_COMMITTED, limit_4g, 0, 0 );
+     if (status)
+     {
+         ERR( "wine: failed to map the shared user data: %08x\n", status );
+         exit(1);
+     }
++    user_shared_data = view->base;
+ 
++    /* and at Windows' fixed address, for the programs that read it there, over whatever the host
++     * keeps there; a host without memory below 4 GiB refuses it, and those programs then fault */
++    if (anon_mmap_fixed( windows_user_shared_data, granularity_mask + 1, PROT_NONE, 0 ) == windows_user_shared_data)
++    {
++        set_mem_area_state( windows_user_shared_data, granularity_mask + 1, AREA_RESERVED );
++        if (!map_view( &view, windows_user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 ))
++            windows_user_shared_data_mapped = TRUE;
++    }
++    if (!windows_user_shared_data_mapped)
++        WARN( "no shared user data at %p: programs reading it there fault\n", windows_user_shared_data );
++
+     ptr = map_anon_area( size, PROT_READ | PROT_WRITE, granularity_mask );
+     assert( ptr != MAP_FAILED );
+     status = create_view( &view, ptr, size, VPROT_READ | VPROT_WRITE | VPROT_COMMITTED );
+@@ -4413,13 +4430,25 @@
+         exit(1);
+     }
+     if ((res = server_get_unix_fd( section, 0, &fd, &needs_close, NULL, NULL )) ||
+-        (user_shared_data != mmap( user_shared_data, page_size, PROT_READ, MAP_SHARED|MAP_FIXED, fd, 0 )))
++        (user_shared_data != mmap( user_shared_data, page_size, PROT_READ, MAP_SHARED|MAP_FIXED, fd, 0 )) ||
++        (windows_user_shared_data_mapped &&
++         windows_user_shared_data != mmap( windows_user_shared_data, page_size, PROT_READ,
++                                           MAP_SHARED|MAP_FIXED, fd, 0 )))
+     {
+         ERR( "failed to remap the process USD: %d\n", res );
+         exit(1);
+     }
+     if (needs_close) close( fd );
+     NtClose( section );
++}
++
++
++/***********************************************************************
++ *           ntdll_get_user_shared_data  (ntdll.so)
++ */
++const struct _KUSER_SHARED_DATA *ntdll_get_user_shared_data(void)
++{
++    return user_shared_data;
+ }
+ 
+ 
+diff -ruN a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -45,7 +45,7 @@
+ #define QS_HARDWARE     0x40000000
+ #define QS_INTERNAL     (QS_DRIVER | QS_HARDWARE)
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++#define user_shared_data ntdll_get_user_shared_data()
+ 
+ static LONG atomic_load_long( const volatile LONG *ptr )
+ {
+diff -ruN a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1151,6 +1151,7 @@
+ 	wine/svcctl.idl \
+ 	wine/test.h \
+ 	wine/unixlib.h \
++	wine/user_shared_data.h \
+ 	wine/vulkan.h \
+ 	wine/vulkan_driver.h \
+ 	wine/wgl.h \
+diff -ruN a/include/wine/unixlib.h b/include/wine/unixlib.h
+--- a/include/wine/unixlib.h
++++ b/include/wine/unixlib.h
+@@ -47,6 +47,7 @@
+ NTSYSAPI NTSTATUS ntdll_get_dos_file_name( const char *unix_name, WCHAR **dos, UINT disposition );
+ NTSYSAPI NTSTATUS ntdll_get_unix_file_name( const WCHAR *dos, char **unix_name, UINT disposition );
+ NTSYSAPI NTSTATUS ntdll_unmount_device( int fd, char *mount_point );
++NTSYSAPI const struct _KUSER_SHARED_DATA *ntdll_get_user_shared_data(void);
+ 
+ /* exception handling */
+ 
+diff -ruN a/include/wine/user_shared_data.h b/include/wine/user_shared_data.h
+--- a/include/wine/user_shared_data.h	1970-01-01 02:00:00
++++ b/include/wine/user_shared_data.h	2026-12-29 10:32:08
+@@ -0,0 +1,35 @@
++/*
++ * The shared user data, where ntdll mapped it
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_WINE_USER_SHARED_DATA_H
++#define __WINE_WINE_USER_SHARED_DATA_H
++
++/* ntdll's __wine_user_shared_data, read once: the address does not change */
++static inline const struct _KUSER_SHARED_DATA *wine_user_shared_data(void)
++{
++    static const struct _KUSER_SHARED_DATA *data;
++
++    if (!data)
++        data = *(const struct _KUSER_SHARED_DATA * const *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ),
++                                                                            "__wine_user_shared_data" );
++    return data;
++}
++
++#define user_shared_data wine_user_shared_data()
++
++#endif  /* __WINE_WINE_USER_SHARED_DATA_H */
+diff -ruN a/loader/preloader.c b/loader/preloader.c
+--- a/loader/preloader.c
++++ b/loader/preloader.c
+@@ -111,6 +111,9 @@
+     { (void *)0x00010000, 0x00100000 },  /* DOS area */
+     { (void *)0x00110000, 0x67ef0000 },  /* low memory area */
+     { (void *)0x7f000000, 0x00ff0000 },  /* top-down allocations + shared user data */
++#elif defined(__aarch64__)
++    /* nothing below 4 GiB: a host can keep it (macOS), or give it with every access a fault (fwe);
++     * Wine's memory goes above it */
+ #else
+     { (void *)0x00010000, 0x00100000 },  /* DOS area */
+     { (void *)0x00110000, 0x1ffef0000 }, /* low 8G */
