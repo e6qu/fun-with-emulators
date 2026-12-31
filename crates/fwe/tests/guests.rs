@@ -16672,11 +16672,13 @@ fn d3d_translators_lack(info: &str) -> String {
 
 /// Direct3D natively through fwe's Wine, on the Mac's GPU: Wine's
 /// Direct3D (wined3d) draws `guests/windows/d3ddemo.c`'s turning triangle
-/// through Wine's OpenGL, Mesa's Zink and fwe's Vulkan driver; the frame
-/// read back holds it, its window shows it turning, and the demo's
-/// processes opened the GPU's device. The probe of what each Direct3D
-/// gives, and of what DXVK and VKD3D-Proton would lack of fwe's driver,
-/// goes to the test's output (`wine-d3d-probe.out`, `wine-d3d-lacks.out`).
+/// through Wine's OpenGL, Mesa's Zink and fwe's Vulkan driver; the probe
+/// finds Wine's OpenGL is Zink's on the Mac's GPU, and Direct3D 11 and 12
+/// make devices; the frame read back holds the triangle, its window shows
+/// it turning, and the demo's processes opened the GPU's device. What the
+/// probe finds, and what DXVK and VKD3D-Proton would lack of fwe's driver
+/// (geometry shaders, which Metal has none of, among it), goes to the
+/// test's output (`wine-d3d-probe.out`, `wine-d3d-lacks.out`).
 #[test]
 fn alpine_display_wine_direct3d_on_the_gpu() {
     let Some(x) = display_tests() else { return };
@@ -16686,7 +16688,7 @@ fn alpine_display_wine_direct3d_on_the_gpu() {
             .args(["cc", "-target", "aarch64-windows-gnu", "-O1", "-o"])
             .arg(root.0.join("tmp/d3ddemo.exe"))
             .arg(repo().join("guests/windows/d3ddemo.c"))
-            .args(["-ld3d9", "-ld3d11", "-ld3d12"]),
+            .args(["-ld3d9", "-ld3d11", "-ld3d12", "-ldxgi", "-lopengl32", "-lgdi32"]),
     );
     let info = display_output(
         &x,
@@ -16699,12 +16701,21 @@ fn alpine_display_wine_direct3d_on_the_gpu() {
     let lacks = d3d_translators_lack(&info);
     std::fs::write(display_dir().join("wine-d3d-lacks.out"), &lacks).unwrap();
     eprintln!("--- what the translators lack of fwe's driver:\n{lacks}");
+    assert!(
+        lacks.lines().any(|l| l.starts_with("DXVK") && l.contains("geometryShader")),
+        "{lacks}"
+    );
     let mut probe = wine_on_display(&x, &root, "wine-d3d-probe", &["/tmp/d3ddemo.exe", "probe"]);
     let status = probe.exits(300);
     let said =
         std::fs::read_to_string(display_dir().join("wine-d3d-probe.out")).unwrap_or_default();
     eprintln!("--- the Direct3D probe ({status}):\n{said}");
-    assert!(status.success() && said.contains("d3d9: adapter"), "{}", probe.report());
+    assert!(status.success(), "{}", probe.report());
+    let opengl = said.lines().find(|l| l.starts_with("opengl:")).unwrap_or_default();
+    assert!(opengl.contains("zink") && opengl.contains("Apple"), "not on the GPU:\n{said}");
+    for made in ["d3d9: adapter", "d3d11: feature level", "d3d12: feature level"] {
+        assert!(said.contains(made), "no {made:?}:\n{said}");
+    }
     let mut demo = wine_on_display(&x, &root, "wine-d3d", &["/tmp/d3ddemo.exe"]);
     let w = x.window(&mut demo, &["--name", "fwe Direct3D demo"], 300);
     let first = x.drawn(&w, "wine-d3d-first", 5000, 120);

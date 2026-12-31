@@ -5,9 +5,11 @@
  *                    after frame, until the window is closed; it prints
  *                    the adapter Direct3D names and, after the first
  *                    frame, the colours read back from it
- *   d3ddemo probe    what each Direct3D gives here, a line each: Direct3D
+ *   d3ddemo probe    what each way to the GPU gives here, a line each: the
+ *                    renderer and version of Wine's OpenGL (what Direct3D 9
+ *                    to 11 draw through), the adapter DXGI names, Direct3D
  *                    9's adapter, the feature level Direct3D 11 makes a
- *                    device at, and whether Direct3D 12 makes one
+ *                    device at, and the highest Direct3D 12 gives
  *
  * Built by the tests with `zig cc -target aarch64-windows-gnu` (mingw-w64's
  * headers and import libraries, which zig carries).
@@ -20,6 +22,8 @@
 #include <d3d9.h>
 #include <d3d11.h>
 #include <d3d12.h>
+#include <dxgi.h>
+#include <GL/gl.h>
 
 #define WIDTH 320
 #define HEIGHT 240
@@ -39,7 +43,58 @@ static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcA(w, msg, wp, lp);
 }
 
+/* Wine's OpenGL, as a program gets it through WGL: its renderer and
+ * version. */
+static void probe_opengl(void) {
+    HWND w = CreateWindowA("STATIC", "fwe OpenGL probe", WS_POPUP, 0, 0, 16, 16, NULL, NULL,
+                           GetModuleHandleA(NULL), NULL);
+    HDC dc = w ? GetDC(w) : NULL;
+    PIXELFORMATDESCRIPTOR pfd = {0};
+    pfd.nSize = sizeof pfd;
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 32;
+    int format = dc ? ChoosePixelFormat(dc, &pfd) : 0;
+    HGLRC rc = format && SetPixelFormat(dc, format, &pfd) ? wglCreateContext(dc) : NULL;
+    if (rc && wglMakeCurrent(dc, rc)) {
+        printf("opengl: %s, %s\n", (const char *)glGetString(GL_RENDERER),
+               (const char *)glGetString(GL_VERSION));
+        wglMakeCurrent(NULL, NULL);
+    } else {
+        printf("opengl: none (%lu)\n", (unsigned long)GetLastError());
+    }
+    if (rc) {
+        wglDeleteContext(rc);
+    }
+    if (dc) {
+        ReleaseDC(w, dc);
+    }
+    if (w) {
+        DestroyWindow(w);
+    }
+}
+
 static void probe(void) {
+    probe_opengl();
+    IDXGIFactory *factory = NULL;
+    IDXGIAdapter *adapter = NULL;
+    DXGI_ADAPTER_DESC desc;
+    if (SUCCEEDED(CreateDXGIFactory(&IID_IDXGIFactory, (void **)&factory)) &&
+        SUCCEEDED(IDXGIFactory_EnumAdapters(factory, 0, &adapter)) &&
+        SUCCEEDED(IDXGIAdapter_GetDesc(adapter, &desc))) {
+        char name[256];
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof name, NULL, NULL);
+        printf("dxgi: adapter %s\n", name);
+    } else {
+        printf("dxgi: none\n");
+    }
+    if (adapter) {
+        IDXGIAdapter_Release(adapter);
+    }
+    if (factory) {
+        IDXGIFactory_Release(factory);
+    }
     IDirect3D9 *d3d9 = Direct3DCreate9(D3D_SDK_VERSION);
     D3DADAPTER_IDENTIFIER9 id;
     if (d3d9 && SUCCEEDED(IDirect3D9_GetAdapterIdentifier(d3d9, D3DADAPTER_DEFAULT, 0, &id))) {
@@ -63,7 +118,16 @@ static void probe(void) {
     ID3D12Device *d12 = NULL;
     hr = D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&d12);
     if (SUCCEEDED(hr)) {
-        printf("d3d12: device made\n");
+        static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+                                                   D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_12_1};
+        D3D12_FEATURE_DATA_FEATURE_LEVELS have = {4, levels, 0};
+        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(d12, D3D12_FEATURE_FEATURE_LEVELS, &have,
+                                                       sizeof have))) {
+            level = have.MaxSupportedFeatureLevel;
+            printf("d3d12: feature level %x_%x\n", level >> 12, (level >> 8) & 0xf);
+        } else {
+            printf("d3d12: device made, its feature levels not told\n");
+        }
         ID3D12Device_Release(d12);
     } else {
         printf("d3d12: failed %#lx\n", (unsigned long)hr);
