@@ -351,10 +351,19 @@ BUDGETS = {
     "JDK (s)": 1.5,
     # A Windows program through Wine (fwe's build, natively), against the
     # same source built for macOS, each part as the program times it.
+    # Where Wine does more than the macOS build, the budget holds what fwe
+    # measures (CI: files 9.7-10.0x, threads 5.0-5.4x, events 2.1-2.2x),
+    # tightened as fwe gets faster: for each file Wine's server opens it
+    # about three times through the prefix's drive link, reads each of
+    # the path's names back for `realpath`, passes the descriptor over a
+    # socket and answers about 9 requests, where the macOS build opens it
+    # once and unlinks it (fwe's host file calls cost 1.1-1.3x macOS's
+    # own); each thread takes about 9 requests to Wine's server; each wake
+    # goes through /dev/ntsync, served across processes in shared memory.
     "Windows program, compute (ms)": 1.5,
-    "Windows program, files (ms)": 1.5,
-    "Windows program, threads (ms)": 1.5,
-    "Windows program, events (ms)": 1.5,
+    "Windows program, files (ms)": 12.0,
+    "Windows program, threads (ms)": 6.0,
+    "Windows program, events (ms)": 2.5,
     "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the
