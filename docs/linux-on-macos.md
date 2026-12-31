@@ -904,8 +904,10 @@ Notepad draws on fwe's display and takes what is typed into it.
   with Linux frames and honours `sigaltstack`.
 - **Display:** graphical programs draw through Wine's X11 driver on the X
   display ([Displays](#displays)), with the X libraries, fontconfig and a
-  font installed beside Wine (Alpine's Wine package does not depend on
-  them); console programs need none of them.
+  font installed beside Wine (neither Alpine's Wine package nor fwe's
+  depends on them: fwe's X11 driver links libX11 and libXext, and loads
+  the rest by name); console programs need none of them. Sound goes
+  through Wine's PulseAudio driver (`libpulse`) to fwe's sound server.
 
 ## Linux to macOS
 

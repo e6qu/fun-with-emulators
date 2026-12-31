@@ -666,16 +666,23 @@ jobs:
 
   # The README's examples as written, on fwe's display and sound server
   # (built beside fwe, as installed) with MoltenVK, checked by the
-  # display's window list and captures. The VM examples run on the
-  # hypervisor stand-in (Unicorn).
+  # display's window list and captures. `fwe-fetch wine` takes fwe's Wine
+  # from the `wine-build` job (FWE_WINE), as the user guide has a build of
+  # fwe with no release take it.
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
+    needs: wine-build
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-native
+          path: target
+      - run: tar -xzf target/wine-native.tar.gz -C target
       - uses: Swatinem/rust-cache@v2
-      - run: brew install unicorn molten-vk
+      - run: brew install molten-vk
       # The user guide's build from source, then its removal of the
       # quarantine mark from that build, marked as a download is.
       - name: The user guide's build from source
@@ -701,7 +708,7 @@ jobs:
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_TESTS: "1"
-          FWE_README_VM: "1"
+          FWE_WINE: ${{ github.workspace }}/target/wine-native
       # What each example said and its screenshots, and the display's log.
       - if: failure()
         uses: actions/upload-artifact@v4

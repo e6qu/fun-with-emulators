@@ -28,9 +28,10 @@ LGPL's section 2 asks of a changed library.
 
 Wine is configured for aarch64 alone (no WoW64: 32-bit Windows programs
 run in fwe's VM), with its X11 driver, the system's fonts (FreeType,
-fontconfig), OpenGL (EGL, GLX) and Vulkan, and without Wayland, sound,
-printing or the rest. Its Unix side needs musl, and its X11 driver
-(`winex11.so`) libX11 and libXext; FreeType, fontconfig, EGL, libGL,
+fontconfig), OpenGL (EGL, GLX), Vulkan and PulseAudio's sound, and
+without Wayland, printing or the rest. Its Unix side needs musl, its X11
+driver (`winex11.so`) libX11 and libXext, and its sound driver
+(`winepulse.so`) libpulse; FreeType, fontconfig, EGL, libGL,
 libvulkan and X's other extensions it loads by name when a program needs
 them, so a root without them runs console programs still.
 """
@@ -50,20 +51,20 @@ SOURCE = (
     f"https://dl.winehq.org/wine/source/12.0/wine-{VERSION}.tar.xz",
     "99e8c611ad69ceeabc62862d9bea4b11e8b81d8e3c3f9dcdf503311dfd3b60e5",
 )
-# What Wine is built without: sound, printing, devices, networks' security
-# and the rest a program's windows and drawing do not need.
+# What Wine is built without: printing, devices, networks' security and
+# the rest a program's windows, drawing and sound do not need.
 WITHOUT = (
     "alsa", "capi", "coreaudio", "cups", "dbus", "ffmpeg", "gettext", "gettextpo", "gphoto",
     "gnutls", "gssapi", "gstreamer", "hwloc", "inotify", "krb5", "netapi", "opencl", "oss",
-    "pcap", "pcsclite", "pulse", "sane", "sdl", "udev", "usb", "v4l2", "va", "wayland",
+    "pcap", "pcsclite", "sane", "sdl", "udev", "usb", "v4l2", "va", "wayland",
 )
 # What Wine's own files need beyond musl and one another, each file by name:
-# its X11 driver links libX11 and libXext; every other library of the
-# system's it loads by name (dlopen) when it is there.
-NEEDS = {"winex11.so": {"libX11.so.6", "libXext.so.6"}}
+# its X11 driver links libX11 and libXext, its sound driver libpulse; every
+# other library of the system's it loads by name (dlopen) when it is there.
+NEEDS = {"winex11.so": {"libX11.so.6", "libXext.so.6"}, "winepulse.so": {"libpulse.so.0"}}
 # The features configure has to find, so a build that lacks one fails here
 # rather than giving a Wine without it.
-WITH = ("x", "freetype", "fontconfig", "opengl", "vulkan")
+WITH = ("x", "freetype", "fontconfig", "opengl", "vulkan", "pulse")
 # The most seconds one step is given: Wine's build takes most of an hour
 # on CI's runners.
 STEP_LIMIT = 3 * 3600

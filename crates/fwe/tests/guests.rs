@@ -6143,9 +6143,8 @@ fn memory_below_4_gib_given_to_map_fixed() {
 /// played some once its window has drawn, and one marked `NAME, sound`
 /// alone, while it runs to its end, which it reaches with status 0. A
 /// window marked `text` shows text on a plain background (a terminal's
-/// prompt): a thousand pixels of it drawn, not ten thousand. A block
-/// marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe` on the
-/// hypervisor stand-in: VM programs are not run on a development Mac.
+/// prompt): a thousand pixels of it drawn, not ten thousand. No example
+/// runs fwe's VM, whose programs are not run on a development Mac.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -6159,17 +6158,12 @@ fn readme_examples() {
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let vm = std::env::var_os("FWE_README_VM").is_some();
     let mut ran = Vec::new();
     // Every example runs, so one run of CI shows each that fails.
     let mut failed = Vec::new();
     for doc in ["README.md", "docs/user-guide.md"] {
         let text = std::fs::read_to_string(repo().join(doc)).unwrap();
         for example in examples_of(&text) {
-            if example.vm && !vm {
-                eprintln!("skipped: example {} runs in the VM (FWE_README_VM)", example.name);
-                continue;
-            }
             if !run_example(&example, &home, &x, &server) {
                 failed.push(example.name.clone());
             }
@@ -6181,32 +6175,20 @@ fn readme_examples() {
     let _ = std::fs::write(display_dir().join("readme-display.log"), log);
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
-    let want: &[&str] = if vm {
-        &[
-            "tuxracer",
-            "xonotic",
-            "vkcube",
-            "putty",
-            "openttd",
-            "winfile",
-            "winemine",
-            "guide-notepad",
-            "guide-xterm",
-            "guide-xephyr",
-            "guide-vkcube",
-            "guide-sound",
-        ]
-    } else {
-        &[
-            "tuxracer",
-            "xonotic",
-            "vkcube",
-            "guide-xterm",
-            "guide-xephyr",
-            "guide-vkcube",
-            "guide-sound",
-        ]
-    };
+    let want = [
+        "tuxracer",
+        "xonotic",
+        "vkcube",
+        "putty",
+        "openttd",
+        "winfile",
+        "winemine",
+        "guide-notepad",
+        "guide-xterm",
+        "guide-xephyr",
+        "guide-vkcube",
+        "guide-sound",
+    ];
     assert_eq!(ran, want);
     assert!(failed.is_empty(), "examples that failed: {failed:?}");
 }
@@ -6221,9 +6203,6 @@ struct Example {
     sound: bool,
     /// Whether its window shows text alone ([`readme_examples`]).
     text: bool,
-    /// Whether it runs in the VM (its `fwe` the stand-in's, or the real
-    /// framework's where the tests have it).
-    vm: bool,
 }
 
 /// The examples marked in document `text`.
@@ -6254,22 +6233,15 @@ fn examples_of(text: &str) -> Vec<Example> {
             None => (None, rest),
         };
         let flags: Vec<&str> = rest.split(',').map(str::trim).filter(|f| !f.is_empty()).collect();
-        assert!(flags.iter().all(|f| matches!(*f, "vm" | "sound" | "text")), "{marker}");
-        let (vm, sound, text_only) =
-            (flags.contains(&"vm"), flags.contains(&"sound"), flags.contains(&"text"));
+        assert!(flags.iter().all(|f| matches!(*f, "sound" | "text")), "{marker}");
+        let (sound, text_only) = (flags.contains(&"sound"), flags.contains(&"text"));
         assert!(window.is_some() || sound, "{marker}: a window or sound to show it worked");
         let start = i + text[i..].find("```sh\n").unwrap() + "```sh\n".len();
         let end = start + text[start..].find("\n```").unwrap();
         let script = text[start..end].to_string();
-        // An example that runs fwe's VM is marked so: run with the stand-in
-        // here (or the real framework where the tests have it).
-        assert_eq!(
-            script.contains("fwe --vm"),
-            vm,
-            "{marker}: `fwe --vm` and the mark `vm` go together"
-        );
+        assert!(!script.contains("fwe --vm"), "{marker}: an example runs no VM");
         at = end;
-        out.push(Example { name, script, window, sound, text: text_only, vm });
+        out.push(Example { name, script, window, sound, text: text_only });
     }
     out
 }
@@ -6277,18 +6249,11 @@ fn examples_of(text: &str) -> Vec<Example> {
 /// Example `e` run in home directory `home`, on display `x` with sound
 /// server `server`: whether it showed it worked.
 fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> bool {
-    // `fwe` on the PATH: the stand-in's for the VM.
+    // `fwe` on the PATH.
     let bin = home.join(format!(".fwe-{}", e.name));
     std::fs::create_dir_all(&bin).unwrap();
     let fwe = bin.join("fwe");
-    let line = if e.vm {
-        match hv_mode().expect("FWE_README_VM: the VM examples need a hypervisor") {
-            HvMode::Real(signed) => format!("exec '{}' \"$@\"", signed.display()),
-            HvMode::Standin => format!("exec '{}' --hv-standin \"$@\"", env!("CARGO_BIN_EXE_fwe")),
-        }
-    } else {
-        format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"))
-    };
+    let line = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"));
     std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
     std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // `fwe-fetch` beside it, as Homebrew and the release install it.
@@ -6305,6 +6270,11 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
     if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
         cmd.env("FWE_VULKAN_DRIVER", driver);
     }
+    // fwe's Wine for `fwe-fetch wine`, for a build of fwe with no release
+    // (the user guide's `FWE_WINE`): CI's `wine-build` job's.
+    if let Some(wine) = std::env::var_os("FWE_WINE") {
+        cmd.env("FWE_WINE", wine);
+    }
     let shot = format!("readme-{}", e.name);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut gui = Gui::run(&shot, cmd);
@@ -6317,18 +6287,14 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
             return;
         };
-        // Its downloads and installs first: Wine's on the stand-in take
-        // the longest.
-        let secs = if e.vm { 3600 } else { 1200 };
-        x.window_sized(&mut gui, &["--name", search], *size, secs);
+        // Its downloads and installs first.
+        x.window_sized(&mut gui, &["--name", search], *size, 1200);
         let least = if e.text { 1_000 } else { 10_000 };
         let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, least, 300);
         assert!(drawn.drawn > least, "{} drew {drawn:?}: {}", e.name, gui.report());
         if e.sound {
-            // What it plays after, until it has played a tenth of a second
-            // (on the stand-in, a while longer at most).
-            let secs = if e.vm { 120 } else { 20 };
-            let rec = server.recorded_until(4_410, Duration::from_secs(secs));
+            // What it plays after, until it has played a tenth of a second.
+            let rec = server.recorded_until(4_410, Duration::from_secs(20));
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
         }
     }))
@@ -16556,7 +16522,7 @@ fn alpine_display_wine_natively_draws_its_programs() {
     x.type_into(&w, "typed into Notepad");
     let after = x.changes(&w, &before, "wine-notepad-typed", 120);
     assert_ne!(after.digest, before.digest, "typing showed nothing: {}", notepad.report());
-    for (program, title) in [("winemine", "Minesweeper"), ("regedit", "Registry Editor")] {
+    for (program, title) in [("winemine", "WineMine"), ("regedit", "Registry Editor")] {
         let name = format!("wine-{program}");
         let mut gui = wine_on_display(&x, &root, &name, &[program]);
         let w = x.window(&mut gui, &["--name", title], 300);

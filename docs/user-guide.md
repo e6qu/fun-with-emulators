@@ -298,10 +298,9 @@ Then `podman --runtime runsc` runs a container in gVisor, with
 
 ### Windows programs
 
-Windows programs built for ARM64 run through Wine: console programs
-natively through fwe's Wine, and every program, those with windows too,
-through Alpine's Wine in the VM. fwe's Wine, fetched into a userland, runs
-Windows' `cmd`:
+Windows programs built for ARM64 run natively through fwe's Wine, those
+with windows too, and through Alpine's Wine in the VM. fwe's Wine,
+fetched into a userland, runs Windows' `cmd`:
 
 <!-- ci: wine -->
 ```sh
@@ -318,8 +317,12 @@ hello
   data above 4 GiB, where Wine's own code reads it; a program that reads
   it at Windows' address (0x7ffe0000) still runs, each such read taking
   microseconds ([The low 4 GiB](linux-on-macos.md#the-low-4-gib)). It is
-  built for musl without X, sound or graphics, so it needs an Alpine root
-  and runs console programs only.
+  built for musl, so it needs an Alpine root. Console programs need
+  nothing more; a program's windows need Alpine's X libraries and a font
+  ([below](#programs-with-windows)), its sound `libpulse`, and its
+  OpenGL, Vulkan and Direct3D Mesa (`mesa-gl`, `mesa-dri-gallium`,
+  `vulkan-loader`), which draws on the Mac's GPU through fwe's Vulkan
+  driver.
 - **Where it comes from:** `fwe-fetch wine DIR` fetches it from the
   release page of the `fwe` beside it, checked against the SHA-256 the
   release lists, into the root's `/usr/local`, whose `bin/wine` comes
@@ -332,20 +335,24 @@ hello
   its first thread's block below 2 GiB, memory macOS keeps from every
   arm64 program, so it runs in the VM (`--vm`).
 
-Wine's own Notepad, through Alpine's Wine on the display
+Wine's own Notepad, through fwe's Wine on the display
 ([below](#programs-with-windows)):
 
-<!-- example: guide-notepad, window "Notepad", vm -->
+<!-- example: guide-notepad, window "Notepad" -->
 ```sh
-fwe -r ~/alpine apk add -q wine font-dejavu
-fwe --vm -r ~/alpine wine notepad
+fwe -r ~/alpine apk add -q font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe-fetch wine ~/alpine
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine notepad
 ```
+
+(`WINEDLLOVERRIDES` keeps Wine from offering to install Mono and Gecko,
+which a program of Wine's own does not use.)
 
 A program of your own runs as `wine /path/in/the/root/program.exe`.
 Wine runs ARM64 programs only: an x86 or x64 one (Total Commander's
 builds, for one) needs an x86 emulator Alpine's Wine does not have.
-Paint.NET's ARM64 build needs Wine 11.21 or later (Alpine 3.24 has
-11.0), and each of its builds stops working 12 weeks after it is made,
+Paint.NET's ARM64 build needs Wine 11.21 or later (fwe's Wine is 12.0,
+Alpine 3.24's 11.0), and each of its builds stops working 12 weeks after it is made,
 so no pinned copy stays usable.
 
 `fwe-fetch NAME DIR` fetches a Windows program the

@@ -49,7 +49,8 @@ has each milestone's state and what is left to 1.0.
 - **Natively:** Debian's coreutils, bash, git, SQLite, lighttpd, rustc
   with Cargo, and apt; JIT runtimes, their generated code translated:
   Node.js, and Alpine's OpenJDK, LuaJIT, Racket and Guile; Windows
-  console programs through fwe's Wine
+  programs through fwe's Wine, in their own windows with sound and
+  Direct3D on the Mac's GPU
   ([user guide](docs/user-guide.md#windows-programs)).
 - **Containers:** crun, Podman (rootless too) and containerd; Docker
   Engine with BuildKit and Compose; container networks, reached from the
@@ -133,19 +134,18 @@ fwe -r ~/debian vkcube
 
 ### PuTTY, a Windows program
 
-PuTTY's build for Windows on Arm, run by Alpine's Wine. Alpine's Wine
-needs memory below 4 GiB, which macOS keeps from every arm64 program, so
-it runs in fwe's VM (`--vm`), which needs `fwe` signed with
-the hypervisor entitlement (Homebrew's is) on a Mac that offers the
-hypervisor ([user guide](docs/user-guide.md#programs-linked-below-4-gib)).
-The VM is tested only on CI's software stand-in for
-Hypervisor.framework.
+PuTTY's build for Windows on Arm, run natively by fwe's Wine (Wine's
+release with fwe's patch, built for Alpine), which `fwe-fetch wine`
+fetches into the userland ([user guide](docs/user-guide.md#windows-programs)).
+Wine's X11 driver draws its windows on fwe's display, with Alpine's X
+libraries and a font:
 
-<!-- example: putty, window "PuTTY Configuration", vm -->
+<!-- example: putty, window "PuTTY Configuration" -->
 ```sh
-fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe -r ~/alpine apk add -q font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe-fetch wine ~/alpine
 fwe-fetch putty ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine putty/putty.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine putty/putty.exe
 ```
 
 `fwe-fetch`, installed with `fwe`, fetches a Windows program from its
@@ -157,15 +157,16 @@ it knows); none of them is kept in this repository.
 
 OpenTTD's build for Windows on Arm, with its free graphics and sounds
 (OpenGFX and OpenSFX, which it reads from its `baseset` directory), run
-by Alpine's Wine in fwe's VM as PuTTY is. Wine plays the game's sounds
-through its PulseAudio driver. Its music (OpenMSX) needs a MIDI device,
+by fwe's Wine as PuTTY is. Wine plays the game's sounds through its
+PulseAudio driver, on fwe's sound server. Its music (OpenMSX) needs a MIDI device,
 which Wine has none of here.
 
-<!-- example: openttd, window "OpenTTD", vm, sound -->
+<!-- example: openttd, window "OpenTTD", sound -->
 ```sh
-fwe -r ~/alpine apk add -q wine font-dejavu libpulse libxcursor libxi libxinerama libxrandr libxcomposite
+fwe -r ~/alpine apk add -q font-dejavu libpulse libxcursor libxi libxinerama libxrandr libxcomposite
+fwe-fetch wine ~/alpine
 fwe-fetch openttd ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.exe
 ```
 
 ### Windows File Manager and Minesweeper
@@ -173,11 +174,12 @@ fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.ex
 Microsoft's File Manager, open source since 2018 (MIT), in its build for
 Windows on Arm, fetched from Microsoft's GitHub releases:
 
-<!-- example: winfile, window "File Manager", vm -->
+<!-- example: winfile, window "File Manager" -->
 ```sh
-fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe -r ~/alpine apk add -q font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe-fetch wine ~/alpine
 fwe-fetch winfile ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winfile/Winfile.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winfile/Winfile.exe
 ```
 
 Microsoft's Minesweeper, Solitaire and WordPad have no legal source
@@ -185,10 +187,11 @@ outside Windows. Wine brings its own, built for ARM64:
 Minesweeper (`winemine`), WordPad (`wordpad`), Notepad (`notepad`) and a
 file manager (`winefile`):
 
-<!-- example: winemine, window "WineMine", vm -->
+<!-- example: winemine, window "WineMine" -->
 ```sh
-fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winemine
+fwe -r ~/alpine apk add -q font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
+fwe-fetch wine ~/alpine
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winemine
 ```
 
 ## Testing
