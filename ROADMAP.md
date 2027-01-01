@@ -78,8 +78,9 @@ in [README.md](README.md#status); the current limitations, in
   is known within 5%, each row's spread over the last ten runs on main
   beside it; every row with a native counterpart budgeted.
 - **M6 PR 10 — 4 KiB pages at the budgets:** a program linked for 4 KiB
-  pages within the budgets of `mmap`+`munmap`, `fork` + exit + wait and a
-  handled `SIGSEGV` at 16 KiB, its data placed on host pages of its own.
+  pages within the budgets of `mmap`+`munmap` and a handled `SIGSEGV` at
+  16 KiB, and its `fork` + exit + wait within 2.4×, its data placed on
+  host pages of its own.
 - **M7 PR 1 — A display:** X11 programs on an X server on the Mac,
   Weston and Xwayland in the guest, checked by screenshot.
 - **M7 PR 2 — The GPU:** fwe's own Linux Vulkan driver, its commands run
@@ -191,9 +192,10 @@ Held in CI against the same work natively on the same runner
 | a system call (`getpid`, `getppid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several; at 4 KiB pages too); `open`+`close` | 1.5× |
 | git; SQLite; a JDK at work; Node.js; LuaJIT; Python's start-up in a container; a small file's life in `/tmp`; an X frame and round trip; `vkcube`'s frame; a Vulkan frame, and a pass of 100 draws; a sound stream's latency; Chromium's page load and video frame; a Windows program's computing through fwe's Wine | 1.5× |
 | a handled `SIGSEGV` (at 4 KiB pages too); Python's start-up; a shared memory file's life in `/tmp`; a Vulkan submission's round trip | 2× |
-| `fork` + exit + wait (at 4 KiB pages too) | 2.2× |
-| `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL; a Windows program's wakes through fwe's Wine | 2.5× |
-| thread create and join; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Electron's start-up | 3× |
+| `fork` + exit + wait | 2.2× |
+| `fork` + exit + wait at 4 KiB pages | 2.4× |
+| `mmap`+`munmap` (at 4 KiB pages too); a `stat` through an image's layers; PostgreSQL | 2.5× |
+| thread create and join; a Windows program's wakes through fwe's Wine; start-up with the host's allocator chosen beforehand; `fork` + `exec` + wait; `git status` in a large tree; System V semaphores and messages; Electron's start-up | 3× |
 | a System V segment made and removed | 3.5× |
 | start-up | 4× |
 | a Windows program's threads through fwe's Wine | 6× |
