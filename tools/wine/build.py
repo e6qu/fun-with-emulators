@@ -27,8 +27,13 @@ tools/bench/roots.py. `OUT` receives `usr/` as Wine installs itself there
 LGPL's section 2 asks of a changed library.
 
 Wine is configured for aarch64 alone (no WoW64: 32-bit Windows programs
-run in fwe's VM) and for console programs: no X11, Wayland, sound,
-printing or fonts of the system's, so its Unix side needs musl alone.
+run in fwe's VM), with its X11 driver, the system's fonts (FreeType,
+fontconfig), OpenGL (EGL, GLX), Vulkan and PulseAudio's sound, and
+without Wayland, printing or the rest. Its Unix side needs musl, its X11
+driver (`winex11.so`) libX11 and libXext, and its sound driver
+(`winepulse.so`) libpulse; FreeType, fontconfig, EGL, libGL,
+libvulkan and X's other extensions it loads by name when a program needs
+them, so a root without them runs console programs still.
 """
 import importlib.util
 import os
@@ -46,14 +51,20 @@ SOURCE = (
     f"https://dl.winehq.org/wine/source/12.0/wine-{VERSION}.tar.xz",
     "99e8c611ad69ceeabc62862d9bea4b11e8b81d8e3c3f9dcdf503311dfd3b60e5",
 )
-# What Wine is built without: everything that would need a library beyond
-# musl, which a console program does not use.
+# What Wine is built without: printing, devices, networks' security and
+# the rest a program's windows, drawing and sound do not need.
 WITHOUT = (
-    "alsa", "capi", "coreaudio", "cups", "dbus", "ffmpeg", "fontconfig", "freetype",
-    "gettext", "gettextpo", "gphoto", "gnutls", "gssapi", "gstreamer", "hwloc", "inotify",
-    "krb5", "netapi", "opencl", "opengl", "oss", "pcap", "pcsclite", "pulse", "sane", "sdl",
-    "udev", "usb", "v4l2", "va", "vulkan", "wayland", "x",
+    "alsa", "capi", "coreaudio", "cups", "dbus", "ffmpeg", "gettext", "gettextpo", "gphoto",
+    "gnutls", "gssapi", "gstreamer", "hwloc", "inotify", "krb5", "netapi", "opencl", "oss",
+    "pcap", "pcsclite", "sane", "sdl", "udev", "usb", "v4l2", "va", "wayland",
 )
+# What Wine's own files need beyond musl and one another, each file by name:
+# its X11 driver links libX11 and libXext, its sound driver libpulse; every
+# other library of the system's it loads by name (dlopen) when it is there.
+NEEDS = {"winex11.so": {"libX11.so.6", "libXext.so.6"}, "winepulse.so": {"libpulse.so.0"}}
+# The features configure has to find, so a build that lacks one fails here
+# rather than giving a Wine without it.
+WITH = ("x", "freetype", "fontconfig", "opengl", "vulkan", "pulse")
 # The most seconds one step is given: Wine's build takes most of an hour
 # on CI's runners.
 STEP_LIMIT = 3 * 3600
@@ -108,7 +119,7 @@ def main():
     tree = f"{src}/wine-{VERSION}"
     step(["patch", "-p1", "-i", PATCH], "apply fwe-low-memory.patch",
          cwd=os.path.join(root, tree.lstrip("/")))
-    flags = " ".join(f"--without-{w}" for w in WITHOUT)
+    flags = " ".join([f"--without-{w}" for w in WITHOUT] + [f"--with-{w}" for w in WITH])
     step(in_root(root, f"cd {tree} && CC=clang CXX=clang++ ./configure --prefix=/usr "
                        f"--enable-archs=aarch64 --disable-tests {flags}"), "configure")
     # Wine's Unix modules need ntdll.so (and some each other) by name, with
@@ -137,16 +148,21 @@ def main():
                 "fwe-low-memory.patch (here), which changes ntdll, win32u, kernel32, "
                 "kernelbase and the preloader. Wine is under the GNU Lesser General "
                 "Public License 2.1 or later (COPYING.LIB, LICENSE, here).\n")
-    # Its Unix side (its modules and programs) needs nothing but musl and
-    # its own modules; readelf passes over the files that are not ELF.
+    # Its Unix side (its modules and programs) needs nothing but musl, its
+    # own modules and what `NEEDS` lists; readelf passes over the files
+    # that are not ELF.
     needed = step(in_root(root, f"for f in $(find {dest}/usr -type f \\( -name '*.so' -o -path '*/bin/*' \\)); "
-                                "do readelf -d \"$f\" 2>/dev/null; done | "
-                                "sed -n 's/.*NEEDED.*\\[\\(.*\\)\\]/\\1/p' | sort -u"),
-                  "the libraries it needs").stdout.split()
+                                "do readelf -d \"$f\" 2>/dev/null | "
+                                "sed -n \"s|.*NEEDED.*\\[\\(.*\\)\\]|${f##*/} \\1|p\"; done"),
+                  "the libraries it needs").stdout.splitlines()
     own = {f for _, _, fs in os.walk(os.path.join(out, "usr")) for f in fs}
-    others = [n for n in needed if n != "libc.musl-aarch64.so.1" and n not in own]
-    if others:
-        sys.exit("Wine needs libraries other than musl:\n" + "\n".join(others))
+    found = {}
+    for line in needed:
+        name, lib = line.split()
+        if lib != "libc.musl-aarch64.so.1" and lib not in own:
+            found.setdefault(name, set()).add(lib)
+    if found != NEEDS:
+        sys.exit(f"Wine's files need {found}, not {NEEDS}")
     # Each module that needs one of Wine's own looks for it in its own
     # directory, where musl's loader finds it.
     unsearched = step(in_root(root, f"for f in $(find {dest}/usr -type f -name '*.so'); do "

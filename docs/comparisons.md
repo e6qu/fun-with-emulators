@@ -90,7 +90,9 @@ any other in its VM backend, and backs a `MAP_FIXED` below 4 GiB
 elsewhere, carrying out each access to it by fault. fwe runs Linux's
 Wine itself: its own build of Wine natively, with a patch that moves
 Windows' shared user data above 4 GiB, and Alpine's in the VM backend
-(CI's `wine` job), so Windows programs run on fwe as on Linux.
+(CI's `wine` job), so Windows programs run on fwe as on Linux: natively
+in their own windows on fwe's display, with sound, and Direct3D on the
+Mac's GPU through Wine's OpenGL on Mesa's Zink.
 
 ## Linux in a virtual machine
 

@@ -6143,9 +6143,8 @@ fn memory_below_4_gib_given_to_map_fixed() {
 /// played some once its window has drawn, and one marked `NAME, sound`
 /// alone, while it runs to its end, which it reaches with status 0. A
 /// window marked `text` shows text on a plain background (a terminal's
-/// prompt): a thousand pixels of it drawn, not ten thousand. A block
-/// marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe` on the
-/// hypervisor stand-in: VM programs are not run on a development Mac.
+/// prompt): a thousand pixels of it drawn, not ten thousand. No example
+/// runs fwe's VM, whose programs are not run on a development Mac.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -6159,17 +6158,12 @@ fn readme_examples() {
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let vm = std::env::var_os("FWE_README_VM").is_some();
     let mut ran = Vec::new();
     // Every example runs, so one run of CI shows each that fails.
     let mut failed = Vec::new();
     for doc in ["README.md", "docs/user-guide.md"] {
         let text = std::fs::read_to_string(repo().join(doc)).unwrap();
         for example in examples_of(&text) {
-            if example.vm && !vm {
-                eprintln!("skipped: example {} runs in the VM (FWE_README_VM)", example.name);
-                continue;
-            }
             if !run_example(&example, &home, &x, &server) {
                 failed.push(example.name.clone());
             }
@@ -6181,32 +6175,20 @@ fn readme_examples() {
     let _ = std::fs::write(display_dir().join("readme-display.log"), log);
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
-    let want: &[&str] = if vm {
-        &[
-            "tuxracer",
-            "xonotic",
-            "vkcube",
-            "putty",
-            "openttd",
-            "winfile",
-            "winemine",
-            "guide-notepad",
-            "guide-xterm",
-            "guide-xephyr",
-            "guide-vkcube",
-            "guide-sound",
-        ]
-    } else {
-        &[
-            "tuxracer",
-            "xonotic",
-            "vkcube",
-            "guide-xterm",
-            "guide-xephyr",
-            "guide-vkcube",
-            "guide-sound",
-        ]
-    };
+    let want = [
+        "tuxracer",
+        "xonotic",
+        "vkcube",
+        "putty",
+        "openttd",
+        "winfile",
+        "winemine",
+        "guide-notepad",
+        "guide-xterm",
+        "guide-xephyr",
+        "guide-vkcube",
+        "guide-sound",
+    ];
     assert_eq!(ran, want);
     assert!(failed.is_empty(), "examples that failed: {failed:?}");
 }
@@ -6221,9 +6203,6 @@ struct Example {
     sound: bool,
     /// Whether its window shows text alone ([`readme_examples`]).
     text: bool,
-    /// Whether it runs in the VM (its `fwe` the stand-in's, or the real
-    /// framework's where the tests have it).
-    vm: bool,
 }
 
 /// The examples marked in document `text`.
@@ -6254,22 +6233,15 @@ fn examples_of(text: &str) -> Vec<Example> {
             None => (None, rest),
         };
         let flags: Vec<&str> = rest.split(',').map(str::trim).filter(|f| !f.is_empty()).collect();
-        assert!(flags.iter().all(|f| matches!(*f, "vm" | "sound" | "text")), "{marker}");
-        let (vm, sound, text_only) =
-            (flags.contains(&"vm"), flags.contains(&"sound"), flags.contains(&"text"));
+        assert!(flags.iter().all(|f| matches!(*f, "sound" | "text")), "{marker}");
+        let (sound, text_only) = (flags.contains(&"sound"), flags.contains(&"text"));
         assert!(window.is_some() || sound, "{marker}: a window or sound to show it worked");
         let start = i + text[i..].find("```sh\n").unwrap() + "```sh\n".len();
         let end = start + text[start..].find("\n```").unwrap();
         let script = text[start..end].to_string();
-        // An example that runs fwe's VM is marked so: run with the stand-in
-        // here (or the real framework where the tests have it).
-        assert_eq!(
-            script.contains("fwe --vm"),
-            vm,
-            "{marker}: `fwe --vm` and the mark `vm` go together"
-        );
+        assert!(!script.contains("fwe --vm"), "{marker}: an example runs no VM");
         at = end;
-        out.push(Example { name, script, window, sound, text: text_only, vm });
+        out.push(Example { name, script, window, sound, text: text_only });
     }
     out
 }
@@ -6277,18 +6249,11 @@ fn examples_of(text: &str) -> Vec<Example> {
 /// Example `e` run in home directory `home`, on display `x` with sound
 /// server `server`: whether it showed it worked.
 fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> bool {
-    // `fwe` on the PATH: the stand-in's for the VM.
+    // `fwe` on the PATH.
     let bin = home.join(format!(".fwe-{}", e.name));
     std::fs::create_dir_all(&bin).unwrap();
     let fwe = bin.join("fwe");
-    let line = if e.vm {
-        match hv_mode().expect("FWE_README_VM: the VM examples need a hypervisor") {
-            HvMode::Real(signed) => format!("exec '{}' \"$@\"", signed.display()),
-            HvMode::Standin => format!("exec '{}' --hv-standin \"$@\"", env!("CARGO_BIN_EXE_fwe")),
-        }
-    } else {
-        format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"))
-    };
+    let line = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"));
     std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
     std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // `fwe-fetch` beside it, as Homebrew and the release install it.
@@ -6305,6 +6270,11 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
     if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
         cmd.env("FWE_VULKAN_DRIVER", driver);
     }
+    // fwe's Wine for `fwe-fetch wine`, for a build of fwe with no release
+    // (the user guide's `FWE_WINE`): CI's `wine-build` job's.
+    if let Some(wine) = std::env::var_os("FWE_WINE") {
+        cmd.env("FWE_WINE", wine);
+    }
     let shot = format!("readme-{}", e.name);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut gui = Gui::run(&shot, cmd);
@@ -6317,18 +6287,14 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
             return;
         };
-        // Its downloads and installs first: Wine's on the stand-in take
-        // the longest.
-        let secs = if e.vm { 3600 } else { 1200 };
-        x.window_sized(&mut gui, &["--name", search], *size, secs);
+        // Its downloads and installs first.
+        x.window_sized(&mut gui, &["--name", search], *size, 1200);
         let least = if e.text { 1_000 } else { 10_000 };
         let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, least, 300);
         assert!(drawn.drawn > least, "{} drew {drawn:?}: {}", e.name, gui.report());
         if e.sound {
-            // What it plays after, until it has played a tenth of a second
-            // (on the stand-in, a while longer at most).
-            let secs = if e.vm { 120 } else { 20 };
-            let rec = server.recorded_until(4_410, Duration::from_secs(secs));
+            // What it plays after, until it has played a tenth of a second.
+            let rec = server.recorded_until(4_410, Duration::from_secs(20));
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
         }
     }))
@@ -16484,6 +16450,292 @@ fn alpine_display_wine_notepad_in_the_vm() {
     x.type_into(&w, "typed into Notepad");
     let after = x.changes(&w, &before, "notepad-typed", 300);
     assert_ne!(after.digest, before.digest, "typing showed nothing: {}", notepad.report());
+}
+
+/// fwe's Wine (`FWE_WINE_NATIVE`: a build of `tools/wine/build.py`, CI's
+/// `wine-build` job's) in a display root of `test`'s own, put in its
+/// `/usr/local` by `fwe-fetch wine` as a user's is, and a prefix made in
+/// it (`wineboot`); `None`, the test skipped, where no build is named.
+fn wine_display_root(x: &XServer, test: &str) -> Option<ScratchRoot> {
+    let Some(build) = std::env::var_os("FWE_WINE_NATIVE") else {
+        eprintln!("skipped: set FWE_WINE_NATIVE to a build of tools/wine/build.py");
+        return None;
+    };
+    let root = x11_root(test);
+    let fetched = Command::new("sh")
+        .arg(repo().join("tools/fwe-fetch"))
+        .arg("wine")
+        .arg(&root.0)
+        .env("FWE_WINE", build)
+        .output_alone()
+        .unwrap();
+    assert!(
+        fetched.status.success(),
+        "fwe-fetch wine: {}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let mut boot = wine_on_display(x, &root, &format!("{test}-wineboot"), &["wineboot", "--init"]);
+    let status = boot.exits(600);
+    assert!(status.success(), "wineboot: {status}: {}", boot.report());
+    Some(root)
+}
+
+/// `wine ARGS` natively in display root `root` (`wine_display_root`), as
+/// program `name`, waiting for wineserver to end with it; its calls that
+/// fail are traced, with each `openat` (the GPU's device among them).
+fn wine_on_display(x: &XServer, root: &ScratchRoot, name: &str, args: &[&str]) -> Gui {
+    let words: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+    let script = format!("wine {}; s=$?; wineserver -w; exit $s", words.join(" "));
+    let env = [
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("WINEPREFIX", "/root/.wine"),
+        // No Mono or Gecko to offer to install; Wine's errors, and its
+        // loader's warnings: which module failed to load, and why.
+        ("WINEDLLOVERRIDES", "mscoree,mshtml="),
+        ("WINEDEBUG", "err+all,warn+module,+timestamp,+pid"),
+    ];
+    // busybox by name: `/bin/sh` is an absolute link the host would follow
+    // out of the root.
+    Gui::start_traced(
+        x,
+        name,
+        root,
+        "/bin/busybox",
+        &["sh", "-c", &script],
+        &env,
+        "--strace=failures,openat",
+    )
+}
+
+/// Wine's own Notepad, Minesweeper and Registry Editor, natively through
+/// fwe's Wine and its X11 driver on fwe's display: each window drawn, and
+/// what is typed into Notepad shown.
+#[test]
+fn alpine_display_wine_natively_draws_its_programs() {
+    let Some(x) = display_tests() else { return };
+    let Some(root) = wine_display_root(&x, "wine-native-programs") else { return };
+    let mut notepad = wine_on_display(&x, &root, "wine-notepad", &["notepad"]);
+    let w = x.window(&mut notepad, &["--name", "Notepad"], 300);
+    let before = x.drawn(&w, "wine-notepad-before", 5000, 120);
+    assert!(before.drawn > 5000, "Notepad drew {before:?}: {}", notepad.report());
+    x.settled(&w, "wine-notepad-settled", 60);
+    x.type_into(&w, "typed into Notepad");
+    let after = x.changes(&w, &before, "wine-notepad-typed", 120);
+    assert_ne!(after.digest, before.digest, "typing showed nothing: {}", notepad.report());
+    for (program, title) in [("winemine", "WineMine"), ("regedit", "Registry Editor")] {
+        let name = format!("wine-{program}");
+        let mut gui = wine_on_display(&x, &root, &name, &[program]);
+        let w = x.window(&mut gui, &["--name", title], 300);
+        let shot = x.drawn(&w, &name, 2000, 120);
+        assert!(shot.drawn > 2000, "{title} drew {shot:?}: {}", gui.report());
+    }
+}
+
+/// What a Direct3D translator to Vulkan requires of a device: the
+/// extensions, and the features and properties (by their names in
+/// `vulkaninfo`'s report), each read from its source at the release named.
+struct D3dTranslator {
+    name: &'static str,
+    extensions: &'static [&'static str],
+    features: &'static [&'static str],
+}
+
+/// DXVK 3.2.1 (Direct3D 8 to 11; `src/dxvk/dxvk_device_info.cpp`,
+/// `checkDeviceCompatibility`) and VKD3D-Proton 3.2 (Direct3D 12;
+/// `libs/vkd3d/device.c`, `vkd3d_init_device_caps`). DXVK also requires
+/// Vulkan 1.3.
+const D3D_TRANSLATORS: [D3dTranslator; 2] = [
+    D3dTranslator {
+        name: "DXVK 3.2.1",
+        extensions: &[
+            "VK_KHR_swapchain",
+            "VK_KHR_load_store_op_none",
+            "VK_KHR_maintenance5",
+            "VK_KHR_maintenance6",
+            "VK_EXT_depth_clip_enable",
+            "VK_EXT_robustness2",
+        ],
+        features: &[
+            "depthBiasClamp",
+            "depthClamp",
+            "dualSrcBlend",
+            "fillModeNonSolid",
+            "fragmentStoresAndAtomics",
+            "fullDrawIndexUint32",
+            "geometryShader",
+            "imageCubeArray",
+            "independentBlend",
+            "multiDrawIndirect",
+            "multiViewport",
+            "occlusionQueryPrecise",
+            "robustBufferAccess",
+            "sampleRateShading",
+            "samplerAnisotropy",
+            "shaderClipDistance",
+            "shaderCullDistance",
+            "shaderImageGatherExtended",
+            "shaderInt16",
+            "shaderInt64",
+            "shaderSampledImageArrayDynamicIndexing",
+            "textureCompressionBC",
+            "shaderDrawParameters",
+            "storageBuffer16BitAccess",
+            "bufferDeviceAddress",
+            "descriptorIndexing",
+            "storageBuffer8BitAccess",
+            "shaderInt8",
+            "timelineSemaphore",
+            "uniformBufferStandardLayout",
+            "vulkanMemoryModel",
+            "descriptorBindingSampledImageUpdateAfterBind",
+            "descriptorBindingUpdateUnusedWhilePending",
+            "descriptorBindingPartiallyBound",
+            "hostQueryReset",
+            "runtimeDescriptorArray",
+            "samplerMirrorClampToEdge",
+            "scalarBlockLayout",
+            "inlineUniformBlock",
+            "computeFullSubgroups",
+            "dynamicRendering",
+            "maintenance4",
+            "shaderDemoteToHelperInvocation",
+            "shaderZeroInitializeWorkgroupMemory",
+            "subgroupSizeControl",
+            "synchronization2",
+            "depthClipEnable",
+            "robustBufferAccess2",
+            "nullDescriptor",
+            "maintenance5",
+            "maintenance6",
+        ],
+    },
+    D3dTranslator {
+        name: "VKD3D-Proton 3.2",
+        extensions: &[
+            "VK_KHR_push_descriptor",
+            "VK_EXT_transform_feedback",
+            "VK_EXT_robustness2",
+            "VK_KHR_maintenance5",
+            "VK_KHR_maintenance6",
+        ],
+        features: &[
+            "vertexAttributeInstanceRateDivisor",
+            "vertexAttributeInstanceRateZeroDivisor",
+            "transformFeedbackQueries",
+            "storageTexelBufferOffsetSingleTexelAlignment",
+            "uniformTexelBufferOffsetSingleTexelAlignment",
+            "samplerMirrorClampToEdge",
+            "robustBufferAccess2",
+            "robustImageAccess2",
+            "nullDescriptor",
+            "shaderDrawParameters",
+            "maintenance5",
+            "maintenance6",
+        ],
+    },
+];
+
+/// What each of [`D3D_TRANSLATORS`] lacks of the device `vulkaninfo`'s
+/// full report `info` describes: a line each, `NAME lacks: WHAT...`, and
+/// the device's Vulkan version.
+fn d3d_translators_lack(info: &str) -> String {
+    let mut on = std::collections::HashSet::new();
+    let mut extensions = std::collections::HashSet::new();
+    let mut version = "";
+    for line in info.lines() {
+        let line = line.trim();
+        if let Some((name, value)) = line.split_once(" = ") {
+            let (name, value) = (name.trim(), value.trim());
+            if value == "true" {
+                on.insert(name.to_string());
+            }
+            if name == "apiVersion" && version.is_empty() {
+                version = value;
+            }
+        } else if let Some((name, _)) = line.split_once(" : extension revision") {
+            extensions.insert(name.trim().to_string());
+        }
+    }
+    let mut out = format!("device: Vulkan {version}\n");
+    for t in &D3D_TRANSLATORS {
+        let lacks: Vec<&str> = t
+            .extensions
+            .iter()
+            .filter(|e| !extensions.contains(**e))
+            .chain(t.features.iter().filter(|f| !on.contains(**f)))
+            .copied()
+            .collect();
+        out += &format!("{} lacks: {}\n", t.name, lacks.join(" "));
+    }
+    out
+}
+
+/// Direct3D natively through fwe's Wine, on the Mac's GPU: Wine's
+/// Direct3D (wined3d) draws `guests/windows/d3ddemo.c`'s turning triangle
+/// through Wine's OpenGL, Mesa's Zink and fwe's Vulkan driver; the probe
+/// finds Wine's OpenGL is Zink's on the Mac's GPU, and Direct3D 11 and 12
+/// make devices; the frame read back holds the triangle, its window shows
+/// it turning, and the demo's processes opened the GPU's device. What the
+/// probe finds, and what DXVK and VKD3D-Proton would lack of fwe's driver
+/// (geometry shaders, which Metal has none of, among it), goes to the
+/// test's output (`wine-d3d-probe.out`, `wine-d3d-lacks.out`).
+#[test]
+fn alpine_display_wine_direct3d_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let Some(root) = wine_display_root(&x, "wine-d3d") else { return };
+    run_checked(
+        Command::new("zig")
+            .args(["cc", "-target", "aarch64-windows-gnu", "-O1", "-o"])
+            .arg(root.0.join("tmp/d3ddemo.exe"))
+            .arg(repo().join("guests/windows/d3ddemo.c"))
+            .args(["-ld3d9", "-ld3d11", "-ld3d12", "-ldxgi", "-lopengl32", "-lgdi32"]),
+    );
+    let info = display_output(
+        &x,
+        "wine-d3d-vulkaninfo",
+        &root,
+        &["/usr/bin/vulkaninfo"],
+        &FWE_VULKAN,
+        120,
+    );
+    let lacks = d3d_translators_lack(&info);
+    std::fs::write(display_dir().join("wine-d3d-lacks.out"), &lacks).unwrap();
+    eprintln!("--- what the translators lack of fwe's driver:\n{lacks}");
+    assert!(
+        lacks.lines().any(|l| l.starts_with("DXVK") && l.contains("geometryShader")),
+        "{lacks}"
+    );
+    let mut probe = wine_on_display(&x, &root, "wine-d3d-probe", &["/tmp/d3ddemo.exe", "probe"]);
+    let status = probe.exits(300);
+    let said =
+        std::fs::read_to_string(display_dir().join("wine-d3d-probe.out")).unwrap_or_default();
+    eprintln!("--- the Direct3D probe ({status}):\n{said}");
+    assert!(status.success(), "{}", probe.report());
+    let opengl = said.lines().find(|l| l.starts_with("opengl:")).unwrap_or_default();
+    assert!(opengl.contains("zink") && opengl.contains("Apple"), "not on the GPU:\n{said}");
+    // What docs/linux-on-macos.md says of them (Wine's console ends lines with \r\n).
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    assert!(lines.iter().any(|l| l.starts_with("d3d9: adapter")), "no Direct3D 9:\n{said}");
+    for made in ["d3d11: feature level 9_3", "d3d12: feature level 11_0"] {
+        assert!(lines.contains(&made), "no {made:?}:\n{said}");
+    }
+    let mut demo = wine_on_display(&x, &root, "wine-d3d", &["/tmp/d3ddemo.exe"]);
+    let w = x.window(&mut demo, &["--name", "fwe Direct3D demo"], 300);
+    let first = x.drawn(&w, "wine-d3d-first", 5000, 120);
+    assert!(first.drawn > 5000, "the demo drew {first:?}: {}", demo.report());
+    let next = x.changes(&w, &first, "wine-d3d-next", 30);
+    assert_ne!(next.digest, first.digest, "the triangle did not turn: {}", demo.report());
+    let said = std::fs::read_to_string(display_dir().join("wine-d3d.out")).unwrap_or_default();
+    let back = said.lines().find(|l| l.starts_with("read back:")).unwrap_or_default();
+    let middle = back.rsplit(' ').next().unwrap_or_default();
+    assert!(
+        back.contains("background") && middle != "204060",
+        "the frame read back: {back:?}: {}",
+        demo.report()
+    );
+    let trace = std::fs::read_to_string(display_dir().join("wine-d3d.trace")).unwrap_or_default();
+    let opened = trace.lines().any(|l| l.contains("\"/dev/fwe-gpu\"") && !l.contains(") = -"));
+    assert!(opened, "the GPU's device was not opened: {}", demo.report());
 }
 
 /// Wayland: Weston, drawing on the X display (its X11 back end, Pixman's

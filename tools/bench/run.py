@@ -315,11 +315,13 @@ BUDGETS = {
     # is: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
     # A program linked for 4 KiB pages: held to its 16 KiB counterparts'
-    # budgets. Its program is placed so its data starts a host page of its
+    # budgets but its fork's. Its program is placed so its data starts a host page of its
     # own, its fork child completing no faults (CI measures 2.3x, 2.1x
-    # and 1.9x).
+    # and 1.9x). Its fork copies 110 regions where the 16 KiB one copies
+    # 90 (CI measures 2.0-2.3x, macOS's own time moving 289-363 us from
+    # run to run).
     "mmap+munmap, 4 KiB pages (ns)": 2.5,
-    "fork+exit+wait, 4 KiB pages (us)": 2.2,
+    "fork+exit+wait, 4 KiB pages (us)": 2.4,
     "SIGSEGV handled, 4 KiB pages (us)": 2.0,
     # A small file's life on the disk, held as a call is; and a file used
     # as shared memory there, whose life holds a mapping made and let go
@@ -352,7 +354,7 @@ BUDGETS = {
     # A Windows program through Wine (fwe's build, natively), against the
     # same source built for macOS, each part as the program times it.
     # Where Wine does more than the macOS build, the budget holds what fwe
-    # measures (CI: files 9.7-10.0x, threads 5.0-5.4x, events 2.1-2.2x),
+    # measures (CI: files 9.7-10.0x, threads 5.0-5.4x, events 2.0-2.7x),
     # tightened as fwe gets faster: for each file Wine's server opens it
     # about three times through the prefix's drive link, reads each of
     # the path's names back for `realpath`, passes the descriptor over a
@@ -363,7 +365,7 @@ BUDGETS = {
     "Windows program, compute (ms)": 1.5,
     "Windows program, files (ms)": 12.0,
     "Windows program, threads (ms)": 6.0,
-    "Windows program, events (ms)": 2.5,
+    "Windows program, events (ms)": 3.0,
     "Node.js (s)": 1.5,
     "LuaJIT (s)": 1.5,
     # Code made at run time at work, against the same code run from the

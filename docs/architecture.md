@@ -452,9 +452,13 @@ flowchart TD
   program and its dynamic linker, with their stub space size.
 - **Images:** a mapping of a file's code, and the program and dynamic
   linker fwe's loader loads, are also kept as their pages as preparation
-  left them, in a file beside the record (`prepcache::store_image`), with
-  where their stub regions were (as offsets), the sites each serves and
-  the stubs as written, for the slots the layout names.
+  left them, in a file beside the records (`prepcache::store_image`),
+  with the stubs as written and, after them, the layout: where their stub
+  regions were (as offsets), the sites each serves, and the slots the
+  stubs are for. The file is written aside and moved into place whole, so
+  a process finds an image with its own layout, even where processes
+  preparing the same code at once placed their stub regions apart and
+  each keeps its image ([verify/tla/ImageStore.tla](../verify/tla/ImageStore.tla)).
   A later mapping of the same range of the same file maps the image in
   its place (`Platform::map_image` in `crates/native/src/prepare.rs`;
   the loader's `map_load_image`, its stubs back in the arena), writable,
@@ -3930,6 +3934,10 @@ mark what holds in one backend only.
   it cannot find, and the client draws without shared memory if it can.
 - The GPU is Vulkan through fwe's driver, OpenGL through Mesa's Zink on
   it.
+- Geometry shaders and cull distances are not offered (Metal has none),
+  so Zink's OpenGL stops short of 3.2, Wine's Direct3D 11 makes devices
+  at feature level 9_3 at most, and DXVK and VKD3D-Proton do not start
+  ([Wine](linux-on-macos.md#wine)).
 - The GPU's window systems are X11's (xcb and Xlib surfaces, of 24- and
   32-bit windows) and Wayland's, of B8G8R8A8 images, each frame copied
   to the X server or a shared memory buffer.
