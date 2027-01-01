@@ -13,11 +13,11 @@
 //! cache, shared by every process, and none is written or copied. The
 //! image also holds the stubs preparation wrote for it, which the mapping
 //! copies, writing afresh only those that differ from one mapping to
-//! another (the backend says which).
+//! another (the backend says which), and where they go, in the same file.
 //!
-//! An entry is a file in fwe's private directory named by a hash of its
-//! key, and holds the key itself, so a hash shared by two keys finds
-//! nothing. A file changed in place keeps its identity only if its size
+//! An entry, or an image, is a file in fwe's private directory named by a
+//! hash of its key, and holds the key itself, so a hash shared by two keys
+//! finds nothing. A file changed in place keeps its identity only if its size
 //! and modification time stay too; the preparation's own check of every
 //! word it changes catches the rest.
 
@@ -138,32 +138,56 @@ pub fn image_key(id: FileId, offset: u64, len: u64) -> Vec<u8> {
 
 /// Keep `image`, a mapping's pages as preparation left them, and `layout`
 /// (where its stubs go, see the backend) under `key`: the image, its parts
-/// one after another (its pages, then what else the layout names in it), in
-/// a file of its own beside the entry, which a later mapping maps in place
-/// of the program's file, its pages shared through the host's cache. The
-/// image is written first, so an entry found has its image whole.
+/// one after another (its pages, then what else the layout names in it),
+/// then the key and the layout, then their length, in one file beside the
+/// entries, which a later mapping maps in place of the program's file, its
+/// pages shared through the host's cache. One file, written aside and
+/// moved into place: a reader finds a whole image with the layout written
+/// for it, or none, while processes preparing the same code at once each
+/// keep theirs, whose stubs can lie elsewhere (verify/tla/ImageStore.tla).
 pub fn store_image(key: &[u8], layout: &[u8], image: &[&[u8]]) {
     use std::io::Write;
     let Some(path) = image_path(key) else { return };
+    let mut e = Enc::new();
+    e.bytes(key);
+    e.bytes(layout);
+    let tail = e.into_bytes();
     let tmp = [&path[..], format!(".{}", crate::host::pid()).as_bytes()].concat();
     let (tmp, path) = (std::ffi::OsStr::from_bytes(&tmp), std::ffi::OsStr::from_bytes(&path));
-    let written = std::fs::File::create(tmp)
-        .and_then(|mut f| image.iter().try_for_each(|part| f.write_all(part)));
+    let written = std::fs::File::create(tmp).and_then(|mut f| {
+        image.iter().try_for_each(|part| f.write_all(part))?;
+        f.write_all(&tail)?;
+        f.write_all(&(tail.len() as u64).to_le_bytes())
+    });
     if written.is_err() || std::fs::rename(tmp, path).is_err() {
         let _ = std::fs::remove_file(tmp);
-        return;
     }
-    store(key, layout);
 }
 
 /// The layout and image kept under `key`, the image open for mapping, and
-/// the image's length, if both are there.
+/// the length of its parts, if there is one.
 pub fn open_image(key: &[u8]) -> Option<(Vec<u8>, std::fs::File, u64)> {
-    let layout = load(key)?;
     let path = image_path(key)?;
     let f = std::fs::File::open(std::ffi::OsStr::from_bytes(&path)).ok()?;
-    let len = f.metadata().ok()?.len();
-    Some((layout, f, len))
+    let (k, layout, len) = image_tail(&f)?;
+    (k == key).then_some((layout, f, len))
+}
+
+/// What [`store_image`] wrote after an image's parts: its key, its layout,
+/// and the parts' length.
+fn image_tail(f: &std::fs::File) -> Option<(Vec<u8>, Vec<u8>, u64)> {
+    use std::os::unix::fs::FileExt;
+    let size = f.metadata().ok()?.len();
+    let mut n = [0u8; 8];
+    f.read_exact_at(&mut n, size.checked_sub(8)?).ok()?;
+    let n = u64::from_le_bytes(n);
+    let len = size.checked_sub(8)?.checked_sub(n)?;
+    let mut tail = vec![0u8; usize::try_from(n).ok()?];
+    f.read_exact_at(&mut tail, len).ok()?;
+    let mut d = Dec::new(&tail);
+    let (k, layout) = (d.bytes(), d.bytes());
+    d.finish().ok()?;
+    Some((k, layout, len))
 }
 
 fn image_path(key: &[u8]) -> Option<Vec<u8>> {
@@ -200,48 +224,39 @@ fn path_of(key: &[u8]) -> Option<Vec<u8>> {
     Some([&d[..], name.as_bytes()].concat())
 }
 
-/// Remove the entries made more than `age` ago (their files might be gone
-/// or changed; one still in use is made again), and at once each image
-/// whose file is gone or changed: an image is as large as the code it
-/// holds, and a fresh copy of a library (a test's root, a container's
-/// layer) is a file of its own.
+/// Remove the entries and images made more than `age` ago (their files
+/// might be gone or changed; one still in use is made again), and at once
+/// each image whose file is gone or changed: an image is as large as the
+/// code it holds, and a fresh copy of a library (a test's root, a
+/// container's layer) is a file of its own.
 pub fn collect(age: std::time::Duration) {
     let Some(d) = dir() else { return };
     let Ok(entries) = std::fs::read_dir(std::ffi::OsStr::from_bytes(&d)) else { return };
     for e in entries.flatten() {
         let path = e.path();
-        if path.extension().is_some_and(|x| x == "img") {
-            // With its entry.
-            continue;
-        }
         let old = e
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_none_or(|a| a > age);
-        let image = std::fs::read(&path).ok().and_then(|data| image_source(&data));
-        if old || image.is_some_and(|id| !id.exists()) {
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(path.with_extension("img"));
-        }
-    }
-    // Images whose entry is gone.
-    let Ok(entries) = std::fs::read_dir(std::ffi::OsStr::from_bytes(&d)) else { return };
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.extension().is_some_and(|x| x == "img") && !path.with_extension("").exists() {
+        let gone = || {
+            path.extension().is_some_and(|x| x == "img")
+                && std::fs::File::open(&path)
+                    .ok()
+                    .and_then(|f| image_tail(&f))
+                    .and_then(|(key, ..)| image_source(&key))
+                    .is_some_and(|id| !id.exists())
+        };
+        if old || gone() {
             let _ = std::fs::remove_file(&path);
         }
     }
 }
 
-/// The file an image entry (as [`store`] wrote it) was made from, if the
-/// entry is an image's.
-fn image_source(entry: &[u8]) -> Option<FileId> {
-    let mut d = Dec::new(entry);
-    let key = d.bytes();
-    let mut k = Dec::new(&key);
+/// The file image key `key` ([`image_key`]) names, if it is an image's.
+fn image_source(key: &[u8]) -> Option<FileId> {
+    let mut k = Dec::new(key);
     if k.bytes() != b"image" {
         return None;
     }
@@ -375,7 +390,7 @@ mod tests {
     use super::*;
 
     /// An image is found while its file is there unchanged, and the
-    /// collector removes it, image and entry, once the file is gone.
+    /// collector removes it once the file is gone.
     #[test]
     fn an_image_goes_with_its_file() {
         let src = std::env::temp_dir().join(format!("fwe-image-src-{}", std::process::id()));
@@ -395,5 +410,34 @@ mod tests {
         assert!(
             !std::path::Path::new(std::ffi::OsStr::from_bytes(&image_path(&key).unwrap())).exists()
         );
+    }
+
+    /// An image kept again, as another process preparing the same code
+    /// keeps its own, replaces the one there whole: its pages, stubs and
+    /// layout are found together, never one process's pages with
+    /// another's layout.
+    #[test]
+    fn an_image_kept_again_is_found_with_its_own_layout() {
+        let src = std::env::temp_dir().join(format!("fwe-image-again-{}", std::process::id()));
+        std::fs::write(&src, [7u8; 4096]).unwrap();
+        let f = std::fs::File::open(&src).unwrap();
+        let id = FileId::of_fd(std::os::fd::AsRawFd::as_raw_fd(&f)).unwrap();
+        let key = image_key(id, 0, 4096);
+        let found = || {
+            use std::os::unix::fs::FileExt;
+            let (layout, file, len) = open_image(&key).unwrap();
+            let mut first = [0u8; 1];
+            file.read_exact_at(&mut first, 0).unwrap();
+            (layout, first[0], len)
+        };
+        store_image(&key, b"first's", &[&[1u8; 4096], &[1u8; 8]]);
+        assert_eq!(found(), (b"first's".to_vec(), 1, 4104));
+        store_image(&key, b"second's", &[&[2u8; 4096], &[2u8; 16]]);
+        assert_eq!(found(), (b"second's".to_vec(), 2, 4112));
+        // Another key's image is not this one's.
+        let other = image_key(id, 4096, 4096);
+        assert!(open_image(&other).is_none());
+        let _ = std::fs::remove_file(std::ffi::OsStr::from_bytes(&image_path(&key).unwrap()));
+        std::fs::remove_file(&src).unwrap();
     }
 }
