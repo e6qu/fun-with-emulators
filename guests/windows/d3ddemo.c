@@ -110,7 +110,7 @@ static void probe(void) {
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
                                    D3D11_SDK_VERSION, &d11, &level, NULL);
     if (SUCCEEDED(hr)) {
-        printf("d3d11: feature level %x_%x\n", level >> 12, (level >> 8) & 0xf);
+        printf("d3d11: feature level %d_%d\n", level >> 12, (level >> 8) & 0xf);
         ID3D11Device_Release(d11);
     } else {
         printf("d3d11: failed %#lx\n", (unsigned long)hr);
@@ -124,7 +124,7 @@ static void probe(void) {
         if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(d12, D3D12_FEATURE_FEATURE_LEVELS, &have,
                                                        sizeof have))) {
             level = have.MaxSupportedFeatureLevel;
-            printf("d3d12: feature level %x_%x\n", level >> 12, (level >> 8) & 0xf);
+            printf("d3d12: feature level %d_%d\n", level >> 12, (level >> 8) & 0xf);
         } else {
             printf("d3d12: device made, its feature levels not told\n");
         }

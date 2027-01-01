@@ -16713,7 +16713,8 @@ fn alpine_display_wine_direct3d_on_the_gpu() {
     assert!(status.success(), "{}", probe.report());
     let opengl = said.lines().find(|l| l.starts_with("opengl:")).unwrap_or_default();
     assert!(opengl.contains("zink") && opengl.contains("Apple"), "not on the GPU:\n{said}");
-    for made in ["d3d9: adapter", "d3d11: feature level", "d3d12: feature level"] {
+    // What docs/linux-on-macos.md says of them.
+    for made in ["d3d9: adapter", "d3d11: feature level 9_3\n", "d3d12: feature level 11_0\n"] {
         assert!(said.contains(made), "no {made:?}:\n{said}");
     }
     let mut demo = wine_on_display(&x, &root, "wine-d3d", &["/tmp/d3ddemo.exe"]);

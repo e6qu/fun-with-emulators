@@ -848,8 +848,10 @@ Alpine's arm64 Wine 11 under `fwe --vm` (in CI on the software stand-in
 for Hypervisor.framework). `wineboot` makes a prefix, `wine cmd /c` runs
 a batch command, and a C program built for ARM64 Windows writes, reads
 and deletes a file, runs threads, has an exception taken by a vectored
-handler, and starts itself as a child process. Through Alpine's Wine,
-Notepad draws on fwe's display and takes what is typed into it.
+handler, and starts itself as a child process. Through fwe's Wine,
+Notepad, WineMine and `regedit` draw on fwe's display, Notepad taking
+what is typed into it, and a Direct3D 9 program draws on the Mac's GPU;
+through Alpine's Wine in the VM, Notepad draws and takes keys too.
 
 - **Which Wine:** fwe runs only arm64 Linux code, so an arm64 Wine, which
   runs Windows programs built for ARM64. x86 or x64 Windows programs need
@@ -908,6 +910,22 @@ Notepad draws on fwe's display and takes what is typed into it.
   depends on them: fwe's X11 driver links libX11 and libXext, and loads
   the rest by name); console programs need none of them. Sound goes
   through Wine's PulseAudio driver (`libpulse`) to fwe's sound server.
+- **Direct3D:** Wine's own Direct3D 9 and 11 (wined3d) draw through
+  Wine's OpenGL, which is Mesa's Zink on fwe's Vulkan driver, on the
+  Mac's GPU, with Mesa's OpenGL libraries installed (`mesa-gl`,
+  `mesa-dri-gallium`). Zink there gives OpenGL 3.1: Metal has no geometry
+  shaders, which OpenGL 3.2 and Direct3D's feature levels from 10_0 need,
+  so Direct3D 11 makes devices at feature level 9_3 at most, and
+  Direct3D 9 and DXGI name the adapter a GeForce 6800
+  (wined3d's pick for a renderer it does not know, by what it offers).
+  Direct3D 12 goes through Wine's vkd3d to fwe's Vulkan driver
+  (`vulkan-loader`), at feature level 11_0. DXVK and VKD3D-Proton, which
+  put Direct3D on Vulkan for Wine on Linux, do not start: DXVK 3.2.1 needs
+  geometry shaders and cull distances, which no Mac's GPU has, and on
+  CI's Mac (Apple's virtual GPU) fwe's driver also lacks what DXVK needs
+  of depth clip control (`VK_EXT_depth_clip_enable`) and
+  `robustBufferAccess2`, and what VKD3D-Proton 3.2 needs of single-texel
+  alignment of texel buffer offsets and `robustBufferAccess2`.
 
 ## Linux to macOS
 

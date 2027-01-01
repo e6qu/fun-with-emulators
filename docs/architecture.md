@@ -3930,6 +3930,10 @@ mark what holds in one backend only.
   it cannot find, and the client draws without shared memory if it can.
 - The GPU is Vulkan through fwe's driver, OpenGL through Mesa's Zink on
   it.
+- Geometry shaders and cull distances are not offered (Metal has none),
+  so Zink's OpenGL stops short of 3.2, Wine's Direct3D 11 makes devices
+  at feature level 9_3 at most, and DXVK and VKD3D-Proton do not start
+  ([Wine](linux-on-macos.md#wine)).
 - The GPU's window systems are X11's (xcb and Xlib surfaces, of 24- and
   32-bit windows) and Wayland's, of B8G8R8A8 images, each frame copied
   to the X server or a shared memory buffer.

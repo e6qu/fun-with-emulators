@@ -18,7 +18,7 @@ in [README.md](README.md#status); the current limitations, in
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
 | M6 Native speed and coverage | Done |
-| M7 Graphical programs and sandboxes | PRs 1, 2, 3, 5, 6 and 7 done; 4 left |
+| M7 Graphical programs and sandboxes | Done |
 | M8 Virtual networking | Done |
 
 ## Done
@@ -87,6 +87,12 @@ in [README.md](README.md#status); the current limitations, in
 - **M7 PR 3 — Browsers and application frameworks:** Chromium and
   Firefox with their sandboxes, Electron, VS Code, Zed, Tauri and Wails
   apps, benchmarked against their macOS builds.
+- **M7 PR 4 — Graphical Wine:** Wine's Notepad, Minesweeper and
+  `regedit` natively through fwe's Wine and its X11 driver on fwe's
+  display, a Direct3D 9 demo on the GPU through Wine's OpenGL on Zink;
+  Direct3D 11 at feature level 9_3, Direct3D 12 through vkd3d at 11_0;
+  DXVK needs geometry shaders, which Metal has none of
+  ([docs/linux-on-macos.md](docs/linux-on-macos.md#wine)).
 - **M7 PR 5 — gVisor:** Podman runs containers in `runsc`, natively in
   its 16 KiB-page port and upstream in the VM (`fwe --gvisor`).
 - **M7 PR 6 — Applications on the GPU, on fwe's display:** `fwe-display`
@@ -196,21 +202,6 @@ Held in CI against the same work natively on the same runner
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
 
-### M7 — Graphical programs and sandboxes
-
-#### PR 4 — Graphical Wine
-
-Natively, with fwe's Wine (the VM has no GPU).
-
-- [ ] **Direct3D's way to the GPU chosen by a probe:** what DXVK and
-  VKD3D-Proton need of Vulkan against what MoltenVK has; fwe's driver
-  gives what they lack, or Direct3D goes through Wine's OpenGL 3 on Zink.
-- [ ] Wine's Notepad, Minesweeper and `regedit`, and a Direct3D demo,
-  natively through Wine's X11 driver, the demo on the GPU.
-
-**Done when:** they draw in CI, the demo on the GPU, and the probe's
-findings are in the docs.
-
 ## Not planned for 1.0
 
 Calls for these are refused (`ENOSYS`, `EINVAL` or `EPERM`) unless noted,
@@ -241,6 +232,9 @@ so programs that probe for them fall back.
 - **CPU affinity:** accepted, pins nothing.
 - **x86 binaries,** Linux or Windows.
 - **The GPU in the VM:** the VM runs only programs linked below 4 GiB.
+- **Geometry shaders and cull distances on the GPU:** Metal has none, and
+  emulating them takes compute passes before each draw; Direct3D's
+  feature levels from 10_0, DXVK and VKD3D-Proton need them.
 - **kselftests and gVisor's suite as gates:** LTP is the gate.
 - **A cache of the Mac's own directories:** Mac programs change them
   behind fwe's back and a kqueue watch reports a change only after it, so

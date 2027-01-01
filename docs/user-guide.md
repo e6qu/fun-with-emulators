@@ -670,6 +670,10 @@ that lacks it, and `--strace` names it.
 - **ALSA's devices** (`/dev/snd`): ALSA's programs play only through
   ALSA's PulseAudio plugin ([Sound](#sound)).
 - **The GPU in the VM**: a program in the VM has no GPU.
+- **Geometry shaders** (the Mac's GPU has none): OpenGL 3.2 and later,
+  Windows programs that need Direct3D 10 or 11 at feature level 10_0 or
+  above, and DXVK and VKD3D-Proton do not run
+  ([Wine](linux-on-macos.md#wine)).
 - **Programs for other processors** (x86-64, x86 Windows programs): `fwe`
   runs arm64 code only.
 - **Raw IP sockets** (`SOCK_RAW`, as `traceroute` and packet tools open
