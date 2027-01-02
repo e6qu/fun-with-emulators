@@ -214,6 +214,10 @@ std::thread_local! {
 
 /// Descriptor `fd` is closed or made anew: what it was is forgotten.
 pub fn changed(fd: i32) {
+    // TEMP-FIFO-DEBUG
+    if !cfg!(test) {
+        debug_dump(fd);
+    }
     if let Some(i) = usize::try_from(fd).ok().filter(|&i| i < KINDS.len()) {
         let _ = KINDS[i]
             .try_update(SeqCst, SeqCst, |v| Some((v & !KIND | UNKNOWN).wrapping_add(CHANGED)));
@@ -278,7 +282,13 @@ impl Reading {
         if let Some((w, fd, key)) = self.0.take() {
             if r <= 0 {
                 // TEMP-FIFO-DEBUG
-                eprintln!("[fifo-debug] pid {} read fd {fd} ended {r}", crate::host::pid().get());
+                eprintln!(
+                    "[fifo-debug] pid {} read fd {fd} ended {r} at {}",
+                    crate::host::pid().get(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_micros() % 100_000_000)
+                );
             }
             if r <= 0 {
                 restore(fd, key);
@@ -443,21 +453,66 @@ pub fn probe(fd: i32) -> Probe {
     let before = key.map(|k| counts()[k.slot].load(SeqCst));
     let busy = key.is_some_and(|k| under_way(fd, k));
     let moved = || key.map(|k| counts()[k.slot].load(SeqCst)) != before;
+    // TEMP-FIFO-DEBUG
+    let note = |r: Probe, readable: bool, waiting: i32| {
+        let pids: Vec<u64> = key.map_or(Vec::new(), |k| {
+            entries().iter().map(|w| w.load(SeqCst)).filter(|v| v >> 32 == k.tag()).collect()
+        });
+        debug_probe(
+            fd,
+            format!(
+                "{r:?} busy {busy} moved {} readable {readable} waiting {waiting} entries {pids:x?} count {:?}",
+                moved(),
+                key.map(|k| counts()[k.slot].load(SeqCst))
+            ),
+        );
+        r
+    };
     if !readable(fd) {
-        return if busy || moved() { Probe::Unsure } else { Probe::Nothing };
+        return note(if busy || moved() { Probe::Unsure } else { Probe::Nothing }, false, 0);
     }
     let mut waiting: libc::c_int = 0;
     // SAFETY: [ffi] a valid out-parameter.
     if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut waiting) } == 0 && waiting > 0 {
-        return Probe::Data;
+        return note(Probe::Data, true, waiting);
     }
     // Readable with nothing to read: end-of-file, the writers gone, unless a
     // read under way, or started since the first look, took the data
     // `select` found.
     if busy || moved() {
-        return Probe::Unsure;
+        return note(Probe::Unsure, true, waiting);
     }
-    Probe::HungUp
+    note(Probe::HungUp, true, waiting)
+}
+
+// TEMP-FIFO-DEBUG: the last probes of each descriptor, told as it closes.
+// fork: debug only, taken briefly; a child of a fork as it is held waits.
+static DEBUG_PROBES: std::sync::Mutex<Vec<(i32, String)>> = std::sync::Mutex::new(Vec::new());
+
+// TEMP-FIFO-DEBUG
+fn debug_probe(fd: i32, line: String) {
+    let mut v = DEBUG_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() % 100_000_000);
+    v.push((fd, format!("{at} {line}")));
+    let n = v.iter().filter(|(f, _)| *f == fd).count();
+    if n > 40
+        && let Some(i) = v.iter().position(|(f, _)| *f == fd)
+    {
+        v.remove(i);
+    }
+}
+
+// TEMP-FIFO-DEBUG
+fn debug_dump(fd: i32) {
+    let mut v = DEBUG_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.iter().any(|(f, _)| *f == fd) {
+        for (_, l) in v.iter().filter(|(f, _)| *f == fd) {
+            eprintln!("[fifo-debug] pid {} fd {fd} probe {l}", crate::host::pid().get());
+        }
+        v.retain(|(f, _)| *f != fd);
+    }
 }
 
 /// Whether `select` finds `fd` readable now.
