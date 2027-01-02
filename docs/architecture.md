@@ -2150,7 +2150,8 @@ and of the cgroup tree.
   an end marked since by one put back, for writers gone before it, as
   Linux does: it waits for a writer unless one of fwe's opened the FIFO
   since (fwe's opens to write are numbered in the same table). Before it
-  waits it marks the end itself; let through by another reader's marking
+  waits it marks the end itself and looks again for a writer that came;
+  let through by another reader's marking
   (a writer's open, as any other), the end marked and no writer of fwe's
   since, it waits again. A reader opened with `O_NONBLOCK` while no
   writer is there is not hung up until a look finds one there or a writer

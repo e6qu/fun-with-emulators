@@ -4878,7 +4878,7 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
     let looked = seen.as_ref().is_some_and(|s| came_before(s.as_raw_fd()));
     #[cfg(not(target_os = "macos"))]
     let looked = false;
-    let already = early >= 0 && (looked || came_before(early));
+    let mut already = early >= 0 && (looked || came_before(early));
     // The reader end above stands in for the one opened to look.
     #[cfg(target_os = "macos")]
     drop(seen);
@@ -4897,6 +4897,12 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
             crate::fifo::put_back(early);
         }
         loop {
+            // One that came and went as the end was put back, or as the
+            // open waited again, is looked for as it begins to wait.
+            if came_before(early) {
+                already = true;
+                break;
+            }
             // A reader's open let through by a writer of fwe's that put back
             // the end, the writers gone again, waits again: on Linux it waits
             // on.

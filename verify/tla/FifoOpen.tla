@@ -27,11 +27,12 @@
 (* that let it through, as Linux's open would: not what was there as the   *)
 (* first end opened, of writers gone before it, nor an end put back since, *)
 (* unless a writer's open was made since. Else it puts back the end        *)
-(* itself, so that it is marked if no writer is there, notes the opens     *)
-(* made, the ends put back and whether the end is marked (no data), and   *)
-(* waits in the host's open, which returns at once if a writer is there.   *)
-(* Let through, it marked as it began, one put back since, no writer's     *)
-(* open under way or made since and no data waiting, it waits again.       *)
+(* itself, so that it is marked if no writer is there, and looks again   *)
+(* for one that came; if none, it notes the opens made, the ends put back  *)
+(* and whether the end is marked (no data), and waits in the host's open,  *)
+(* which returns at once if a writer is there. Let through, it marked as   *)
+(* it began, one put back since, no writer's open under way or made since, *)
+(* no data waiting and none come, it waits again.                          *)
 (* (The check before the wait and the wait are one step here: a writer    *)
 (* that comes and goes between them is one the host's open misses, as      *)
 (* fwe's open of a FIFO always has.)                                       *)
@@ -270,18 +271,22 @@ Waits ==
 
 BKeeps == UNCHANGED <<noted, found, restoredFirst, restoringFirst, metWriter, wCameDuring>>
 
-(* A writer that came and went (`FirstEnd::came`), or on to the wait.      *)
+(* A writer that came and went since its first end opened                 *)
+(* (`FirstEnd::came`).                                                     *)
+Came ==
+    LET made == lastOpened > noted
+        moved == restoringFirst \/ restoring > 0 \/ restored # restoredFirst
+    IN IF Discount
+       THEN \/ Data /\ (~found \/ made)
+            \/ HungUp /\ (made \/ (~found /\ ~moved))
+       ELSE Data \/ HungUp
+
+(* One came and went, or on to the wait.                                   *)
 BCheck ==
     /\ b = "first"
-    /\ LET made == lastOpened > noted
-           moved == restoringFirst \/ restoring > 0 \/ restored # restoredFirst
-           came == IF Discount
-                   THEN \/ Data /\ (~found \/ made)
-                        \/ HungUp /\ (made \/ (~found /\ ~moved))
-                   ELSE Data \/ HungUp
-       IN IF came
-          THEN Returns
-          ELSE /\ b' = "own1" /\ UNCHANGED bFalse
+    /\ IF Came
+       THEN Returns
+       ELSE /\ b' = "own1" /\ UNCHANGED bFalse
     /\ UNCHANGED <<writers, eof, data, w, wrote, opened, lastOpened, wOpening, h, hReads,
                    restoring, restored, bWoken>>
     /\ UNCHANGED <<writerSnap, restoredSnap, eligible, looseWait>> /\ BKeeps
@@ -302,9 +307,14 @@ BOwnClose ==
     /\ UNCHANGED <<writerSnap, restoredSnap, eligible, looseWait, bFalse>> /\ BKeeps
     /\ UNCHANGED NVars
 
+(* Looked for again as it begins to wait: one that came and went meanwhile *)
+(* (as it put back the end) lets it through.                               *)
 BSnap ==
     /\ b = "snap"
-    /\ Waits
+    /\ IF Came
+       THEN /\ Returns
+            /\ UNCHANGED <<writerSnap, restoredSnap, eligible, looseWait, bWoken>>
+       ELSE Waits
     /\ UNCHANGED <<writers, eof, data, w, wrote, opened, lastOpened, wOpening, h, hReads,
                    restoring, restored>>
     /\ BKeeps /\ UNCHANGED NVars
@@ -325,7 +335,7 @@ BDecide ==
                       /\ (restoring > 0 \/ restored # restoredSnap)
                       /\ ~(wOpening \/ lastOpened > writerSnap)
                       /\ ~Data
-       IN IF through
+       IN IF through /\ ~Came
           THEN Waits
           ELSE /\ Returns
                /\ UNCHANGED <<writerSnap, restoredSnap, eligible, looseWait, bWoken>>
