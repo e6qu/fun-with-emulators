@@ -2123,13 +2123,20 @@ and of the cgroup tree.
   them (reading nothing), reporting `POLLHUP` once the buffered data is
   read (once to an edge-triggered or one-shot `epoll` entry). `select`
   finds data and the writers' going alike, and the bytes waiting tell
-  them apart: a read through the descriptor that overlaps the two looks,
-  by any thread of the process, leaves the probe unsure, and the next
-  slice looks again. A read through another process's descriptor of the
-  FIFO is not counted, and one that takes the data between the looks
-  makes the probe report a hang-up with the writers still there; a read
-  that then finds nothing (`EAGAIN`) lets an edge-triggered entry take
-  the writers' real going as news (verify/tla/FifoHangUp.tla). Each slice
+  them apart. A read of the FIFO that overlaps the two looks, by any
+  thread of any fwe process, leaves the probe unsure, and the next slice
+  looks again: each read of a named FIFO is under way in an entry of a
+  table every fwe process of the user maps (its process and the FIFO's
+  slot, of 256 its device and inode pick), and raises the slot's count of
+  reads as it starts. An entry whose process has ended or is a zombie is
+  freed by the probe that finds it. A read asks the host whether its
+  descriptor is a named FIFO's once for each file at the number (`close`,
+  and each call that makes the number, forget it), and again on each read
+  of a FIFO. A read by a process that is not fwe's is not counted, and one
+  that takes the data between the looks makes the probe report a hang-up
+  with the writers still there; a read that then finds nothing (`EAGAIN`)
+  lets an edge-triggered entry take the writers' real going as news
+  (verify/tla/FifoHangUp.tla). Each slice
   is an ordinary wait, which a signal ends and which moves a signal
   blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
   going the host reports, is told from a named FIFO by its `fstat` (the
@@ -3633,6 +3640,14 @@ mark what holds in one backend only.
   two processes into a pipe sharing it are each held to the room one of
   them sees, and `splice`, `tee` and `vmsplice` into it count its room in
   bytes, not page buffers.
+- A named FIFO's hang-up ([FIFOs](#pipes-and-copying)): a process that
+  is not fwe's taking its data as a probe looks can make `poll` and
+  `epoll` report a hang-up with the writers still there. A reader killed
+  from outside fwe (a host `kill -9`) as it reads, whose pid a process
+  that is not fwe's takes before a probe of the FIFO looks, leaves the
+  hang-up unreported while that process lives. The 513th read of named
+  FIFOs under way at once, in all of a user's fwe processes, waits for
+  one to end.
 - `tee` needs a write end of its input pipe (`EINVAL` otherwise).
 - Without a write end of its input pipe, `splice` from a pipe to a file or
   waiting socket that a signal or error cuts short loses what it took and

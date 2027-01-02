@@ -1002,12 +1002,14 @@ fn publish_list(mut published: std::sync::MutexGuard<'_, i32>, me: i32) {
 
 /// What host process `pid` (this one, or a parent's child, just forked and
 /// waiting to go on) shows of its threads is none an earlier process of
-/// its number left: one thread, no list, no robust lists or names, no end.
-/// A parent does it for its child where every page it touches is mapped,
-/// of which each is a fault in the child.
+/// its number left: one thread, no list, no robust lists or names, no end,
+/// no read of a FIFO under way ([`crate::fifo::left_by`]). A parent does it
+/// for its child where every page it touches is mapped, of which each is a
+/// fault in the child.
 pub fn clear_left_for(pid: crate::ids::HostPid) {
     use crate::procstore::Kind;
     crate::procreg::forget_end(pid);
+    crate::fifo::left_by(pid);
     crate::procstore::set_threads_of(pid, 1);
     for kind in [Kind::Threads, Kind::Robust, Kind::ThreadNames] {
         crate::procstore::clear_for(kind, pid);
