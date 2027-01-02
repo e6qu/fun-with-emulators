@@ -232,6 +232,8 @@ pub fn made(fds: &[i32]) {
         if fd == waiting
             && let Some(w) = usize::try_from(fd).ok().and_then(|i| WAITING_FOR_WRITER.get(i))
         {
+            // TEMP-FIFO-DEBUG
+            eprintln!("[fifo-debug] pid {} fd {fd} waits for a writer", crate::host::pid().get());
             w.store(writers + 1, SeqCst);
         }
     }
@@ -275,6 +277,10 @@ impl Reading {
     pub fn ended(mut self, r: i64) {
         if let Some((w, fd, key)) = self.0.take() {
             if r <= 0 {
+                // TEMP-FIFO-DEBUG
+                eprintln!("[fifo-debug] pid {} read fd {fd} ended {r}", crate::host::pid().get());
+            }
+            if r <= 0 {
                 restore(fd, key);
             } else if let Some(waits) =
                 usize::try_from(fd).ok().and_then(|i| WAITING_FOR_WRITER.get(i))
@@ -288,7 +294,12 @@ impl Reading {
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        if let Some((w, _, _)) = self.0 {
+        if let Some((w, fd, _)) = self.0 {
+            // TEMP-FIFO-DEBUG
+            eprintln!(
+                "[fifo-debug] pid {} read fd {fd} dropped without its result",
+                crate::host::pid().get()
+            );
             w.store(0, SeqCst);
         }
     }
@@ -336,9 +347,19 @@ fn restore(fd: i32, key: Key) {
                 libc::O_WRONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
+        // TEMP-FIFO-DEBUG
+        let e = crate::host::last_errno().raw();
+        eprintln!(
+            "[fifo-debug] pid {} restore fd {fd} slot {} open {w} errno {e}",
+            crate::host::pid().get(),
+            key.slot
+        );
         if w >= 0 {
             crate::host::sys::close(w);
         }
+    } else {
+        // TEMP-FIFO-DEBUG
+        eprintln!("[fifo-debug] pid {} restore fd {fd}: no path", crate::host::pid().get());
     }
     restored()[key.slot].fetch_add(1, SeqCst);
     restoring()[key.slot].fetch_sub(1, SeqCst);
@@ -582,6 +603,12 @@ impl Drop for WriterOpening {
         if let Some(k) = self.0 {
             let n = opened().fetch_add(1, SeqCst) + 1;
             last_opened()[k.slot].fetch_max(n, SeqCst);
+            // TEMP-FIFO-DEBUG
+            eprintln!(
+                "[fifo-debug] pid {} writer opened slot {} n {n}",
+                crate::host::pid().get(),
+                k.slot
+            );
             opening()[k.slot].fetch_sub(1, SeqCst);
         }
     }
@@ -626,7 +653,15 @@ pub fn opened_for_reading(fd: i32, st: &libc::stat, flags: u64) {
     // open: no writer need be there. A read under way, which leaves the
     // probe unsure, waits only with a writer there: a read of a FIFO with
     // none returns at once.)
-    if probe(fd) == Probe::HungUp || restoring_now(key) {
+    let found = probe(fd);
+    // TEMP-FIFO-DEBUG
+    eprintln!(
+        "[fifo-debug] pid {} nonblocking reader fd {fd} slot {} probe {found:?} restoring {} writers {writers}",
+        crate::host::pid().get(),
+        key.slot,
+        restoring_now(key)
+    );
+    if found == Probe::HungUp || restoring_now(key) {
         OPENED_WAITING.with(|o| o.set((fd, writers)));
     }
 }
@@ -664,6 +699,11 @@ pub fn hang_up(fd: i32) -> Option<bool> {
             Probe::HungUp | Probe::Unsure => false,
         };
         if there || writers_made_since(fd, v - 1) {
+            // TEMP-FIFO-DEBUG
+            eprintln!(
+                "[fifo-debug] pid {} fd {fd} let go: found {found:?}",
+                crate::host::pid().get()
+            );
             w.store(0, SeqCst);
         } else {
             return if found == Probe::Unsure { None } else { Some(false) };
@@ -1083,5 +1123,122 @@ mod tests {
         assert!(!first.came(r), "an end put back");
         crate::host::sys::close(r);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another process taking a FIFO's data as it comes (its reads told),
+    /// a writer of fwe's writing it, and a reader opened with `O_NONBLOCK`
+    /// looking on, opened before either (no writer there) or once the
+    /// writer writes (the taker's reads under way): no hang-up while the
+    /// writer is there, then the hang-up once it has gone and the taker
+    /// has read the end.
+    #[test]
+    fn a_reader_looking_on_sees_a_taker_read_the_end() {
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "a_reader_looking_on_sees_a_taker_read_the_end",
+        ) {
+            return;
+        }
+        for first in [true, false] {
+            let dir =
+                std::env::temp_dir().join(format!("fwe-fifo-taker-{first}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = path_in(&dir);
+            let _ = crate::host::pid();
+            let _ = writers_before();
+            let (mut wrote, mut seen, mut writing) = ([0i32; 2], [0i32; 2], [0i32; 2]);
+            let open_mine = || {
+                // SAFETY: [ffi] plain host calls on the test's own FIFO.
+                let mine = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+                let mut st: libc::stat = crate::host::sys::zeroed();
+                assert_eq!(crate::host::sys::fstat(mine, &mut st), 0);
+                use fwe_abi::fcntl as f;
+                opened_for_reading(mine, &st, f::O_RDONLY | f::O_NONBLOCK);
+                made(&[mine]);
+                mine
+            };
+            // SAFETY: [ffi] plain host calls; the children make only these
+            // and the table's (atomics of the store mapped before them).
+            let (taker, writer, mine) = unsafe {
+                assert_eq!(libc::mkfifo(path.as_ptr(), 0o600), 0);
+                for p in [&mut wrote, &mut seen, &mut writing] {
+                    assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+                }
+                let early = if first { open_mine() } else { -1 };
+                let taker = libc::fork();
+                if taker == 0 {
+                    let t = libc::open(path.as_ptr(), libc::O_RDONLY);
+                    let mut b = [0u8; 1];
+                    while read_told(t, &mut b) > 0 {}
+                    libc::_exit(0);
+                }
+                let writer = libc::fork();
+                if writer == 0 {
+                    let mut st: libc::stat = crate::host::sys::zeroed();
+                    libc::stat(path.as_ptr(), &mut st);
+                    let opening = writer_opening(&st);
+                    let w = libc::open(path.as_ptr(), libc::O_WRONLY);
+                    drop(opening);
+                    for i in 0..20000 {
+                        libc::write(w, b"z".as_ptr().cast(), 1);
+                        if i == 100 {
+                            libc::write(writing[1], b"g".as_ptr().cast(), 1);
+                        }
+                    }
+                    libc::write(wrote[1], b"w".as_ptr().cast(), 1);
+                    let mut x = [0u8; 1];
+                    libc::read(seen[0], x.as_mut_ptr().cast(), 1);
+                    libc::close(w);
+                    libc::_exit(0);
+                }
+                let mine = if first {
+                    early
+                } else {
+                    let mut x = [0u8; 1];
+                    libc::read(writing[0], x.as_mut_ptr().cast(), 1);
+                    open_mine()
+                };
+                (taker, writer, mine)
+            };
+            let waited = WAITING_FOR_WRITER[mine as usize].load(SeqCst) != 0;
+            let mut false_hups = 0;
+            loop {
+                let mut pf = libc::pollfd { fd: wrote[0], events: libc::POLLIN, revents: 0 };
+                // SAFETY: [ffi] one pollfd of the test's own.
+                if unsafe { libc::poll(&mut pf, 1, 0) } > 0 {
+                    break;
+                }
+                if hang_up(mine) == Some(true) {
+                    false_hups += 1;
+                }
+            }
+            // SAFETY: [ffi] as above.
+            unsafe { libc::write(seen[1], b"s".as_ptr().cast(), 1) };
+            let start = std::time::Instant::now();
+            let mut last = hang_up(mine);
+            let mut probes = Vec::new();
+            while last != Some(true) && start.elapsed() < std::time::Duration::from_secs(2) {
+                crate::thread::nap_ns(20_000_000);
+                probes.push(probe(mine));
+                last = hang_up(mine);
+            }
+            let still = WAITING_FOR_WRITER[mine as usize].load(SeqCst) != 0;
+            // SAFETY: [ffi] waits for the test's own children.
+            unsafe {
+                libc::waitpid(writer, std::ptr::null_mut(), 0);
+                libc::waitpid(taker, std::ptr::null_mut(), 0);
+            }
+            assert_eq!(
+                (false_hups, last),
+                (0, Some(true)),
+                "first {first}: waited for a writer at open {waited}, still {still}, probes {probes:?}"
+            );
+            changed(mine);
+            for fd in [mine, wrote[0], wrote[1], seen[0], seen[1], writing[0], writing[1]] {
+                crate::host::sys::close(fd);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
