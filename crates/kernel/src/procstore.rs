@@ -270,8 +270,10 @@ pub enum Area {
     MmGroups = 7,
     /// Locks of pty masters' reads ([`crate::pty::read`]).
     PtyReads = 8,
+    /// Reads of FIFOs under way ([`crate::fifo`]).
+    FifoReads = 9,
 }
-const AREAS: usize = 9;
+const AREAS: usize = 10;
 
 /// Each area's size in bytes.
 const AREA_BYTES: [usize; AREAS] = [
@@ -284,6 +286,7 @@ const AREA_BYTES: [usize; AREAS] = [
     crate::thread::NICE_BYTES,
     crate::mmgroup::LOCK_BYTES,
     crate::pty::LOCK_BYTES,
+    crate::fifo::BYTES,
 ];
 
 /// Shared futexes' table: the host's futexes on Linux need none.

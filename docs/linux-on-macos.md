@@ -3646,7 +3646,7 @@ descriptor:
 | `EV_EOF` on a pipe's write filter (readers gone) | an error to write | `EPOLLOUT \| EPOLLERR` |
 | `EV_EOF` on a pipe's write end's read filter (readers gone) | an error to write | `EPOLLERR` |
 | `EV_ERROR` | — | `EPOLLERR` |
-| a FIFO's last writer gone (macOS reports nothing) | `select` asked between short slices (`crates/kernel/src/fifo.rs`) | `POLLHUP`/`EPOLLHUP` |
+| a FIFO's last writer gone (macOS reports nothing, and forgets it at the first read that returns nothing) | `select` asked between short slices; the end marked again after each read of fwe's that returns nothing, by opening the FIFO to write and closing it (`crates/kernel/src/fifo.rs`) | `POLLHUP`/`EPOLLHUP` |
 | a pty slave's last guest holder gone (fwe holds it, so macOS reports nothing) | the guest processes' descriptors looked at between short slices | `POLLHUP`/`EPOLLHUP` |
 | readiness on an `O_ASYNC` descriptor: host `SIGIO` with no sender | the descriptor and its events found with `poll`; sent as the signal `F_SETSIG` chose, to the owner thread if one is set | that signal with `si_fd`, `si_band` and `POLL_IN`/`POLL_OUT`/`POLL_PRI`/`POLL_HUP` |
 | out-of-band data: `SIGURG` (16) | relayed | `SIGURG` (23) |

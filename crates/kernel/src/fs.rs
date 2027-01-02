@@ -4753,6 +4753,10 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
     // FIFO's own ends are: a writer it let through never finds no reader.
     #[cfg(target_os = "macos")]
     let mut seen: Option<OwnedFd> = None;
+    // The opens to write of fwe's made before this open's first end of a
+    // FIFO, and what that end found as it opened ([`crate::fifo::FirstEnd`]).
+    let writers = crate::fifo::writers_before();
+    let mut first: Option<crate::fifo::FirstEnd> = None;
     let (resolved, key, host_root) = {
         let view = published();
         let Some(v) = view.as_ref() else { return Ok(()) };
@@ -4791,6 +4795,9 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
                     d.opened = Some((fd, st));
                     ahead::put_direct(&v, path, d);
                     return Ok(());
+                }
+                if st.st_mode & libc::S_IFMT == libc::S_IFIFO {
+                    first = crate::fifo::first_end(fd.as_raw_fd(), writers);
                 }
                 seen = Some(fd);
             }
@@ -4857,27 +4864,60 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
         // SAFETY: [ffi] as above; does not wait.
         unsafe { libc::openat(at, name.as_ptr(), access | libc::O_NONBLOCK | flags_host) }
     };
+    if first.is_none() && early >= 0 {
+        first = crate::fifo::first_end(early, writers);
+    }
     // A writer already let through by the ends opened here, the one
     // opened to look and the one above, and gone again (it opened and
     // closed at once): Linux's open has seen it come, so this one
     // succeeds. The host's would wait for a writer that is not coming.
-    let came_before = |fd: i32| {
-        matches!(crate::fifo::probe(fd), crate::fifo::Probe::HungUp | crate::fifo::Probe::Data)
-    };
+    // What was there as the first end opened is not one
+    // ([`crate::fifo::FirstEnd::came`]).
+    let came_before = |fd: i32| first.as_ref().is_some_and(|f| f.came(fd));
     #[cfg(target_os = "macos")]
     let looked = seen.as_ref().is_some_and(|s| came_before(s.as_raw_fd()));
     #[cfg(not(target_os = "macos"))]
     let looked = false;
-    let already = early >= 0 && (looked || came_before(early));
+    let mut already = early >= 0 && (looked || came_before(early));
     // The reader end above stands in for the one opened to look.
     #[cfg(target_os = "macos")]
     drop(seen);
-    let mut fd = if already {
-        -1
-    } else {
-        // SAFETY: [ffi] as above; waits for the other end.
-        unsafe { libc::openat(at, name.as_ptr(), access | flags_host) }
-    };
+    // A writer's open, which can let a blocking reader's through.
+    let _writer = writes.then(|| {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        // SAFETY: [ffi] a directory descriptor, a NUL-terminated name and
+        // a buffer of the size the host writes.
+        unsafe { libc::fstatat(at, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        crate::fifo::writer_opening(&st)
+    });
+    let mut fd = -1;
+    if !already {
+        // The end marked if no writer is there, so that a look tells.
+        if early >= 0 {
+            crate::fifo::put_back(early);
+        }
+        loop {
+            // One that came and went as the end was put back, or as the
+            // open waited again, is looked for as it begins to wait.
+            if came_before(early) {
+                already = true;
+                break;
+            }
+            // A reader's open let through by a writer of fwe's that put back
+            // the end, the writers gone again, waits again: on Linux it waits
+            // on.
+            let restores = (early >= 0).then(|| crate::fifo::restores_before(early)).flatten();
+            // SAFETY: [ffi] as above; waits for the other end.
+            fd = unsafe { libc::openat(at, name.as_ptr(), access | flags_host) };
+            if fd >= 0
+                && restores.as_ref().is_some_and(|b| crate::fifo::let_through_by_restore(fd, b))
+            {
+                crate::host::sys::close(fd);
+                continue;
+            }
+            break;
+        }
+    }
     let err = if already { errno::EINTR } else { e() };
     if early >= 0 {
         let came = fd < 0 && err == errno::EINTR && (already || came_before(early));

@@ -1285,6 +1285,10 @@ impl<P: Platform> Kernel<P> {
                 fifo_flags(fd, flags)
             }
             Some(st) => {
+                // A FIFO's writer, which can let a blocking reader's open
+                // through ([`crate::fifo::writer_opening`]).
+                let _writer = (flags & fcntl::O_ACCMODE != fcntl::O_RDONLY)
+                    .then(|| crate::fifo::writer_opening(st));
                 let fd = open();
                 if fd < 0
                     && host::last_errno().is(libc::EACCES)
@@ -1323,6 +1327,11 @@ impl<P: Platform> Kernel<P> {
         // An O_PATH descriptor is of the node itself, the device untouched.
         let looked = flags & fcntl::O_PATH == 0 && crate::host::sys::fstat(fd, &mut st) == 0;
         if looked {
+            // A FIFO's reader opened with `O_NONBLOCK` while no writer is
+            // there, not hung up until one is seen.
+            if st.st_mode & libc::S_IFMT == libc::S_IFIFO {
+                crate::fifo::opened_for_reading(fd, &st, flags);
+            }
             // A file open to write, which is not to be run meanwhile.
             if st.st_mode & libc::S_IFMT == libc::S_IFREG
                 && flags & fcntl::O_ACCMODE != fcntl::O_RDONLY
@@ -4970,8 +4979,11 @@ fn reopen(fd: i32, flags: u64) -> i64 {
     }
     // The host flags, without those that would make a new file.
     let host_flags = host::open_flags_to_host(flags & !(fcntl::O_CREAT | fcntl::O_EXCL));
+    // A FIFO's writer ([`crate::fifo::writer_opening`]).
+    let writer = st.filter(|_| writes).map(|st| crate::fifo::writer_opening(&st));
     // SAFETY: [ffi] a NUL-terminated host path.
     let new = unsafe { libc::open(p.as_ptr(), host_flags, 0) };
+    drop(writer);
     if new < 0 {
         return last_error();
     }
