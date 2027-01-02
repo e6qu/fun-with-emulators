@@ -3670,9 +3670,10 @@ mark what holds in one backend only.
   data is left by writers gone, a read of another fwe process is under
   way, or the end is being marked again, returns at the next open of the
   FIFO to write, as Linux's would for a writer; a reader opened with
-  `O_NONBLOCK` while data left by writers gone is waiting is hung up once
-  it is read, where Linux's waits for a writer (data tells a look of no
-  writer there or gone). The 513th read of named
+  `O_NONBLOCK` while data left by writers gone is waiting, or while a
+  read of another fwe process is under way, is hung up once they are
+  gone, where Linux's waits for a writer (a look then tells of no writer
+  there or gone). The 513th read of named
   FIFOs under way at once, in all of a user's fwe processes, waits for
   one to end; one that takes the entry of a read whose process ended
   does not mark that read's end again.

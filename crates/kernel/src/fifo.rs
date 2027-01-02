@@ -623,8 +623,10 @@ pub fn opened_for_reading(fd: i32, st: &libc::stat, flags: u64) {
     let writers = writers_before();
     restore(fd, key);
     // (Not marked while another writer of fwe's that puts the end back is
-    // open: no writer need be there.)
-    if matches!(probe(fd), Probe::HungUp | Probe::Unsure) || restoring_now(key) {
+    // open: no writer need be there. A read under way, which leaves the
+    // probe unsure, waits only with a writer there: a read of a FIFO with
+    // none returns at once.)
+    if probe(fd) == Probe::HungUp || restoring_now(key) {
         OPENED_WAITING.with(|o| o.set((fd, writers)));
     }
 }
@@ -1000,6 +1002,18 @@ mod tests {
             crate::host::sys::close(w);
         }
         assert_eq!(hang_up(later), Some(true), "a writer came and went");
+        // One opened, a writer there, while a read is under way (which a
+        // probe cannot see past) is not held.
+        // SAFETY: [ffi] as above.
+        let w = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
+        let read = reading(fwe_abi::nr::READ, &[r as u64, 0, 0, 0, 0, 0]);
+        // SAFETY: [ffi] as above.
+        let busy = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+        opened_for_reading(busy, &st, f::O_RDONLY | f::O_NONBLOCK);
+        made(&[busy]);
+        drop(read);
+        crate::host::sys::close(w);
+        assert_eq!(hang_up(busy), Some(true), "opened as a read was under way");
         // One opened with a writer there is not held.
         // SAFETY: [ffi] as above.
         let w = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
@@ -1009,7 +1023,7 @@ mod tests {
         made(&[third]);
         crate::host::sys::close(w);
         assert_eq!(hang_up(third), Some(true));
-        for fd in [r, late, later, third] {
+        for fd in [r, late, later, busy, third] {
             changed(fd);
             crate::host::sys::close(fd);
         }

@@ -39,8 +39,9 @@
 (*                                                                         *)
 (* A non-blocking open of fwe's (the late reader) notes the opens made,    *)
 (* puts back the end (so that it is marked if no writer is there), and    *)
-(* waits for a writer if a probe finds the end marked or cannot tell, or   *)
-(* an end is being put back; a reader waiting for a writer is not hung up  *)
+(* waits for a writer if a probe finds the end marked, or an end is being  *)
+(* put back (a probe unsure, a read of the holder's under way, tells of no *)
+(* writer gone); a reader waiting for a writer is not hung up              *)
 (* until a look finds one there (the end not marked, no read under way and *)
 (* no end being put back, or data) or a writer's open was made since its   *)
 (* open.                                                                   *)
@@ -60,8 +61,8 @@
 (* or gone, the host does not tell), while a read of the holder's could    *)
 (* have made the host forget the end, or while an end was being put back   *)
 (* (OpenOnlyForWriter); the late reader is hung up only once a writer was *)
-(* there since its open, or if data was waiting as it opened (data tells   *)
-(* of a writer there to a look, the host telling nothing of one gone)      *)
+(* there since its open, or if data was waiting, or a read of the holder's *)
+(* under way, as it opened (the host tells nothing then of a writer gone)  *)
 (* (NoEarlyHangUp); a writer that opens during the opener's open lets it   *)
 (* through (Opens); and a writer that opens after the late reader's open   *)
 (* and goes, the data read, leaves it hung up (LateTold).                  *)
@@ -102,7 +103,7 @@ VARIABLES
     nNote,        \* opens made as it opened
     nWait,        \* it waits for a writer
     nSawWriter,   \* a writer there at its open or since
-    nData,        \* data waiting as it opened
+    nData,        \* data waiting, or a probe unsure, as it opened
     nCame,        \* the writer opened after its open began
     nHup,         \* it was found hung up
     nHupBad       \* it was found hung up with no writer seen
@@ -363,12 +364,12 @@ NCloseT ==
     /\ UNCHANGED <<data, w, wrote, opened, lastOpened, wOpening, h, hReads, bWoken>>
     /\ UNCHANGED BVars /\ UNCHANGED <<nNote, nWait, nSawWriter, nData, nCame, nHup, nHupBad>>
 
-(* The end marked, or a probe unsure: it waits for a writer              *)
+(* The end marked, or an end being put back: it waits for a writer      *)
 (* (`opened_for_reading`).                                                 *)
 NProbe ==
     /\ n = "probe"
-    /\ n' = "opened" /\ nWait' = (Suppress /\ (HungUp \/ Unsure \/ restoring > 0))
-    /\ nData' = Data
+    /\ n' = "opened" /\ nWait' = (Suppress /\ (HungUp \/ restoring > 0))
+    /\ nData' = (Data \/ Unsure)
     /\ UNCHANGED <<writers, eof, data, w, wrote, opened, lastOpened, wOpening, h, hReads,
                    restoring, restored, bWoken>>
     /\ UNCHANGED BVars /\ UNCHANGED <<nNote, nSawWriter, nCame, nHup, nHupBad>>
