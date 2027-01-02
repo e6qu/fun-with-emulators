@@ -2123,26 +2123,38 @@ and of the cgroup tree.
   them (reading nothing), reporting `POLLHUP` once the buffered data is
   read (once to an edge-triggered or one-shot `epoll` entry). `select`
   finds data and the writers' going alike, and the bytes waiting tell
-  them apart. A read of the FIFO that overlaps the two looks, by any
-  thread of any fwe process, leaves the probe unsure, and the next slice
-  looks again: each read of a named FIFO is under way in an entry of a
-  table every fwe process of the user maps (its process and the FIFO's
-  slot, of 256 its device and inode pick), and raises the slot's count of
-  reads as it starts. An entry whose process has ended or is a zombie is
-  freed by the probe that finds it. A read asks the host whether its
-  descriptor is a named FIFO's once for each file at the number (`close`,
-  and each call that makes the number, forget it), and again on each read
-  of a FIFO. A read by a process that is not fwe's is not counted, and one
-  that takes the data between the looks makes the probe report a hang-up
-  with the writers still there; a read that then finds nothing (`EAGAIN`)
-  lets an edge-triggered entry take the writers' real going as news
-  (verify/tla/FifoHangUp.tla). Each slice
-  is an ordinary wait, which a signal ends and which moves a signal
-  blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
-  going the host reports, is told from a named FIFO by its `fstat` (the
-  host gives it no device), and an epoll set skips the sockets and pipes
-  it recorded as such. An open that waits for the other end runs without
-  the kernel lock.
+  them apart. macOS forgets the writers' going, for every reader, at the
+  first read of the FIFO that returns nothing (the end, or `EAGAIN` or
+  `EINTR` as the last writer closes): after each such read of fwe's, the
+  reader opens the FIFO to write and closes it, which marks the end again
+  if no other writer is there and changes nothing if one is. A read of
+  the FIFO that overlaps the two looks, by any thread of any fwe process,
+  leaves the probe unsure, and the next slice looks again: each read of a
+  named FIFO is under way, until the end is marked again, in an entry of
+  a table every fwe process of the user maps (its process and the FIFO's
+  key, of 256 slots its device and inode pick), and raises the slot's
+  count of reads as it starts. An entry whose process has ended or is a
+  zombie is freed by the probe that finds it, which marks the end again
+  for the read that did not. A read asks the host whether its descriptor
+  is a named FIFO's once for each file at the number (`close`, and each
+  call that makes the number, forget it), and again on each read of a
+  FIFO (verify/tla/FifoHangUp.tla). Each slice is an ordinary wait, which
+  a signal ends and which moves a signal blocked for a `signalfd` onto
+  it. An anonymous pipe, whose writers' going the host reports, is told
+  from a named FIFO by its `fstat` (the host gives it no device), and an
+  epoll set skips the sockets and pipes it recorded as such.
+- **FIFO opens** (`crates/kernel/src/fs.rs`, `open_fifo_unlocked`): an
+  open that waits for the other end runs without the kernel lock. As fwe
+  keeps the end marked while any reader holds the FIFO open, a blocking
+  reader's open takes data or an end there as its first end opened, or
+  an end marked since by one put back, for writers gone before it, as
+  Linux does: it waits for a writer unless one of fwe's opened the FIFO
+  since (fwe's opens to write are numbered in the same table). Before it
+  waits it marks the end itself; let through by another reader's marking
+  (a writer's open, as any other), the end marked and no writer of fwe's
+  since, it waits again. A reader opened with `O_NONBLOCK` while no
+  writer is there is not hung up until a look finds one there or a writer
+  of fwe's has opened the FIFO since, as Linux's (verify/tla/FifoOpen.tla).
 
 ### Other file state
 
@@ -3640,14 +3652,29 @@ mark what holds in one backend only.
   two processes into a pipe sharing it are each held to the room one of
   them sees, and `splice`, `tee` and `vmsplice` into it count its room in
   bytes, not page buffers.
-- A named FIFO's hang-up ([FIFOs](#pipes-and-copying)): a process that
-  is not fwe's taking its data as a probe looks can make `poll` and
-  `epoll` report a hang-up with the writers still there. A reader killed
-  from outside fwe (a host `kill -9`) as it reads, whose pid a process
-  that is not fwe's takes before a probe of the FIFO looks, leaves the
-  hang-up unreported while that process lives. The 513th read of named
+- A named FIFO's hang-up ([FIFOs](#pipes-and-copying)), where a process
+  that is not fwe's reads or writes it: one that takes its data as a
+  probe looks can make `poll` and `epoll` report a hang-up with the
+  writers still there; one whose read returns the end makes the host
+  forget it for every reader, whose waits then report none; a writer of
+  one that opens and closes without writing while another reader holds
+  the FIFO open is not taken for one by a blocking open of fwe's that
+  began before it, nor by a reader opened with `O_NONBLOCK` with no
+  writer there, which waits for the next. A reader killed from outside
+  fwe (a host `kill -9`) as it reads, whose pid a process that is not
+  fwe's takes before a probe of the FIFO looks, leaves the hang-up
+  unreported while that process lives. The end is marked again only
+  through a path the FIFO still has (not once it is unlinked) and whose
+  mode lets its owner write. A blocking open of fwe's that begins to wait while
+  data is left by writers gone, a read of another fwe process is under
+  way, or the end is being marked again, returns at the next open of the
+  FIFO to write, as Linux's would for a writer; a reader opened with
+  `O_NONBLOCK` while data left by writers gone is waiting is hung up once
+  it is read, where Linux's waits for a writer (data tells a look of no
+  writer there or gone). The 513th read of named
   FIFOs under way at once, in all of a user's fwe processes, waits for
-  one to end.
+  one to end; one that takes the entry of a read whose process ended
+  does not mark that read's end again.
 - `tee` needs a write end of its input pipe (`EINVAL` otherwise).
 - Without a write end of its input pipe, `splice` from a pipe to a file or
   waiting socket that a signal or error cuts short loses what it took and

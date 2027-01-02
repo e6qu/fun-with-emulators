@@ -1923,7 +1923,7 @@ unsafe fn blocking_syscall_of(nr: u64, a: [u64; 6]) -> Option<i64> {
     let read = fifo::reading(nr, &a);
     // SAFETY: [guest] the caller's guarantee, passed on.
     let r = unsafe { blocking_call(nr, a) }?;
-    drop(read);
+    read.ended(r);
     atime::after(noted, r);
     after_write(nr, &a, r);
     // A write the host refused to a sealed memfd, and what a socket that

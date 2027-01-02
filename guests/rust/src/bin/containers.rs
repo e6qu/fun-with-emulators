@@ -2603,6 +2603,48 @@ fn main() {
                 waitpid(victim, std::ptr::null_mut(), 0);
                 close(mine);
                 println!("FIFO reader killed as it reads: hup {hup}");
+                // Another reader holding a FIFO its writers left, whose end
+                // a read of it found: a blocking open waits for a writer,
+                // which lets it through, and the holder is hung up.
+                mkfifo(c("/tmp/f6").as_ptr(), 0o600);
+                let hold = open(c("/tmp/f6").as_ptr(), O_RDONLY | O_NONBLOCK);
+                close(open(c("/tmp/f6").as_ptr(), O_WRONLY | O_NONBLOCK));
+                let mut x = [0u8; 1];
+                let end = read(hold, x.as_mut_ptr().cast(), 1);
+                let opener = fork();
+                if opener == 0 {
+                    let r = open(c("/tmp/f6").as_ptr(), O_RDONLY);
+                    _exit(if r >= 0 { 0 } else { 1 });
+                }
+                usleep(300_000);
+                let waited = waitpid(opener, std::ptr::null_mut(), 1) == 0;
+                close(open(c("/tmp/f6").as_ptr(), O_WRONLY | O_NONBLOCK));
+                let mut st = 0;
+                waitpid(opener, &mut st, 0);
+                let mut pf = [hold, 1];
+                let hup = poll(&mut pf, 1, 2000) > 0 && pf[1] >> 16 & 0x10 != 0;
+                close(hold);
+                println!(
+                    "FIFO held, its end read ({end}): a blocking open waits {waited}, a writer lets it through {}, the holder hung up {hup}",
+                    st == 0
+                );
+                // A reader opened with O_NONBLOCK and no writer is not hung
+                // up, its read of the end or not, until a writer has come.
+                mkfifo(c("/tmp/f7").as_ptr(), 0o600);
+                let late = open(c("/tmp/f7").as_ptr(), O_RDONLY | O_NONBLOCK);
+                let hup_now = |fd: i32| {
+                    let mut pf = [fd, 1];
+                    poll(&mut pf, 1, 100) > 0 && pf[1] >> 16 & 0x10 != 0
+                };
+                let first = hup_now(late);
+                let end = read(late, x.as_mut_ptr().cast(), 1);
+                let after_read = hup_now(late);
+                close(open(c("/tmp/f7").as_ptr(), O_WRONLY | O_NONBLOCK));
+                let after_writer = hup_now(late);
+                close(late);
+                println!(
+                    "FIFO opened with no writer: hup {first}, after its read ({end}) {after_read}, after a writer {after_writer}"
+                );
                 // A signal ends a wait on a FIFO.
                 signal(14, on_alarm as extern "C" fn(i32) as usize);
                 let rw = open(c("/tmp/f2").as_ptr(), O_RDWR);

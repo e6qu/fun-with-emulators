@@ -394,7 +394,7 @@ impl<P: Platform> Kernel<P> {
         // A read, counted under way for a FIFO's probe.
         let read = crate::fifo::reading(n, &a);
         let r = self.dispatch_call(n, a);
-        drop(read);
+        read.ended(r);
         let r = crate::linux_result(n, &a, r);
         if withheld != crate::landlock::Withheld::default()
             && r >= 0
@@ -412,9 +412,7 @@ impl<P: Platform> Kernel<P> {
         // have given: closed again (by the guest's `close`, which also drops
         // what fwe keeps for one), and the call fails.
         let made = crate::fdtable::made(n, &a, r);
-        for &fd in &made {
-            crate::fifo::changed(fd);
-        }
+        crate::fifo::made(&made);
         if crate::fdtable::over_limit(&made) {
             for fd in made {
                 self.dispatch_call(nr::CLOSE, [fd as u64, 0, 0, 0, 0, 0]);

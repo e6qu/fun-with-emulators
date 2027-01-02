@@ -13744,9 +13744,11 @@ fn container_runtime_calls() {
 /// per descriptor, one-shot entries once until re-armed, and a FIFO's
 /// writers gone once to one-shot and edge-triggered entries, nothing
 /// taken from its reader by another process waiting on it, no hang-up for
-/// another process taking its data as it comes, and the hang-up once a
-/// reader killed as it read is a zombie; a signal
-/// ending a wait on a FIFO; `oom_adj`'s scale, the floor a privileged write
+/// another process taking its data as it comes or reading its end, and
+/// the hang-up once a reader killed as it read is a zombie; a blocking
+/// open of a FIFO another reader holds, its writers gone, waiting for a
+/// writer; no hang-up for a reader opened with no writer there until one
+/// has come; a signal ending a wait on a FIFO; `oom_adj`'s scale, the floor a privileged write
 /// sets, and another user's `/proc` files.
 #[test]
 fn container_descriptor_edges() {
@@ -13759,7 +13761,11 @@ fn container_descriptor_edges() {
          FIFO edge-triggered: 1 hup true then 0\nFIFO level-triggered: 1 then 1\n\
          reader got: 200\n\
          FIFO taken from by another process: false hang-ups 0, then hup true\n\
-         FIFO reader killed as it reads: hup true\nppoll: EINTR\nepoll_wait: EINTR\n\
+         FIFO reader killed as it reads: hup true\n\
+         FIFO held, its end read (0): a blocking open waits true, a writer lets it through true, \
+         the holder hung up true\n\
+         FIFO opened with no writer: hup false, after its read (0) false, after a writer true\n\
+         ppoll: EINTR\nepoll_wait: EINTR\n\
          oom_adj 15: 1000 500: 8 -17: -1000\n\
          user: below the floor EACCES above ok parent's EACCES\n\
          child's Uid: 1000 1000 1000 1000; root opens its oom_score_adj: ok\n"
